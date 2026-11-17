@@ -50,7 +50,7 @@ describe('CapabilityMatrix', () => {
 
 		it('resolves enabled when the plugin has no api', () => {
 			const app = createConfiguredApp();
-			pluginsOf(app).registerPlugin__('datacore', installed('datacore') as never);
+			pluginsOf(app).registerPlugin__('datacore', installed('datacore'));
 			const matrix = new CapabilityMatrix(app);
 			matrix.evaluate();
 
@@ -60,7 +60,7 @@ describe('CapabilityMatrix', () => {
 
 		it('resolves api-ready when the plugin exposes an api', () => {
 			const app = createConfiguredApp();
-			pluginsOf(app).registerPlugin__('datacore', installed('datacore', { api: {} }) as never);
+			pluginsOf(app).registerPlugin__('datacore', installed('datacore', { api: {} }));
 			const matrix = new CapabilityMatrix(app);
 			matrix.evaluate();
 
@@ -99,7 +99,7 @@ describe('CapabilityMatrix', () => {
 		it('does not show a Notice when the dependency is present', () => {
 			const spy = noticeSpy();
 			const app = createConfiguredApp();
-			pluginsOf(app).registerPlugin__('datacore', installed('datacore', { api: {} }) as never);
+			pluginsOf(app).registerPlugin__('datacore', installed('datacore', { api: {} }));
 			const matrix = new CapabilityMatrix(app);
 			matrix.evaluate();
 
