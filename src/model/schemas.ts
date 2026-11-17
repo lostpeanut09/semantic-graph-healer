@@ -1,27 +1,88 @@
+/**
+ * Pure Zod boundary schemas — imports nothing from `obsidian` so Phase 4's worker can use them.
+ */
 import { z } from 'zod';
 
-/**
- * RED stub — deliberately incomplete so the boundary tests fail on their assertions.
- * Replaced by the real Zod schemas in the GREEN step.
- */
+/** D-09: declared here (the boundary), re-exported unchanged from `src/types.ts`. */
 export const AI_PROVIDERS = ['disabled', 'ollama', 'openai'] as const;
 
+/**
+ * Plain `z.object` (unknown keys stripped), never a strict variant: persisted settings survive
+ * app upgrades, so a field added in a future version must not reject a whole `data.json`.
+ * Every leaf carries `.catch()` so one malformed value cannot discard the surrounding object.
+ */
 export const settingsSchema = z.object({
-	ai: z.object({}),
-	diagnostics: z.object({}),
-	thresholds: z.object({}),
+	ai: z.object({
+		enabled: z.boolean().catch(false),
+		provider: z.enum(AI_PROVIDERS).catch('disabled'),
+		endpoint: z.string().catch('http://localhost:11434'),
+		model: z.string().catch('nomic-embed-text'),
+		// D-09: a REFERENCE to the SecretStorage entry, never the secret value.
+		apiKeySecretId: z.string().catch(''),
+		// D-08/sghk1: the whole `sghk1:<base64([12B IV][16B tag][ciphertext])>` record string,
+		// so a future format change stays an additive migration.
+		fallbackKey: z.string().nullable().catch(null),
+		// D-08: base64 of the 32-byte PBKDF2 seed the fallback record is opened with, read and
+		// written through the injected settings accessor in plan 03-04. This is non-secret
+		// key-wrapping material, NOT the secret D-08/D-10 forbid in plaintext: exposing it only
+		// reduces the fallback to decoration, which the first-use Notice already discloses.
+		fallbackSeed: z.string().nullable().catch(null),
+	}),
+	diagnostics: z.object({
+		autoRunOnOpen: z.boolean().catch(true),
+		minScoreThreshold: z.number().catch(0.3),
+	}),
+	thresholds: z.object({
+		minLinkDensity: z.number().catch(0.1),
+		maxOrphanLinks: z.number().catch(5),
+	}),
 });
 
-export const edgeCandidateSchema = z.object({});
+/** A raw MetadataCache reference; `provenanceKey` is carried only by frontmatter links. */
+export const edgeCandidateSchema = z.object({
+	link: z.string(),
+	original: z.string(),
+	provenance: z.enum(['body', 'frontmatter', 'embed']),
+	provenanceKey: z.string().optional(),
+});
 
-export const typedEdgeSchema = z.object({ confidence: z.number() });
+/** D-01/REP-17: confidence is bounded at the boundary rather than by convention. */
+export const typedEdgeSchema = z.object({
+	source: z.string(),
+	target: z.string().nullable(),
+	kind: z.enum(['explicit', 'semantic', 'inferred', 'ai_generated']),
+	confidence: z.number().min(0).max(1),
+	linktext: z.string(),
+	provenance: z.enum(['body', 'frontmatter', 'embed']),
+	provenanceKey: z.string().optional(),
+	resolved: z.boolean(),
+	unresolvedKind: z.enum(['doc', 'file', 'external']).optional(),
+});
 
+/**
+ * The ONLY raw JSON-decoding site in the codebase (INF-10): no other module parses external data.
+ * A corrupt string, a non-object and a Zod failure all return `fallback` — never a throw — and
+ * report a single joined message through `onError`.
+ */
 export function parseJsonSafe<T>(
 	raw: unknown,
 	schema: z.ZodType<T>,
 	fallback: T,
 	onError?: (message: string) => void,
 ): T {
-	// RED: no validation, no fallback, no error reporting.
-	return raw as T;
+	let parsed: unknown = raw;
+	if (typeof raw === 'string') {
+		try {
+			parsed = JSON.parse(raw);
+		} catch {
+			onError?.('settings JSON could not be parsed');
+			return fallback;
+		}
+	}
+	const result = schema.safeParse(parsed);
+	if (!result.success) {
+		onError?.(result.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join('; '));
+		return fallback;
+	}
+	return result.data;
 }
