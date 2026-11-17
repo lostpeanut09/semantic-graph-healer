@@ -44,3 +44,8 @@ export function classifyUnresolved(link: string): 'doc' | 'file' | 'external' {
 	}
 	return 'doc';
 }
+
+/** RED scaffold — the REP-17 merge invariant lands in the GREEN step. */
+export function mergeEdges(_incoming: readonly TypedEdge[], _existing: readonly TypedEdge[]): TypedEdge[] {
+	return [];
+}
