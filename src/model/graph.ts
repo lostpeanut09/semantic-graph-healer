@@ -47,8 +47,8 @@ export function classifyUnresolved(link: string): 'doc' | 'file' | 'external' {
 
 /**
  * REP-17: one edge per (source, target, kind), keeping the highest confidence and the existing
- * edge on a strict tie. Consumed by Phase 4/5 detectors; no `explanation` field is invented for a
- * producer that does not exist yet.
+ * edge on a strict tie. Consumed by Phase 4/5 detectors; a per-edge rationale is deferred until
+ * the first non-explicit producer exists.
  */
 export function mergeEdges(incoming: readonly TypedEdge[], existing: readonly TypedEdge[]): TypedEdge[] {
 	const byKey = new Map<string, TypedEdge>();
