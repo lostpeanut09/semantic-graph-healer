@@ -88,6 +88,36 @@ describe('NativeMetadataSource', () => {
 				error: { kind: 'not_found', path: 'notes/does-not-exist.md' },
 			});
 		});
+
+		it('parse failure', () => {
+			// Seed a malformed cache: the platform supplies `link` as a number, which the
+			// edge-candidate schema at the port must reject as Result::Err — never a throw.
+			const app = appFor();
+			app.vault.createSync__('notes/bad.md', '');
+			// Seed the cache map directly: the mock's `setCache__` re-indexes links and rejects a
+			// numeric `link` before the adapter ever sees it, which would make this a fixture
+			// failure rather than a boundary-validation failure.
+			app.metadataCache.cache__.set('notes/bad.md', {
+				links: [{ link: 42, original: 'x' }] as never,
+			});
+			const source = new NativeMetadataSource(app);
+
+			let result: ReturnType<NativeMetadataSource['edgesForPath']> | undefined;
+			expect(() => {
+				result = source.edgesForPath('notes/bad.md');
+			}).not.toThrow();
+			expect(result?.ok).toBe(false);
+			if (result?.ok) return;
+			expect(result.error.kind).toBe('parse');
+			expect(result.error).toMatchObject({ path: 'notes/bad.md' });
+			if (result.error.kind !== 'parse') return;
+			expect(result.error.issues.length).toBeGreaterThan(0);
+
+			// The guard is not vacuous: a well-formed cache still yields ok (two edges).
+			const good = source.edgesForPath('notes/alpha.md');
+			expect(good.ok).toBe(true);
+			if (good.ok) expect(good.value).toHaveLength(2);
+		});
 	});
 
 	describe('dirty set', () => {
