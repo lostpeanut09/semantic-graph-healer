@@ -61,7 +61,8 @@ describe('NativeMetadataSource', () => {
 			expect(delta.value[0]).toMatchObject({
 				source: 'notes/delta.md',
 				provenance: 'embed',
-				linktext: '[[beta]]',
+				// `original` is stored verbatim — an embed's leading `!` is part of it.
+				linktext: '![[beta]]',
 			});
 		});
 
