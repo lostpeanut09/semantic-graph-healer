@@ -12,4 +12,12 @@ declare module 'obsidian' {
 	namespace App {
 		function createConfigured__(options?: { files?: Record<string, string> }): App;
 	}
+
+	interface Vault {
+		createSync__(path: string, content: string): TFile;
+	}
+
+	interface Workspace {
+		setLayoutReady__(): void;
+	}
 }

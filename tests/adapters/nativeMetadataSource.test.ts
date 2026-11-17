@@ -128,7 +128,8 @@ describe('NativeMetadataSource', () => {
 			app.workspace.setLayoutReady__();
 			const file = app.vault.createSync__('notes/gone.md', '');
 			expect(source.dirtyPaths.has('notes/gone.md')).toBe(true);
-			await app.vault.delete(file);
+			// FileManager routes to Vault.trash, which fires the same vault `delete` event.
+			await app.fileManager.trashFile(file);
 			// The vault event marks the path for reconciliation; metadataCache `deleted`
 			// (driven explicitly — the mock never fires it) is what clears it.
 			expect(source.dirtyPaths.has('notes/gone.md')).toBe(true);
