@@ -1,6 +1,7 @@
 import { Notice } from 'obsidian';
 import type { App, Plugin } from 'obsidian';
-import type { PluginSettings } from '../types';
+import { parseJsonSafe, settingsSchema } from '../model/schemas';
+import { DEFAULT_SETTINGS, type PluginSettings } from '../types';
 
 /** D-09: the secret id the legacy plaintext `ai.apiKey` migrates into. */
 export const AI_PROVIDER_KEY_ID = 'ai-provider-key';
@@ -28,9 +29,28 @@ export interface SettingsAccessor {
 	write(next: PluginSettings): void | Promise<void>;
 }
 
-/** RED stub — Task 3; the real one-shot migration replaces this in GREEN. */
-export async function migrateApiKeyToKeychain(_plugin: Plugin, _keychain: KeychainService): Promise<boolean> {
-	return false;
+/**
+ * D-09: move the legacy plaintext `ai.apiKey` into the store on load, once.
+ * Both guards matter: "field present" avoids touching clean vaults, and "nothing stored yet"
+ * stops a reload from overwriting a key the user has since rotated.
+ */
+export async function migrateApiKeyToKeychain(plugin: Plugin, keychain: KeychainService): Promise<boolean> {
+	const raw: unknown = await plugin.loadData();
+	parseJsonSafe(raw, settingsSchema, DEFAULT_SETTINGS); // INF-10: validate at the boundary
+	const data: Record<string, unknown> =
+		typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>) : {};
+	const ai = data.ai;
+	const aiRecord: Record<string, unknown> | null =
+		typeof ai === 'object' && ai !== null ? (ai as Record<string, unknown>) : null;
+	const value = aiRecord?.apiKey;
+	if (typeof value !== 'string') return false;
+	if ((await keychain.get(AI_PROVIDER_KEY_ID)) !== null) return false;
+
+	await keychain.set(AI_PROVIDER_KEY_ID, value);
+	const strippedAi: Record<string, unknown> = { ...aiRecord };
+	delete strippedAi.apiKey;
+	await plugin.saveData({ ...data, ai: strippedAi });
+	return true;
 }
 
 function toBase64(bytes: Uint8Array): string {

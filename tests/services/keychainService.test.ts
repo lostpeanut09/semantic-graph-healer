@@ -169,11 +169,13 @@ describe('KeychainService sghk1 fallback', () => {
 });
 
 class TestPlugin extends Plugin {}
+/** `data__` is mock-only, so it is absent from the real `obsidian` Plugin typings. */
+type DataPlugin = Plugin & { data__: unknown };
 
 /** Task 3 — one-shot, idempotent migration of the legacy plaintext field. */
 describe('KeychainService apiKey migration', () => {
-	function legacyPlugin(): Plugin {
-		const plugin = new TestPlugin(createConfiguredApp(), createManifest());
+	function legacyPlugin(): DataPlugin {
+		const plugin = new TestPlugin(createConfiguredApp(), createManifest()) as DataPlugin;
 		plugin.data__ = { ai: { apiKey: 'plaintext-secret' } };
 		return plugin;
 	}
