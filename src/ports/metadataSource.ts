@@ -1,0 +1,14 @@
+import type { Result } from '../model/errors';
+import type { TypedEdge } from '../model/graph';
+
+/** Vault-relative POSIX paths that need re-reading. */
+export type DirtySet = ReadonlySet<string>;
+
+/**
+ * Metadata port. Takes a `path: string`, never a `TFile`, so a fake — or Phase 12's
+ * `DatacoreSource` — can implement the contract without importing `obsidian`.
+ */
+export interface IMetadataSource {
+	edgesForPath(path: string): Result<TypedEdge[]>;
+	readonly dirtyPaths: DirtySet;
+}
