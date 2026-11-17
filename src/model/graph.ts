@@ -45,7 +45,26 @@ export function classifyUnresolved(link: string): 'doc' | 'file' | 'external' {
 	return 'doc';
 }
 
-/** RED scaffold — the REP-17 merge invariant lands in the GREEN step. */
-export function mergeEdges(_incoming: readonly TypedEdge[], _existing: readonly TypedEdge[]): TypedEdge[] {
-	return [];
+/**
+ * REP-17: one edge per (source, target, kind), keeping the highest confidence and the existing
+ * edge on a strict tie. Consumed by Phase 4/5 detectors; no `explanation` field is invented for a
+ * producer that does not exist yet.
+ */
+export function mergeEdges(incoming: readonly TypedEdge[], existing: readonly TypedEdge[]): TypedEdge[] {
+	const byKey = new Map<string, TypedEdge>();
+	for (const edge of existing) {
+		byKey.set(edgeKey(edge), edge);
+	}
+	for (const edge of incoming) {
+		const key = edgeKey(edge);
+		const prev = byKey.get(key);
+		// Strict greater-than: no epsilon, so equal confidences keep the first-seen edge.
+		byKey.set(key, prev ? (edge.confidence > prev.confidence ? edge : prev) : edge);
+	}
+	return [...byKey.values()];
+}
+
+function edgeKey(edge: TypedEdge): string {
+	const target = edge.target ?? `linktext:${edge.linktext}`;
+	return `${edge.source}\u0000${target}\u0000${edge.kind}`;
 }
