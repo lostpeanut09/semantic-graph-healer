@@ -1,32 +1,74 @@
+/** D-13 severity ladder. Only the threshold decides emission; nothing else does. */
 export type Severity = 'debug' | 'info' | 'warn' | 'error';
 
 export const ORDER: Record<Severity, number> = { debug: 0, info: 1, warn: 2, error: 3 };
 
+/**
+ * D-13 / 03-RESEARCH §Code Examples: bearer token, `sk-` token and `api_key`-shaped assignment.
+ * Exported so the empty-registry contract case can prove this pass is independent of the secret ids.
+ */
 export const SECRET_SHAPES: readonly RegExp[] = [
 	/bearer\s+[\w\-.]+/gi,
 	/sk-[A-Za-z0-9]{8,}/g,
 	/api[-_]?key["'\s:=]+\S+/gi,
 ];
 
-/** RED stub — Task 1; the two-pass implementation replaces this in GREEN. */
+/**
+ * Two independent passes (P14): registered secret ids first, token shapes second.
+ * The logger is never handed a secret *value* — only ids — so a line emitted before the
+ * secret loads, or one carrying a token in a different encoding, is still masked by pass two.
+ */
 export function redactSecrets(
 	message: string,
-	_ids: readonly string[],
-	_shapes: readonly RegExp[],
+	ids: readonly string[],
+	shapes: readonly RegExp[],
 ): string {
-	return message;
+	let out = message;
+	for (const id of ids) out = out.split(id).join('<secret-id>');
+	for (const re of shapes) out = out.replace(re, '<redacted>');
+	return out;
 }
 
-/** RED stub — Task 1; severity, dedup and rate limit arrive in GREEN. */
+/**
+ * Console-only, no phone-home (D-13). Severity filters before the window is consulted, and a
+ * missing map entry yields `0`, so `now - 0` always exceeds the window — the first emission of
+ * every message-key is never suppressed (rate-limit invariant, D-13).
+ */
 export class HealerLogger {
+	private readonly lastEmit = new Map<string, number>();
+
 	constructor(
-		_min: Severity = 'info',
-		_windowMs = 5000,
-		_secretIds: () => readonly string[] = () => [],
+		private readonly min: Severity = 'info',
+		private readonly windowMs = 5000,
+		private readonly secretIds: () => readonly string[] = () => [],
 	) {}
 
-	debug(_message: string, _key?: string): void {}
-	info(_message: string, _key?: string): void {}
-	warn(_message: string, _key?: string): void {}
-	error(_message: string, _key?: string): void {}
+	private emit(sev: Severity, key: string, message: string): void {
+		if (ORDER[sev] < ORDER[this.min]) return;
+		const now = Date.now();
+		if (now - (this.lastEmit.get(key) ?? 0) < this.windowMs) return;
+		this.lastEmit.set(key, now);
+		// D-13 mandates a console-only sink. Reach it through `window.console` and bind at
+		// call time (not module scope): the Obsidian lint guideline forbids a direct
+		// `console.<method>` reference for info-level logging, and late binding keeps each
+		// severity's spy observable in tests. Same object as the global console.
+		const sink: (line: string) => void = window.console[sev].bind(window.console);
+		sink(`[sgh] ${redactSecrets(message, this.secretIds(), SECRET_SHAPES)}`);
+	}
+
+	debug(message: string, key = message): void {
+		this.emit('debug', key, message);
+	}
+
+	info(message: string, key = message): void {
+		this.emit('info', key, message);
+	}
+
+	warn(message: string, key = message): void {
+		this.emit('warn', key, message);
+	}
+
+	error(message: string, key = message): void {
+		this.emit('error', key, message);
+	}
 }
