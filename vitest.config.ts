@@ -9,11 +9,12 @@ export default defineConfig({
 	test: {
 		globals: true,
 		environment: 'jsdom',
-		include: ['tests/**/*.test.ts'],
+		setupFiles: ['obsidian-test-mocks/vitest-setup'],
+		include: ['tests/**/*.test.ts', 'tests/**/*.spec.ts'],
 		coverage: {
 			provider: 'v8',
 			reporter: ['text', 'lcov'],
-			exclude: ['**/*.test.ts', '**/obsidian.ts'],
+			exclude: ['**/*.test.ts', '**/*.spec.ts', '**/obsidian.ts'],
 		},
 	},
 });

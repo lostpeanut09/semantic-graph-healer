@@ -1,30 +1,30 @@
 import { App, Plugin } from 'obsidian';
+import type { PluginManifest } from 'obsidian';
 
 /**
- * conftest.ts — shared test fixtures for Phase 02.
- * Provides factory helpers consumed by *.test.ts files via the
- * vitest alias `obsidian → /tests/obsidian.ts`.
+ * conftest.ts — shared test fixtures built on obsidian-test-mocks.
+ * The vitest alias `obsidian → /tests/obsidian.ts` re-exports the real mock package, so
+ * `App.createConfigured__` seeds an in-memory vault with markdown files synchronously.
  */
 
-export function createMockApp(): App {
-	return new App();
+export function createConfiguredApp(files: Record<string, string> = {}): App {
+	return App.createConfigured__({ files });
 }
 
-export function createMockManifest(id = 'semantic-graph-healer', version = '1.0.0') {
-	return { id, version };
-}
-
-export interface TestPluginInstance {
-	app: App;
-	manifest: { id: string; version: string };
+export function createManifest(): PluginManifest {
+	return {
+		id: 'semantic-graph-healer',
+		name: 'Semantic Graph Healer',
+		version: '1.0.0',
+		minAppVersion: '1.13.0',
+		description: 'Diagnoses and repairs structural problems in large Obsidian knowledge graphs',
+		author: 'lostpeanut09',
+	};
 }
 
 export function makePlugin<T extends Plugin>(
-	Ctor: new (app: App, manifest: unknown) => T,
-): TestPluginInstance {
-	const app = createMockApp();
-	const manifest = createMockManifest();
-	return { app, manifest, plugin: new Ctor(app, manifest) } as unknown as TestPluginInstance & {
-		plugin: T;
-	};
+	Ctor: new (app: App, manifest: PluginManifest) => T,
+	app?: App,
+): T {
+	return new Ctor(app ?? createConfiguredApp(), createManifest());
 }

@@ -1,10 +1,9 @@
 import { describe, it, expect } from 'vitest';
-import { mockApp } from './obsidian';
 
 describe('smoke', () => {
-	it('mocks obsidian app', () => {
-		expect(mockApp).toBeDefined();
-		expect(mockApp.vault).toBeDefined();
+	it('serves the real obsidian mock through the alias', async () => {
+		const { App } = await import('obsidian');
+		expect(typeof App.createConfigured__).toBe('function');
 	});
 
 	it('loads settings', async () => {

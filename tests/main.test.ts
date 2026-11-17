@@ -9,7 +9,7 @@ import SemanticGraphHealerPlugin from '../src/main';
  */
 describe('SemanticGraphHealerPlugin', () => {
 	const makePlugin = () => {
-		const app = new App();
+		const app = App.createConfigured__({ files: {} });
 		const manifest = {
 		id: 'semantic-graph-healer',
 		name: 'Semantic Graph Healer',
