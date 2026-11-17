@@ -159,7 +159,7 @@ describe('declarative settings disclosure', () => {
 	});
 
 	it('keeps the Optional dependencies row text-only so no key can be stripped on load', () => {
-		const row = definitions().find((item) => item.name === 'Optional dependencies');
+		const row = definitions().find((item) => 'name' in item && item.name === 'Optional dependencies');
 		expect(row).toBeDefined();
 		expect(row && 'control' in row).toBe(false);
 	});

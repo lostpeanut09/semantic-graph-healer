@@ -49,6 +49,24 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 					key: 'ai-model',
 				},
 			},
+			{
+				// D-12: text-only disclosure (SettingDefinitionEmpty). No control key means no
+				// settings key is written, so nothing can be stripped from data.json on load and
+				// the row always renders. The live "Install X to enable Y" wording is the
+				// CapabilityMatrix.gate() Notice; the full disclosure section ships in Phase 9.
+				name: 'Optional dependencies',
+				desc: 'Datacore, Breadcrumbs, Smart Connections and ExcaliBrain extend diagnostics when installed. Missing dependencies never disable core features.',
+			},
+			{
+				// D-09 / 1.13.2: the declarative control lives in SecretStorage and persists only
+				// the key reference; the value never reaches data.json.
+				name: 'AI provider key',
+				desc: 'Stored in your device keychain. The key name is saved in settings; the value never is.',
+				control: {
+					type: 'secret',
+					key: 'ai-secret',
+				},
+			},
 		];
 	}
 
@@ -60,6 +78,8 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 				return s.ai.enabled;
 			case 'ai-provider':
 				return s.ai.provider;
+			case 'ai-secret':
+				return s.ai.apiKeySecretId ?? '';
 			default:
 				return undefined;
 		}
@@ -73,6 +93,9 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 		} else if (key === 'ai-provider' && typeof value === 'string') {
 			const prov = AI_PROVIDERS.find((p) => p === value);
 			if (prov) merged.ai = { ...merged.ai, provider: prov };
+		} else if (key === 'ai-secret' && typeof value === 'string') {
+			// The declarative control persists the key; store only the reference, never a value.
+			merged.ai = { ...merged.ai, apiKeySecretId: value };
 		}
 		await this.plugin.saveData(merged);
 		this.plugin.settings = merged;
