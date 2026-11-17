@@ -1,5 +1,6 @@
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { HealerLogger, SECRET_SHAPES, redactSecrets } from '../../src/services/logger';
+import { HealerLogger, SECRET_SHAPES, createPluginLogger, redactSecrets } from '../../src/services/logger';
 
 afterEach(() => {
 	vi.restoreAllMocks();
@@ -92,5 +93,32 @@ describe('HealerLogger rate limit', () => {
 		logger.info('beta', 'key-b');
 
 		expect(info).toHaveBeenCalledTimes(2);
+	});
+});
+
+describe('registry wiring and no-IO contract', () => {
+	it('redacts ids and shapes', () => {
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const logger = createPluginLogger(() => ['ai-provider-key']);
+
+		logger.warn('key ai-provider-key with bearer abc123 failed');
+
+		expect(warn).toHaveBeenCalledTimes(1);
+		const line = String(warn.mock.calls[0]?.[0] ?? '');
+		expect(line).toContain('<secret-id>');
+		expect(line).toContain('<redacted>');
+	});
+
+	it('masks a bearer token through the regex pass with an empty registry', () => {
+		const line = redactSecrets('bearer abc123', [], SECRET_SHAPES);
+
+		expect(line).toContain('<redacted>');
+	});
+
+	it('has no file or network surface', () => {
+		const source = readFileSync(new URL('../../src/services/logger.ts', import.meta.url), 'utf8');
+		const forbidden = ['writeFile', 'appendFile', 'fetch(', 'requestUrl', 'XMLHttpRequest', 'telemetry'];
+
+		expect(forbidden.filter((token) => source.includes(token))).toEqual([]);
 	});
 });

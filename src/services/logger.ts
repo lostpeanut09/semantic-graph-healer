@@ -72,3 +72,8 @@ export class HealerLogger {
 		this.emit('error', key, message);
 	}
 }
+
+/** RED stub — Task 2; the factory that installs the registry replaces this in GREEN. */
+export function createPluginLogger(_secretIds: () => readonly string[]): HealerLogger {
+	return new HealerLogger();
+}
