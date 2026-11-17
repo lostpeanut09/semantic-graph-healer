@@ -96,8 +96,9 @@ describe('NativeMetadataSource', () => {
 			app.vault.createSync__('notes/bad.md', '');
 			// Seed the cache map directly: the mock's `setCache__` re-indexes links and rejects a
 			// numeric `link` before the adapter ever sees it, which would make this a fixture
-			// failure rather than a boundary-validation failure.
-			app.metadataCache.cache__.set('notes/bad.md', {
+			// failure rather than a boundary-validation failure. `cache__` is mock-only, so cast once.
+			const mockCache = app.metadataCache as unknown as { cache__: Map<string, unknown> };
+			mockCache.cache__.set('notes/bad.md', {
 				links: [{ link: 42, original: 'x' }] as never,
 			});
 			const source = new NativeMetadataSource(app);
@@ -106,8 +107,10 @@ describe('NativeMetadataSource', () => {
 			expect(() => {
 				result = source.edgesForPath('notes/bad.md');
 			}).not.toThrow();
-			expect(result?.ok).toBe(false);
-			if (result?.ok) return;
+			expect(result).toBeDefined();
+			if (!result) return;
+			expect(result.ok).toBe(false);
+			if (result.ok) return;
 			expect(result.error.kind).toBe('parse');
 			expect(result.error).toMatchObject({ path: 'notes/bad.md' });
 			if (result.error.kind !== 'parse') return;

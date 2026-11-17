@@ -1,16 +1,13 @@
 import type { App, CachedMetadata, EventRef, Reference, TAbstractFile } from 'obsidian';
 import { TFile } from 'obsidian';
+import { z } from 'zod';
 import { err, ok, type Result } from '../model/errors';
 import { classifyUnresolved, type TypedEdge } from '../model/graph';
+import { edgeCandidateSchema } from '../model/schemas';
 import type { DirtySet, IMetadataSource } from '../ports/metadataSource';
 import { linktextPath, resolveLinkpath } from './linkPaths';
 
-interface EdgeCandidate {
-	link: string;
-	original: string;
-	provenance: 'body' | 'frontmatter' | 'embed';
-	provenanceKey?: string;
-}
+type EdgeCandidate = z.infer<typeof edgeCandidateSchema>;
 
 /** The only graph module allowed to touch Obsidian's API. */
 export class NativeMetadataSource implements IMetadataSource {
@@ -34,7 +31,13 @@ export class NativeMetadataSource implements IMetadataSource {
 			// An unindexed file is not an error.
 			return ok([]);
 		}
-		return ok(this.toCandidates(cache).map((candidate) => this.resolveEdge(file, candidate)));
+		// D-03/D-04b: a bad MetadataCache shape is a vault-side failure converted to Result::Err
+		// at the port. No try/catch: programming errors still propagate as throws.
+		const parsed = z.array(edgeCandidateSchema).safeParse(this.toCandidates(cache));
+		if (!parsed.success) {
+			return err({ kind: 'parse', path, issues: parsed.error.issues.map((issue) => issue.message) });
+		}
+		return ok(parsed.data.map((candidate) => this.resolveEdge(file, candidate)));
 	}
 
 	get dirtyPaths(): DirtySet {
