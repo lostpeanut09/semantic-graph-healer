@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HealerLogger, SECRET_SHAPES, createPluginLogger, redactSecrets } from '../../src/services/logger';
 
@@ -116,7 +117,7 @@ describe('registry wiring and no-IO contract', () => {
 	});
 
 	it('has no file or network surface', () => {
-		const source = readFileSync(new URL('../../src/services/logger.ts', import.meta.url), 'utf8');
+		const source = readFileSync(resolve(process.cwd(), 'src/services/logger.ts'), 'utf8');
 		const forbidden = ['writeFile', 'appendFile', 'fetch(', 'requestUrl', 'XMLHttpRequest', 'telemetry'];
 
 		expect(forbidden.filter((token) => source.includes(token))).toEqual([]);

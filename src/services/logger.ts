@@ -73,7 +73,11 @@ export class HealerLogger {
 	}
 }
 
-/** RED stub — Task 2; the factory that installs the registry replaces this in GREEN. */
-export function createPluginLogger(_secretIds: () => readonly string[]): HealerLogger {
-	return new HealerLogger();
+/**
+ * D-13 install point for `src/main.ts` (plan 03-06): default severity and window live here,
+ * not at the call site. The registry arrives as a function, so the logger stays independent
+ * of the credential store and tests can supply a stub.
+ */
+export function createPluginLogger(secretIds: () => readonly string[]): HealerLogger {
+	return new HealerLogger('info', 5000, secretIds);
 }
