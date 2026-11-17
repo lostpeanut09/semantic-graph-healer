@@ -1,0 +1,96 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { HealerLogger, SECRET_SHAPES, redactSecrets } from '../../src/services/logger';
+
+afterEach(() => {
+	vi.restoreAllMocks();
+});
+
+describe('HealerLogger severity threshold', () => {
+	it('filters debug and emits error at the default severity', () => {
+		const debug = vi.spyOn(console, 'debug').mockImplementation(() => {});
+		const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const logger = new HealerLogger();
+
+		logger.debug('quiet');
+		logger.error('loud');
+
+		expect(debug).not.toHaveBeenCalled();
+		expect(error).toHaveBeenCalledTimes(1);
+	});
+
+	it('emits nothing for debug at the default severity', () => {
+		const debug = vi.spyOn(console, 'debug').mockImplementation(() => {});
+		const logger = new HealerLogger();
+
+		logger.debug('hidden');
+
+		expect(debug).not.toHaveBeenCalled();
+	});
+});
+
+describe('HealerLogger redaction', () => {
+	it('redacts a registered secret id', () => {
+		const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+		const logger = new HealerLogger('info', 5000, () => ['ai-provider-key']);
+
+		logger.info('failed for ai-provider-key');
+
+		const line = String(info.mock.calls[0]?.[0] ?? '');
+		expect(line).toContain('<secret-id>');
+		expect(line).not.toContain('ai-provider-key');
+	});
+
+	it('redacts bearer, sk- and api-key shapes', () => {
+		const line = redactSecrets(
+			'bearer abc123 and sk-abcdefgh1234 and api_key: s3cr3t-value',
+			[],
+			SECRET_SHAPES,
+		);
+
+		expect(line).toContain('<redacted>');
+		expect(line).not.toContain('abc123');
+		expect(line).not.toContain('sk-abcdefgh1234');
+		expect(line).not.toContain('s3cr3t-value');
+	});
+});
+
+describe('HealerLogger rate limit', () => {
+	beforeEach(() => {
+		vi.useFakeTimers();
+	});
+
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	it('applies the rate limit once per message key per window', () => {
+		const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+		const logger = new HealerLogger();
+
+		logger.info('same');
+		logger.info('same');
+
+		expect(info).toHaveBeenCalledTimes(1);
+	});
+
+	it('emits the first message again after the window boundary', () => {
+		const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+		const logger = new HealerLogger();
+
+		logger.info('same');
+		vi.advanceTimersByTime(5000);
+		logger.info('same');
+
+		expect(info).toHaveBeenCalledTimes(2);
+	});
+
+	it('emits two different keys inside one window', () => {
+		const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+		const logger = new HealerLogger();
+
+		logger.info('alpha', 'key-a');
+		logger.info('beta', 'key-b');
+
+		expect(info).toHaveBeenCalledTimes(2);
+	});
+});
