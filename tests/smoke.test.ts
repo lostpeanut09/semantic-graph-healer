@@ -7,9 +7,10 @@ describe('smoke', () => {
 	});
 
 	it('loads settings', async () => {
-		const { DEFAULT_SETTINGS, validateSettings } = await import('../src/settings');
+		const { DEFAULT_SETTINGS } = await import('../src/settings');
+		const { parseJsonSafe, settingsSchema } = await import('../src/types');
 		expect(DEFAULT_SETTINGS.ai.enabled).toBe(false);
-		const result = validateSettings({ ai: { provider: 'invalid' } });
+		const result = parseJsonSafe({ ai: { provider: 'invalid' }, diagnostics: {}, thresholds: {} }, settingsSchema, DEFAULT_SETTINGS);
 		expect(result.ai.provider).toBe('disabled');
 	});
 });

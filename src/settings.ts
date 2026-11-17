@@ -1,7 +1,7 @@
 import { App, PluginSettingTab, SettingDefinitionItem, Plugin } from 'obsidian';
-import { PluginSettings, DEFAULT_SETTINGS, validateSettings, AI_PROVIDERS } from './types';
+import { PluginSettings, DEFAULT_SETTINGS, parseJsonSafe, settingsSchema, AI_PROVIDERS } from './types';
 
-export { DEFAULT_SETTINGS, validateSettings };
+export { DEFAULT_SETTINGS };
 
 export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 	declare plugin: Plugin;
@@ -67,7 +67,7 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 
 	override async setControlValue(key: string, value: unknown): Promise<void> {
 		const data = (await this.plugin.loadData()) as Record<string, unknown> | null;
-		const merged = validateSettings({ ...DEFAULT_SETTINGS, ...data });
+		const merged = parseJsonSafe({ ...DEFAULT_SETTINGS, ...data }, settingsSchema, DEFAULT_SETTINGS);
 		if (key === 'ai-enabled' && typeof value === 'boolean') {
 			merged.ai = { ...merged.ai, enabled: value };
 		} else if (key === 'ai-provider' && typeof value === 'string') {
