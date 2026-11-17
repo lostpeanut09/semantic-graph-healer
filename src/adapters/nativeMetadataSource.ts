@@ -1,8 +1,9 @@
-import type { App, CachedMetadata, Reference } from 'obsidian';
-import { parseLinktext, TFile } from 'obsidian';
+import type { App, CachedMetadata, EventRef, Reference, TAbstractFile } from 'obsidian';
+import { TFile } from 'obsidian';
 import { err, ok, type Result } from '../model/errors';
 import { classifyUnresolved, type TypedEdge } from '../model/graph';
 import type { DirtySet, IMetadataSource } from '../ports/metadataSource';
+import { linktextPath, resolveLinkpath } from './linkPaths';
 
 interface EdgeCandidate {
 	link: string;
@@ -14,8 +15,14 @@ interface EdgeCandidate {
 /** The only graph module allowed to touch Obsidian's API. */
 export class NativeMetadataSource implements IMetadataSource {
 	private readonly dirty = new Set<string>();
+	private readonly pendingResolve = new Set<string>();
+	private cachesReady = false;
+	private resolutionComplete = false;
 
-	constructor(private readonly app: App) {}
+	constructor(
+		private readonly app: App,
+		private readonly register: (ref: EventRef) => void = () => undefined,
+	) {}
 
 	edgesForPath(path: string): Result<TypedEdge[]> {
 		const file = this.app.vault.getAbstractFileByPath(path);
@@ -34,8 +41,64 @@ export class NativeMetadataSource implements IMetadataSource {
 		return this.dirty;
 	}
 
-	/** RED scaffold — event wiring lands in the GREEN step. */
-	start(): void {}
+	/** Register inside onLayoutReady: a vault `create` fires for every file on vault load otherwise. */
+	start(): void {
+		this.app.workspace.onLayoutReady(() => this.registerEvents());
+	}
+
+	private registerEvents(): void {
+		const vault = this.app.vault;
+		const cache = this.app.metadataCache;
+
+		this.register(vault.on('create', (file: TAbstractFile) => {
+			if (file instanceof TFile) this.noteChanged(file.path);
+		}));
+		this.register(vault.on('modify', (file: TAbstractFile) => {
+			if (file instanceof TFile) this.noteChanged(file.path);
+		}));
+		this.register(vault.on('delete', (file: TAbstractFile) => {
+			if (file instanceof TFile) this.dirty.add(file.path);
+		}));
+		// D-06: metadataCache `changed` does not fire on rename — remove and insert in one cycle.
+		this.register(vault.on('rename', (file: TAbstractFile, oldPath: string) => {
+			if (file instanceof TFile) {
+				this.dirty.delete(oldPath);
+				this.noteChanged(file.path);
+			}
+		}));
+		this.register(cache.on('changed', (file: TFile) => this.noteChanged(file.path)));
+		// D-06: a rename requeues resolution, so this is where inbound-link self-heal is observed.
+		this.register(cache.on('resolve', (file: TFile) => {
+			this.dirty.add(file.path);
+		}));
+		this.register(cache.on('resolved', () => this.onResolved()));
+		this.register(cache.on('deleted', (file: TFile) => {
+			this.dirty.delete(file.path);
+		}));
+	}
+
+	/** A path whose links may still be dangling when first read. */
+	private noteChanged(path: string): void {
+		this.dirty.add(path);
+		this.pendingResolve.add(path);
+	}
+
+	/**
+	 * Batch-completion barrier plus D-05's two-phase startup readiness: the first `resolved`
+	 * means caches are valid, subsequent ones mean link resolution is complete. Both jobs share
+	 * this one handler, so every re-read stays ordered on the main thread.
+	 */
+	private onResolved(): void {
+		if (!this.cachesReady) {
+			this.cachesReady = true;
+		} else if (!this.resolutionComplete) {
+			this.resolutionComplete = true;
+		}
+		for (const path of this.pendingResolve) {
+			this.dirty.add(path);
+		}
+		this.pendingResolve.clear();
+	}
 
 	private toCandidates(cache: CachedMetadata): EdgeCandidate[] {
 		const fromReferences = (references: Reference[] | undefined, provenance: EdgeCandidate['provenance']): EdgeCandidate[] =>
@@ -57,8 +120,8 @@ export class NativeMetadataSource implements IMetadataSource {
 	}
 
 	private resolveEdge(file: TFile, candidate: EdgeCandidate): TypedEdge {
-		const { path: linkpath } = parseLinktext(candidate.link);
-		const dest = this.app.metadataCache.getFirstLinkpathDest(linkpath, file.path);
+		const linkpath = linktextPath(candidate.link);
+		const dest = resolveLinkpath(this.app.metadataCache, linkpath, file.path);
 		const target = dest ? dest.path : null;
 		return {
 			source: file.path,
