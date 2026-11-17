@@ -12,7 +12,7 @@ import type { PluginSettings } from '../../src/types';
 import { createConfiguredApp } from '../conftest';
 
 // jsdom's crypto has getRandomValues but no subtle; the plugin runs in Electron, which has both.
-if (!globalThis.crypto?.subtle) vi.stubGlobal('crypto', webcrypto);
+vi.stubGlobal('crypto', webcrypto);
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -155,7 +155,7 @@ describe('KeychainService sghk1 fallback', () => {
 		const service = new KeychainService(unavailableStorage(), settings.accessor);
 		await service.set('first-id', 'secret-one');
 		expect(spy).toHaveBeenCalledTimes(1);
-		const message = String(spy.mock.calls[0][0]);
+		const message = spy.mock.calls[0]?.[0] as string;
 		expect(message.toLowerCase().includes('obfuscation-grade')).toBe(true);
 		expect(message.toLowerCase().includes('data.json')).toBe(true);
 		expect(message.toLowerCase().includes('sync')).toBe(true);

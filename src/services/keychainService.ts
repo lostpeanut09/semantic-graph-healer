@@ -1,11 +1,11 @@
+import { Notice } from 'obsidian';
 import type { App } from 'obsidian';
 import type { PluginSettings } from '../types';
 
-/**
- * RED stub — Task 2 of plan 03-04. Exports exist so tests compile; values/behaviour are wrong
- * so the sghk1 tests fail on their assertions, not on a missing import. Replaced in GREEN.
- */
+/** D-09: the secret id the legacy plaintext `ai.apiKey` migrates into. */
 export const AI_PROVIDER_KEY_ID = 'ai-provider-key';
+
+/** Locked sghk1 format (user decision 2026-10-31): prefix + base64 of the byte layout below. */
 export const SGHK1_PREFIX = 'sghk1:';
 export const PBKDF2_ITERATIONS = 220000;
 export const SALT_BYTES = 16;
@@ -13,34 +13,172 @@ export const IV_BYTES = 12;
 export const TAG_BYTES = 16;
 export const SEED_BYTES = 32;
 
+/**
+ * Record layout (locked decision, D-08/Q2): `sghk1:` + base64([16B salt][12B IV][16B tag][ciphertext]).
+ * AES-GCM's WebCrypto `encrypt` appends the tag to the ciphertext; we split it back out so the
+ * versioned wire format stays exactly as locked. PBKDF2-HMAC-SHA512 at 220,000 iterations derives
+ * a 256-bit AES key from the seed in `ai.fallbackSeed` and the per-record salt.
+ */
+const DISCLOSURE_MESSAGE =
+	'This device has no OS keychain; your key is protected with device-local obfuscation-grade encryption only. ' +
+	'The key material lives in data.json, which syncs with your vault — this is not keychain-equivalent protection.';
+
 export interface SettingsAccessor {
 	read(): PluginSettings;
 	write(next: PluginSettings): void | Promise<void>;
 }
 
+function toBase64(bytes: Uint8Array): string {
+	let binary = '';
+	for (const byte of bytes) binary += String.fromCharCode(byte);
+	return btoa(binary);
+}
+
+function fromBase64(value: string): Uint8Array<ArrayBuffer> {
+	const binary = atob(value);
+	const bytes = new Uint8Array(binary.length);
+	for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+	return bytes;
+}
+
+async function deriveFallbackKey(
+	seed: Uint8Array<ArrayBuffer>,
+	salt: Uint8Array<ArrayBuffer>,
+): Promise<CryptoKey> {
+	const material = await crypto.subtle.importKey('raw', seed, 'PBKDF2', false, ['deriveBits']);
+	const bits = await crypto.subtle.deriveBits(
+		{ name: 'PBKDF2', salt, iterations: PBKDF2_ITERATIONS, hash: 'SHA-512' },
+		material,
+		256,
+	);
+	return crypto.subtle.importKey('raw', bits, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+}
+
+interface FallbackRecord {
+	salt: Uint8Array<ArrayBuffer>;
+	iv: Uint8Array<ArrayBuffer>;
+	tag: Uint8Array<ArrayBuffer>;
+	ciphertext: Uint8Array<ArrayBuffer>;
+}
+
+/**
+ * D-08/D-10: device-local credential store. `app.secretStorage` (Electron `safeStorage` on
+ * desktop) is the sole primary path; the sghk1 record is a documented obfuscation-grade
+ * fallback, never a silent plaintext substitute.
+ *
+ * WebCrypto operations are asynchronous, so `get`/`set` return promises; this is required by the
+ * mandated `crypto.subtle` primitives (a synchronous `void` fallback cannot exist).
+ */
 export class KeychainService {
 	constructor(
 		private readonly app: App,
 		private readonly settings: SettingsAccessor,
 	) {}
 
-	async get(_id: string): Promise<string | null> {
-		return null;
+	/** Never throws to its caller: an unavailable store simply reads as "no secret". */
+	async get(id: string): Promise<string | null> {
+		try {
+			const primary = this.app.secretStorage.getSecret(id);
+			if (primary !== null && primary !== undefined) return primary;
+		} catch {
+			/* fall through to the fallback record */
+		}
+		return this.readFallback();
 	}
 
-	async set(_id: string, _value: string): Promise<'secret-storage' | 'fallback'> {
-		return 'secret-storage';
+	/**
+	 * The try/catch covers the two real throws ("Secure storage is not available." and an
+	 * invalid id); the read-back covers a keychain write failure that `setSecret` reports only
+	 * as a fire-and-forget rejected promise (03-RESEARCH Pitfall P4).
+	 */
+	async set(id: string, value: string): Promise<'secret-storage' | 'fallback'> {
+		if (!KeychainService.isValidId(id)) throw new Error(`invalid secret id: ${id}`);
+		try {
+			this.app.secretStorage.setSecret(id, value);
+			if (this.app.secretStorage.getSecret(id) === value) return 'secret-storage';
+		} catch {
+			/* fall through to the fallback path */
+		}
+		await this.writeFallback(id, value);
+		return 'fallback';
 	}
 
+	/** D-13's redaction source: ids only, never values. */
 	registeredIds(): string[] {
-		return [];
+		return this.app.secretStorage.listSecrets();
 	}
 
+	/** Obsidian's own predicate, copied verbatim from the installed implementation. */
 	private static isValidId(id: string): boolean {
 		return /^[a-z0-9-]+$/.test(id) && id.length <= 64;
 	}
 
-	private async writeFallback(_id: string, _value: string): Promise<void> {
-		// Stub — the locked sghk1 record lands here in GREEN.
+	private parseRecord(record: string): FallbackRecord | null {
+		if (!record.startsWith(SGHK1_PREFIX)) return null;
+		const bytes = fromBase64(record.slice(SGHK1_PREFIX.length));
+		const header = SALT_BYTES + IV_BYTES + TAG_BYTES;
+		if (bytes.length < header) return null;
+		return {
+			salt: bytes.subarray(0, SALT_BYTES),
+			iv: bytes.subarray(SALT_BYTES, SALT_BYTES + IV_BYTES),
+			tag: bytes.subarray(SALT_BYTES + IV_BYTES, header),
+			ciphertext: bytes.subarray(header),
+		};
+	}
+
+	private async readFallback(): Promise<string | null> {
+		const settings = this.settings.read();
+		const record = settings.ai.fallbackKey;
+		const seed = settings.ai.fallbackSeed;
+		if (!record || !seed) return null;
+		const parsed = this.parseRecord(record);
+		if (!parsed) return null;
+		try {
+			const key = await deriveFallbackKey(fromBase64(seed), parsed.salt);
+			const sealed = new Uint8Array(parsed.ciphertext.length + TAG_BYTES);
+			sealed.set(parsed.ciphertext, 0);
+			sealed.set(parsed.tag, parsed.ciphertext.length);
+			const plain = await crypto.subtle.decrypt(
+				{ name: 'AES-GCM', iv: parsed.iv, tagLength: TAG_BYTES * 8 },
+				key,
+				sealed,
+			);
+			return new TextDecoder().decode(plain);
+		} catch {
+			return null;
+		}
+	}
+
+	private async writeFallback(_id: string, value: string): Promise<void> {
+		const settings = this.settings.read();
+		let seed = settings.ai.fallbackSeed;
+		if (seed === null) {
+			// The seed is the only key-wrapping material; there is no trustworthy device-bound
+			// source when SecretStorage is absent. Mint once, persist, and disclose honestly.
+			seed = toBase64(crypto.getRandomValues(new Uint8Array(SEED_BYTES)));
+			new Notice(DISCLOSURE_MESSAGE);
+		}
+		const existing = settings.ai.fallbackKey ? this.parseRecord(settings.ai.fallbackKey) : null;
+		const salt = existing?.salt ?? crypto.getRandomValues(new Uint8Array(SALT_BYTES));
+		const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES));
+		const key = await deriveFallbackKey(fromBase64(seed), salt);
+		const sealed = new Uint8Array(
+			await crypto.subtle.encrypt(
+				{ name: 'AES-GCM', iv },
+				key,
+				new Uint8Array(new TextEncoder().encode(value)),
+			),
+		);
+		const ciphertext = sealed.subarray(0, sealed.length - TAG_BYTES);
+		const tag = sealed.subarray(sealed.length - TAG_BYTES);
+		const record = new Uint8Array(SALT_BYTES + IV_BYTES + TAG_BYTES + ciphertext.length);
+		record.set(salt, 0);
+		record.set(iv, SALT_BYTES);
+		record.set(tag, SALT_BYTES + IV_BYTES);
+		record.set(ciphertext, SALT_BYTES + IV_BYTES + TAG_BYTES);
+		await this.settings.write({
+			...settings,
+			ai: { ...settings.ai, fallbackKey: SGHK1_PREFIX + toBase64(record), fallbackSeed: seed },
+		});
 	}
 }
