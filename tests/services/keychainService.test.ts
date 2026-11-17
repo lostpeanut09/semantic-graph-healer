@@ -1,15 +1,16 @@
 import { webcrypto } from 'node:crypto';
-import { Notice } from 'obsidian';
+import { Notice, Plugin } from 'obsidian';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
 	AI_PROVIDER_KEY_ID,
 	KeychainService,
 	PBKDF2_ITERATIONS,
 	SGHK1_PREFIX,
+	migrateApiKeyToKeychain,
 } from '../../src/services/keychainService';
 import { settingsSchema } from '../../src/model/schemas';
 import type { PluginSettings } from '../../src/types';
-import { createConfiguredApp } from '../conftest';
+import { createConfiguredApp, createManifest } from '../conftest';
 
 // jsdom's crypto has getRandomValues but no subtle; the plugin runs in Electron, which has both.
 vi.stubGlobal('crypto', webcrypto);
@@ -164,5 +165,46 @@ describe('KeychainService sghk1 fallback', () => {
 		const primary = new KeychainService(createConfiguredApp(), makeSettings().accessor);
 		await primary.set('third-id', 'secret-three');
 		expect(spy).toHaveBeenCalledTimes(1);
+	});
+});
+
+class TestPlugin extends Plugin {}
+
+/** Task 3 — one-shot, idempotent migration of the legacy plaintext field. */
+describe('KeychainService apiKey migration', () => {
+	function legacyPlugin(): Plugin {
+		const plugin = new TestPlugin(createConfiguredApp(), createManifest());
+		plugin.data__ = { ai: { apiKey: 'plaintext-secret' } };
+		return plugin;
+	}
+
+	it('migration moves a plaintext ai.apiKey into the store exactly once', async () => {
+		const settings = makeSettings();
+		const keychain = new KeychainService(createConfiguredApp(), settings.accessor);
+		const plugin = legacyPlugin();
+		const saveSpy = vi.spyOn(plugin, 'saveData');
+
+		expect(await migrateApiKeyToKeychain(plugin, keychain)).toBe(true);
+		expect(await keychain.get(AI_PROVIDER_KEY_ID)).toBe('plaintext-secret');
+		const ai = (plugin.data__ as { ai: Record<string, unknown> }).ai;
+		expect(Object.prototype.hasOwnProperty.call(ai, 'apiKey')).toBe(false);
+		expect(saveSpy).toHaveBeenCalledTimes(1);
+
+		// A second load over the saved data must be a no-op, never overwrite a rotated key.
+		expect(await migrateApiKeyToKeychain(plugin, keychain)).toBe(false);
+		expect(await keychain.get(AI_PROVIDER_KEY_ID)).toBe('plaintext-secret');
+		expect(saveSpy).toHaveBeenCalledTimes(1);
+	});
+
+	it('no plaintext survives migration in the persisted data', async () => {
+		const settings = makeSettings();
+		const keychain = new KeychainService(createConfiguredApp(), settings.accessor);
+		const plugin = legacyPlugin();
+
+		await migrateApiKeyToKeychain(plugin, keychain);
+		const persisted = JSON.stringify(plugin.data__);
+		expect(persisted.includes('plaintext-secret')).toBe(false);
+		expect(persisted.includes('apiKey')).toBe(false);
+		expect(await keychain.get(AI_PROVIDER_KEY_ID)).toBe('plaintext-secret');
 	});
 });

@@ -1,5 +1,5 @@
 import { Notice } from 'obsidian';
-import type { App } from 'obsidian';
+import type { App, Plugin } from 'obsidian';
 import type { PluginSettings } from '../types';
 
 /** D-09: the secret id the legacy plaintext `ai.apiKey` migrates into. */
@@ -26,6 +26,11 @@ const DISCLOSURE_MESSAGE =
 export interface SettingsAccessor {
 	read(): PluginSettings;
 	write(next: PluginSettings): void | Promise<void>;
+}
+
+/** RED stub — Task 3; the real one-shot migration replaces this in GREEN. */
+export async function migrateApiKeyToKeychain(_plugin: Plugin, _keychain: KeychainService): Promise<boolean> {
+	return false;
 }
 
 function toBase64(bytes: Uint8Array): string {
