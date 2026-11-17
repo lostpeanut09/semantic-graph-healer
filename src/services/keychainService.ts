@@ -1,54 +1,46 @@
 import type { App } from 'obsidian';
-
-/** D-09: the secret id the legacy plaintext `ai.apiKey` migrates into. */
-export const AI_PROVIDER_KEY_ID = 'ai-provider-key';
+import type { PluginSettings } from '../types';
 
 /**
- * D-08/D-10: device-local credential store. `app.secretStorage` (Electron `safeStorage` on
- * desktop) is the sole primary path; the `sghk1` record is a documented obfuscation-grade
- * fallback, never a silent plaintext substitute.
+ * RED stub — Task 2 of plan 03-04. Exports exist so tests compile; values/behaviour are wrong
+ * so the sghk1 tests fail on their assertions, not on a missing import. Replaced in GREEN.
  */
+export const AI_PROVIDER_KEY_ID = 'ai-provider-key';
+export const SGHK1_PREFIX = 'sghk1:';
+export const PBKDF2_ITERATIONS = 220000;
+export const SALT_BYTES = 16;
+export const IV_BYTES = 12;
+export const TAG_BYTES = 16;
+export const SEED_BYTES = 32;
+
+export interface SettingsAccessor {
+	read(): PluginSettings;
+	write(next: PluginSettings): void | Promise<void>;
+}
+
 export class KeychainService {
-	constructor(private readonly app: App) {}
+	constructor(
+		private readonly app: App,
+		private readonly settings: SettingsAccessor,
+	) {}
 
-	/** Never throws to its caller: an unavailable store simply reads as "no secret". */
-	get(id: string): string | null {
-		try {
-			return this.app.secretStorage.getSecret(id);
-		} catch {
-			return null;
-		}
+	async get(_id: string): Promise<string | null> {
+		return null;
 	}
 
-	/**
-	 * The try/catch covers the two real throws ("Secure storage is not available." and an
-	 * invalid id); the read-back covers a keychain write failure that `setSecret` reports only
-	 * as a fire-and-forget rejected promise (03-RESEARCH Pitfall P4).
-	 */
-	set(id: string, value: string): 'secret-storage' | 'fallback' {
-		if (!KeychainService.isValidId(id)) throw new Error(`invalid secret id: ${id}`);
-		try {
-			this.app.secretStorage.setSecret(id, value);
-			if (this.app.secretStorage.getSecret(id) === value) return 'secret-storage';
-		} catch {
-			/* fall through to the fallback path */
-		}
-		this.writeFallback(id, value);
-		return 'fallback';
+	async set(_id: string, _value: string): Promise<'secret-storage' | 'fallback'> {
+		return 'secret-storage';
 	}
 
-	/** D-13's redaction source: ids only, never values. */
 	registeredIds(): string[] {
-		return this.app.secretStorage.listSecrets();
+		return [];
 	}
 
-	/** Obsidian's own predicate, copied verbatim from the installed implementation. */
 	private static isValidId(id: string): boolean {
 		return /^[a-z0-9-]+$/.test(id) && id.length <= 64;
 	}
 
-	/** Stub — the locked sghk1 record is implemented in Task 2. */
-	private writeFallback(_id: string, _value: string): void {
-		// Intentionally empty for this task; the primary path is what is under test here.
+	private async writeFallback(_id: string, _value: string): Promise<void> {
+		// Stub — the locked sghk1 record lands here in GREEN.
 	}
 }
