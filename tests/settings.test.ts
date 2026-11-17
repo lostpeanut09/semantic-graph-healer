@@ -1,5 +1,10 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { Plugin } from 'obsidian';
 import { describe, it, expect } from 'vitest';
+import { SemanticGraphHealerSettingTab } from '../src/settings';
 import { AI_PROVIDERS, DEFAULT_SETTINGS, parseJsonSafe, settingsSchema } from '../src/types';
+import { createConfiguredApp, createManifest } from './conftest';
 
 const parse = (input: unknown) => parseJsonSafe(input, settingsSchema, DEFAULT_SETTINGS);
 
@@ -133,5 +138,38 @@ describe('parseJsonSafe / settingsSchema', () => {
 			expect(DEFAULT_SETTINGS.ai).not.toHaveProperty('apiKey');
 			expect(parse({ ai: { apiKey: 'sk-test-123' }, diagnostics: {}, thresholds: {} }).ai).not.toHaveProperty('apiKey');
 		});
+	});
+});
+
+/** The real `Plugin` constructor is protected in the public typings; a subclass exposes it. */
+class TestPlugin extends Plugin {}
+
+const definitions = () => {
+	const app = createConfiguredApp();
+	const tab = new SemanticGraphHealerSettingTab(app, new TestPlugin(app, createManifest()));
+	return tab.getSettingDefinitions();
+};
+
+describe('declarative settings disclosure', () => {
+	it('exposes a declarative secret control keyed to ai-secret', () => {
+		const rows = definitions();
+		const secret = rows.find((row) => 'control' in row && row.control?.type === 'secret');
+		expect(secret).toBeDefined();
+		expect(secret && 'control' in secret && secret.control?.key).toBe('ai-secret');
+	});
+
+	it('keeps the Optional dependencies row text-only so no key can be stripped on load', () => {
+		const row = definitions().find((item) => item.name === 'Optional dependencies');
+		expect(row).toBeDefined();
+		expect(row && 'control' in row).toBe(false);
+	});
+
+	it('pins the manifest floor to the version that legalizes the secret control', () => {
+		const manifest = JSON.parse(readFileSync(resolve(process.cwd(), 'manifest.json'), 'utf8')) as {
+			minAppVersion: string;
+			isDesktopOnly: boolean;
+		};
+		expect(manifest.minAppVersion).toBe('1.13.2');
+		expect(manifest.isDesktopOnly).toBe(true);
 	});
 });
