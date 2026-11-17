@@ -1,0 +1,20 @@
+import type { MetadataCache, TFile } from 'obsidian';
+import { parseLinktext } from 'obsidian';
+
+/**
+ * D-07: the only place a path-resolution primitive is named. All resolution goes through
+ * Obsidian's own helpers with vault-relative POSIX paths from `TFile.path`; unresolved linktexts
+ * are untrusted input and are never decoded or concatenated into a path by hand.
+ */
+
+export function linktextPath(link: string): string {
+	return parseLinktext(link).path;
+}
+
+export function resolveLinkpath(
+	metadataCache: MetadataCache,
+	linkpath: string,
+	sourcePath: string,
+): TFile | null {
+	return metadataCache.getFirstLinkpathDest(linkpath, sourcePath);
+}

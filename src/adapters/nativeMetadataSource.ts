@@ -34,6 +34,9 @@ export class NativeMetadataSource implements IMetadataSource {
 		return this.dirty;
 	}
 
+	/** RED scaffold — event wiring lands in the GREEN step. */
+	start(): void {}
+
 	private toCandidates(cache: CachedMetadata): EdgeCandidate[] {
 		const fromReferences = (references: Reference[] | undefined, provenance: EdgeCandidate['provenance']): EdgeCandidate[] =>
 			(references ?? []).map((reference) => ({

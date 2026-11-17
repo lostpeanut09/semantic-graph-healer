@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import type { App } from 'obsidian';
 import { NativeMetadataSource } from '../../src/adapters/nativeMetadataSource';
 import { createConfiguredApp } from '../conftest';
 import { MOCK_VAULT_FILES } from '../fixtures/mockVault';
@@ -10,7 +11,14 @@ import { MOCK_VAULT_FILES } from '../fixtures/mockVault';
  * The mock's getFirstLinkpathDest ignores sourcePath, so assertions stay to absolute-path and
  * unique-basename resolution; relative-link resolution belongs to the test-vault/ UAT.
  */
-const sourceFor = () => new NativeMetadataSource(createConfiguredApp(MOCK_VAULT_FILES));
+const appFor = () => createConfiguredApp(MOCK_VAULT_FILES);
+const sourceFor = () => new NativeMetadataSource(appFor());
+
+const fileAt = (app: App, path: string) => {
+	const file = app.vault.getFileByPath(path);
+	if (!file) throw new Error(`fixture file ${path} is missing`);
+	return file;
+};
 
 describe('NativeMetadataSource', () => {
 	describe('edgesForPath', () => {
@@ -79,6 +87,73 @@ describe('NativeMetadataSource', () => {
 				ok: false,
 				error: { kind: 'not_found', path: 'notes/does-not-exist.md' },
 			});
+		});
+	});
+
+	describe('dirty set', () => {
+		const started = () => {
+			const app = appFor();
+			const source = new NativeMetadataSource(app);
+			source.start();
+			return { app, source };
+		};
+
+		it('dirty set stays empty before setLayoutReady__', () => {
+			const { app, source } = started();
+			expect(source.dirtyPaths.size).toBe(0);
+			// Pitfall P9: `create` fires for every file on vault load, so handlers must be
+			// registered inside onLayoutReady — a pre-ready create must not mark anything.
+			app.vault.createSync__('notes/new.md', '');
+			expect(source.dirtyPaths.size).toBe(0);
+		});
+
+		it('dirty set gains a path on create after setLayoutReady__', () => {
+			const { app, source } = started();
+			app.workspace.setLayoutReady__();
+			expect(source.dirtyPaths.size).toBe(0);
+			app.vault.createSync__('notes/new.md', '');
+			expect(source.dirtyPaths.has('notes/new.md')).toBe(true);
+		});
+
+		it('dirty set swaps old and new paths on rename', async () => {
+			const { app, source } = started();
+			app.workspace.setLayoutReady__();
+			await app.vault.rename(fileAt(app, 'notes/alpha.md'), 'notes/renamed.md');
+			expect(source.dirtyPaths.has('notes/alpha.md')).toBe(false);
+			expect(source.dirtyPaths.has('notes/renamed.md')).toBe(true);
+		});
+
+		it('dirty set drops a path on delete', async () => {
+			const { app, source } = started();
+			app.workspace.setLayoutReady__();
+			const file = app.vault.createSync__('notes/gone.md', '');
+			expect(source.dirtyPaths.has('notes/gone.md')).toBe(true);
+			await app.vault.delete(file);
+			// The vault event marks the path for reconciliation; metadataCache `deleted`
+			// (driven explicitly — the mock never fires it) is what clears it.
+			expect(source.dirtyPaths.has('notes/gone.md')).toBe(true);
+			app.metadataCache.trigger('deleted', file, null);
+			expect(source.dirtyPaths.has('notes/gone.md')).toBe(false);
+		});
+
+		it('dirty set gains a path from resolve and resolved', () => {
+			const { app, source } = started();
+			app.workspace.setLayoutReady__();
+
+			app.metadataCache.trigger('resolve', fileAt(app, 'notes/beta.md'));
+			expect(source.dirtyPaths.has('notes/beta.md')).toBe(true);
+
+			// A path read while its links were still dangling sits in pendingResolve.
+			const pending = app.vault.createSync__('notes/pending.md', 'Links to [[beta]].');
+			app.metadataCache.trigger('deleted', pending, null);
+			expect(source.dirtyPaths.has('notes/pending.md')).toBe(false);
+			// `resolved` is the batch-completion barrier: it re-adds pending paths.
+			app.metadataCache.trigger('resolved');
+			expect(source.dirtyPaths.has('notes/pending.md')).toBe(true);
+			// The pending set is then empty, so a later barrier cannot resurrect the path.
+			app.metadataCache.trigger('deleted', pending, null);
+			app.metadataCache.trigger('resolved');
+			expect(source.dirtyPaths.has('notes/pending.md')).toBe(false);
 		});
 	});
 });
