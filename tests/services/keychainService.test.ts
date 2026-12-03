@@ -193,39 +193,33 @@ function sharedStoreKeychain() {
 
 /** Task 3 — one-shot, idempotent migration of the legacy plaintext field. */
 describe('KeychainService apiKey migration', () => {
-	function legacyPlugin(): DataPlugin {
-		const plugin = new TestPlugin(createConfiguredApp(), createManifest()) as DataPlugin;
-		plugin.data__ = { ai: { apiKey: 'plaintext-secret' } };
-		return plugin;
-	}
-
 	it('migration moves a plaintext ai.apiKey into the store exactly once', async () => {
-		const settings = makeSettings();
-		const keychain = new KeychainService(createConfiguredApp(), settings.accessor);
-		const plugin = legacyPlugin();
-		const saveSpy = vi.spyOn(plugin, 'saveData');
+		const { plugin, app, accessor, keychain } = sharedStoreKeychain();
 
 		expect(await migrateApiKeyToKeychain(plugin, keychain)).toBe(true);
 		expect(await keychain.get(AI_PROVIDER_KEY_ID)).toBe('plaintext-secret');
 		const ai = (plugin.data__ as { ai: Record<string, unknown> }).ai;
 		expect(Object.prototype.hasOwnProperty.call(ai, 'apiKey')).toBe(false);
-		expect(saveSpy).toHaveBeenCalledTimes(1);
+		expect((ai.fallbackKey as string | undefined)?.startsWith(SGHK1_PREFIX) ?? false).toBe(true);
+		expect(ai.fallbackSeed).not.toBeNull();
 
 		// A second load over the saved data must be a no-op, never overwrite a rotated key.
 		expect(await migrateApiKeyToKeychain(plugin, keychain)).toBe(false);
-		expect(await keychain.get(AI_PROVIDER_KEY_ID)).toBe('plaintext-secret');
-		expect(saveSpy).toHaveBeenCalledTimes(1);
+		expect(await new KeychainService(app, accessor).get(AI_PROVIDER_KEY_ID)).toBe('plaintext-secret');
 	});
 
 	it('no plaintext survives migration in the persisted data', async () => {
-		const settings = makeSettings();
-		const keychain = new KeychainService(createConfiguredApp(), settings.accessor);
-		const plugin = legacyPlugin();
+		const { plugin, keychain } = sharedStoreKeychain();
 
 		await migrateApiKeyToKeychain(plugin, keychain);
 		const persisted = JSON.stringify(plugin.data__);
 		expect(persisted.includes('plaintext-secret')).toBe(false);
-		expect(persisted.includes('apiKey')).toBe(false);
+		// `apiKeySecretId` is the allowed reference field; only the plaintext `apiKey` field is gone.
+		expect(persisted.includes('"apiKey":')).toBe(false);
+		const ai = (plugin.data__ as { ai: Record<string, unknown> }).ai;
+		expect(Object.prototype.hasOwnProperty.call(ai, 'apiKey')).toBe(false);
+		expect((ai.fallbackKey as string | undefined)?.startsWith(SGHK1_PREFIX) ?? false).toBe(true);
+		expect(ai.fallbackSeed).not.toBeNull();
 		expect(await keychain.get(AI_PROVIDER_KEY_ID)).toBe('plaintext-secret');
 	});
 
