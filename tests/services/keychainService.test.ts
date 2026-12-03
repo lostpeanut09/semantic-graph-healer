@@ -240,7 +240,7 @@ describe('KeychainService apiKey migration', () => {
 		expect(await reloaded.get(AI_PROVIDER_KEY_ID)).toBe('plaintext-secret');
 
 		const ai = (plugin.data__ as { ai: Record<string, unknown> }).ai;
-		expect(ai.fallbackKey?.startsWith(SGHK1_PREFIX) ?? false).toBe(true);
+		expect((ai.fallbackKey as string | undefined)?.startsWith(SGHK1_PREFIX) ?? false).toBe(true);
 		expect(ai.fallbackSeed).not.toBeNull();
 		expect(Object.prototype.hasOwnProperty.call(ai, 'apiKey')).toBe(false);
 

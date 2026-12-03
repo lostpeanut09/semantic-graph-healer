@@ -47,9 +47,20 @@ export async function migrateApiKeyToKeychain(plugin: Plugin, keychain: Keychain
 	if ((await keychain.get(AI_PROVIDER_KEY_ID)) !== null) return false;
 
 	await keychain.set(AI_PROVIDER_KEY_ID, value);
-	const strippedAi: Record<string, unknown> = { ...aiRecord };
+	// `keychain.set()` may persist the sghk1 fallback through SettingsAccessor.write (which is
+	// `plugin.saveData()` in production). Save from a fresh read so that record is not destroyed
+	// by a snapshot captured before the write (03-VERIFICATION CR-01).
+	const latest: unknown = await plugin.loadData();
+	const latestData: Record<string, unknown> =
+		typeof latest === 'object' && latest !== null ? (latest as Record<string, unknown>) : data;
+	const latestAi = latestData.ai;
+	const latestAiRecord: Record<string, unknown> | null =
+		typeof latestAi === 'object' && latestAi !== null
+			? (latestAi as Record<string, unknown>)
+			: aiRecord;
+	const strippedAi: Record<string, unknown> = { ...latestAiRecord };
 	delete strippedAi.apiKey;
-	await plugin.saveData({ ...data, ai: strippedAi });
+	await plugin.saveData({ ...latestData, ai: strippedAi });
 	return true;
 }
 
