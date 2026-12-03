@@ -7,9 +7,10 @@ import {
 	PBKDF2_ITERATIONS,
 	SGHK1_PREFIX,
 	migrateApiKeyToKeychain,
+	type SettingsAccessor,
 } from '../../src/services/keychainService';
 import { settingsSchema } from '../../src/model/schemas';
-import type { PluginSettings } from '../../src/types';
+import { DEFAULT_SETTINGS, parseJsonSafe, type PluginSettings } from '../../src/types';
 import { createConfiguredApp, createManifest } from '../conftest';
 
 // jsdom's crypto has getRandomValues but no subtle; the plugin runs in Electron, which has both.
@@ -172,6 +173,24 @@ class TestPlugin extends Plugin {}
 /** `data__` is mock-only, so it is absent from the real `obsidian` Plugin typings. */
 type DataPlugin = Plugin & { data__: unknown };
 
+/**
+ * Production wiring in miniature: `SettingsAccessor.write` calls `plugin.saveData()` and `read`
+ * parses the SAME `data.json` stand-in the migration re-reads. `read` is synchronous, so it
+ * parses `data__` directly rather than awaiting `plugin.loadData()`; `SecretStorage` is
+ * unavailable, forcing every write through the sghk1 fallback record.
+ */
+function sharedStoreKeychain() {
+	const plugin = new TestPlugin(createConfiguredApp(), createManifest()) as DataPlugin;
+	plugin.data__ = { ai: { apiKey: 'plaintext-secret' } };
+	const app = unavailableStorage();
+	vi.spyOn(app.secretStorage, 'getSecret').mockReturnValue(null);
+	const accessor: SettingsAccessor = {
+		read: () => parseJsonSafe(plugin.data__, settingsSchema, DEFAULT_SETTINGS),
+		write: (next) => plugin.saveData(next),
+	};
+	return { plugin, app, accessor, keychain: new KeychainService(app, accessor) };
+}
+
 /** Task 3 — one-shot, idempotent migration of the legacy plaintext field. */
 describe('KeychainService apiKey migration', () => {
 	function legacyPlugin(): DataPlugin {
@@ -208,5 +227,25 @@ describe('KeychainService apiKey migration', () => {
 		expect(persisted.includes('plaintext-secret')).toBe(false);
 		expect(persisted.includes('apiKey')).toBe(false);
 		expect(await keychain.get(AI_PROVIDER_KEY_ID)).toBe('plaintext-secret');
+	});
+
+	it('keeps the fallback secret readable after migration on a keychain-less device', async () => {
+		const { plugin, app, accessor, keychain } = sharedStoreKeychain();
+
+		expect(await migrateApiKeyToKeychain(plugin, keychain)).toBe(true);
+		expect(await keychain.get(AI_PROVIDER_KEY_ID)).toBe('plaintext-secret');
+
+		// A fresh service over reloaded data must still find the record written by writeFallback.
+		const reloaded = new KeychainService(app, accessor);
+		expect(await reloaded.get(AI_PROVIDER_KEY_ID)).toBe('plaintext-secret');
+
+		const ai = (plugin.data__ as { ai: Record<string, unknown> }).ai;
+		expect(ai.fallbackKey?.startsWith(SGHK1_PREFIX) ?? false).toBe(true);
+		expect(ai.fallbackSeed).not.toBeNull();
+		expect(Object.prototype.hasOwnProperty.call(ai, 'apiKey')).toBe(false);
+
+		// Idempotence: a second migration must not overwrite the stored secret.
+		expect(await migrateApiKeyToKeychain(plugin, keychain)).toBe(false);
+		expect(await reloaded.get(AI_PROVIDER_KEY_ID)).toBe('plaintext-secret');
 	});
 });
