@@ -93,6 +93,16 @@ describe('KeychainService primary path', () => {
 		expect(JSON.stringify(ids).includes('value-one')).toBe(false);
 		expect(JSON.stringify(ids).includes('value-two')).toBe(false);
 	});
+
+	it('returns an empty id list when the secret registry throws', () => {
+		const app = createConfiguredApp();
+		vi.spyOn(app.secretStorage, 'listSecrets').mockImplementation(() => {
+			throw new Error('registry unavailable');
+		});
+		const service = new KeychainService(app, makeSettings().accessor);
+		expect(() => service.registeredIds()).not.toThrow();
+		expect(service.registeredIds()).toEqual([]);
+	});
 });
 
 /** Task 2 — the locked sghk1 obfuscation-grade fallback record. */
@@ -178,6 +188,18 @@ describe('KeychainService sghk1 fallback', () => {
 		expect(settings.snapshot().ai.fallbackSeed !== null).toBe(true);
 		const reloaded = new KeychainService(createConfiguredApp(), settings.accessor);
 		expect(await reloaded.get('first-id')).toBe('secret-value');
+	});
+
+	it('re-mints the seed when the persisted one is malformed', async () => {
+		const settings = makeSettings();
+		const base = settings.snapshot();
+		settings.accessor.write({ ...base, ai: { ...base.ai, fallbackSeed: 'not-base64!' } });
+		const service = new KeychainService(unavailableStorage(), settings.accessor);
+		await expect(service.set('first-id', 'secret-value')).resolves.toBe('fallback');
+		const seed = settings.snapshot().ai.fallbackSeed;
+		expect(seed).not.toBeNull();
+		expect(() => atob(seed ?? '')).not.toThrow();
+		expect(await service.get('first-id')).toBe('secret-value');
 	});
 
 	it('shows one obfuscation-grade disclosure on first fallback use only', async () => {
