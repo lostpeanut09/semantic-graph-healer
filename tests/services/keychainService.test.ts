@@ -65,6 +65,42 @@ describe('KeychainService primary path', () => {
 		expect(await service.set(AI_PROVIDER_KEY_ID, 'secret-value')).toBe('fallback');
 	});
 
+	it('returns the fresh fallback when the primary write was not confirmed', async () => {
+		const app = createConfiguredApp();
+		// WR-02: the host still holds an older value and the new write fails silently.
+		vi.spyOn(app.secretStorage, 'getSecret').mockReturnValue('stale-secret');
+		vi.spyOn(app.secretStorage, 'setSecret').mockImplementation(() => undefined);
+		const service = new KeychainService(app, makeSettings().accessor);
+		expect(await service.set('first-id', 'fresh-secret')).toBe('fallback');
+		expect(await service.get('first-id')).toBe('fresh-secret');
+	});
+
+	it('clears the fallback record after a confirmed primary write', async () => {
+		const settings = makeSettings();
+		const fallbackOnly = new KeychainService(unavailableStorage(), settings.accessor);
+		await fallbackOnly.set('first-id', 'old-secret');
+		expect(settings.snapshot().ai.fallbackKeys['first-id']).toBeDefined();
+
+		const service = new KeychainService(createConfiguredApp(), settings.accessor);
+		expect(await service.set('first-id', 'new-secret')).toBe('secret-storage');
+		expect(settings.snapshot().ai.fallbackKeys['first-id']).toBeUndefined();
+		expect(await service.get('first-id')).toBe('new-secret');
+	});
+
+	it('never lets a corrupt fallback record hide a working primary', async () => {
+		const app = createConfiguredApp();
+		vi.spyOn(app.secretStorage, 'getSecret').mockReturnValue('primary-value');
+		const settings = makeSettings();
+		const base = settings.snapshot();
+		const seed = btoa(String.fromCharCode(...new Uint8Array(32)));
+		settings.accessor.write({
+			...base,
+			ai: { ...base.ai, fallbackKeys: { 'first-id': 'sghk1:%%%%' }, fallbackSeed: seed },
+		});
+		const service = new KeychainService(app, settings.accessor);
+		await expect(service.get('first-id')).resolves.toBe('primary-value');
+	});
+
 	it('rejects an invalid secret id before any write', async () => {
 		const app = createConfiguredApp();
 		const setSpy = vi.spyOn(app.secretStorage, 'setSecret');
