@@ -49,6 +49,22 @@ describe('parseJsonSafe / settingsSchema', () => {
 		});
 	});
 
+	describe('section-level recovery (WR-05)', () => {
+		it('keeps the other sections when one section is not an object', () => {
+			const result = parse({ ai: null, diagnostics: { autoRunOnOpen: false }, thresholds: { maxOrphanLinks: 9 } });
+			expect(result.ai).toEqual(DEFAULT_SETTINGS.ai);
+			expect(result.diagnostics.autoRunOnOpen).toBe(false);
+			expect(result.thresholds.maxOrphanLinks).toBe(9);
+		});
+
+		it('normalizes a string ai section and an array diagnostics section', () => {
+			const result = parse({ ai: 'x', diagnostics: [1], thresholds: { maxOrphanLinks: 9 } });
+			expect(result.ai).toEqual(DEFAULT_SETTINGS.ai);
+			expect(result.diagnostics).toEqual(DEFAULT_SETTINGS.diagnostics);
+			expect(result.thresholds.maxOrphanLinks).toBe(9);
+		});
+	});
+
 	describe('provider validation', () => {
 		it.each(AI_PROVIDERS)('accepts valid provider: %s', (provider) => {
 			expect(parse({ ai: { provider }, diagnostics: {}, thresholds: {} }).ai.provider).toBe(provider);

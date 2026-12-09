@@ -47,6 +47,17 @@ describe('Zod boundary schemas', () => {
 			expect(result.thresholds).toEqual(FALLBACK.thresholds);
 		});
 
+		it('recovers a non-object section without discarding the other sections', () => {
+			const result = parseJsonSafe(
+				{ ai: null, diagnostics: { autoRunOnOpen: false }, thresholds: { maxOrphanLinks: 9 } },
+				settingsSchema,
+				FALLBACK,
+			);
+			expect(result.ai).toEqual(FALLBACK.ai);
+			expect(result.diagnostics.autoRunOnOpen).toBe(false);
+			expect(result.thresholds.maxOrphanLinks).toBe(9);
+		});
+
 		it('strips unknown keys instead of rejecting the object', () => {
 			const result = parseJsonSafe(
 				{ ai: {}, diagnostics: {}, thresholds: {}, futureField: 1 },
