@@ -179,6 +179,8 @@ const makeTab = (data: unknown) => {
 	plugin.data__ = data;
 	plugin.settings = parseJsonSafe(data, settingsSchema, DEFAULT_SETTINGS);
 	const tab = new SemanticGraphHealerSettingTab(app, plugin);
+	// The mock PluginSettingTab does not populate `plugin`; assign the stand-in explicitly.
+	tab.plugin = plugin;
 	return { plugin, tab };
 };
 
