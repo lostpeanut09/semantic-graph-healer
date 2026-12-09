@@ -54,10 +54,12 @@ export const edgeCandidateSchema = z.object({
  * keys; required string leaves keep junk candidates out (the `edgeCandidateSchema` parse stays as
  * a second gate).
  */
+const cachedReferenceShape = z.object({ link: z.string(), original: z.string() });
+
 export const cachedMetadataShapeSchema = z.object({
-	links: z.array(z.object({ link: z.string(), original: z.string() })).optional(),
-	embeds: z.array(z.object({ link: z.string(), original: z.string() })).optional(),
-	frontmatterLinks: z.array(z.object({ link: z.string(), original: z.string(), key: z.string() })).optional(),
+	links: z.array(cachedReferenceShape).optional(),
+	embeds: z.array(cachedReferenceShape).optional(),
+	frontmatterLinks: z.array(cachedReferenceShape.extend({ key: z.string() })).optional(),
 });
 
 /** D-01/REP-17: confidence is bounded at the boundary rather than by convention. */
