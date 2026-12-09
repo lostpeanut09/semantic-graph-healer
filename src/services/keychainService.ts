@@ -127,13 +127,17 @@ export class KeychainService {
 
 	/** Never throws to its caller: an unavailable store simply reads as "no secret". */
 	async get(id: string): Promise<string | null> {
+		let primary: string | null = null;
 		try {
-			const primary = this.app.secretStorage.getSecret(id);
-			if (primary !== null && primary !== undefined) return primary;
+			const stored = this.app.secretStorage.getSecret(id);
+			if (stored !== null && stored !== undefined) primary = stored;
 		} catch {
 			/* fall through to the fallback record */
 		}
-		return this.readFallback(id);
+		// WR-02: a fallback record exists only while the last write for this id was
+		// unconfirmed, so it is fresher than any primary value the host may still hold.
+		const fallback = await this.readFallback(id);
+		return fallback ?? primary;
 	}
 
 	/**
@@ -145,7 +149,11 @@ export class KeychainService {
 		if (!KeychainService.isValidId(id)) throw new Error(`invalid secret id: ${id}`);
 		try {
 			this.app.secretStorage.setSecret(id, value);
-			if (this.app.secretStorage.getSecret(id) === value) return 'secret-storage';
+			if (this.app.secretStorage.getSecret(id) === value) {
+				// WR-02: a confirmed primary write makes an older fallback record stale.
+				await this.clearFallback(id);
+				return 'secret-storage';
+			}
 		} catch {
 			/* fall through to the fallback path */
 		}
@@ -248,5 +256,17 @@ export class KeychainService {
 				fallbackSeed: seed,
 			},
 		});
+	}
+
+	/**
+	 * WR-02: drop the record a confirmed primary write just superseded. One write, and only
+	 * when a record for this id exists, so a normal keychain save touches nothing.
+	 */
+	private async clearFallback(id: string): Promise<void> {
+		const settings = this.settings.read();
+		if (!Object.prototype.hasOwnProperty.call(settings.ai.fallbackKeys, id)) return;
+		const remaining = { ...settings.ai.fallbackKeys };
+		delete remaining[id];
+		await this.settings.write({ ...settings, ai: { ...settings.ai, fallbackKeys: remaining } });
 	}
 }
