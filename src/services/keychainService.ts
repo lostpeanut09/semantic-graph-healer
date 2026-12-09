@@ -33,6 +33,11 @@ export interface SettingsAccessor {
  * D-09: move the legacy plaintext `ai.apiKey` into the store on load, once.
  * Both guards matter: "field present" avoids touching clean vaults, and "nothing stored yet"
  * stops a reload from overwriting a key the user has since rotated.
+ *
+ * WR-03: the stored-secret guard decides only whether to WRITE. The plaintext strip runs on
+ * every load where the field is present, from the latest snapshot: a crash between
+ * `keychain.set()` and `saveData()`, or a restored synced backup, must never leave the
+ * plaintext key on disk forever.
  */
 export async function migrateApiKeyToKeychain(plugin: Plugin, keychain: KeychainService): Promise<boolean> {
 	const raw: unknown = await plugin.loadData();
@@ -44,9 +49,10 @@ export async function migrateApiKeyToKeychain(plugin: Plugin, keychain: Keychain
 		typeof ai === 'object' && ai !== null ? (ai as Record<string, unknown>) : null;
 	const value = aiRecord?.apiKey;
 	if (typeof value !== 'string') return false;
-	if ((await keychain.get(AI_PROVIDER_KEY_ID)) !== null) return false;
 
-	await keychain.set(AI_PROVIDER_KEY_ID, value);
+	const alreadyStored = (await keychain.get(AI_PROVIDER_KEY_ID)) !== null;
+	if (!alreadyStored) await keychain.set(AI_PROVIDER_KEY_ID, value);
+
 	// `keychain.set()` may persist the sghk1 fallback through SettingsAccessor.write (which is
 	// `plugin.saveData()` in production). Save from a fresh read so that record is not destroyed
 	// by a snapshot captured before the write (03-VERIFICATION CR-01).
@@ -61,7 +67,7 @@ export async function migrateApiKeyToKeychain(plugin: Plugin, keychain: Keychain
 	const strippedAi: Record<string, unknown> = { ...latestAiRecord };
 	delete strippedAi.apiKey;
 	await plugin.saveData({ ...latestData, ai: strippedAi });
-	return true;
+	return !alreadyStored;
 }
 
 function toBase64(bytes: Uint8Array): string {
