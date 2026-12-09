@@ -265,6 +265,36 @@ describe('KeychainService apiKey migration', () => {
 		expect(await new KeychainService(app, accessor).get(AI_PROVIDER_KEY_ID)).toBe('plaintext-secret');
 	});
 
+	it('strips the plaintext key even when a secret is already stored', async () => {
+		const { plugin, keychain } = sharedStoreKeychain();
+		await keychain.set(AI_PROVIDER_KEY_ID, 'stored-secret');
+		(plugin.data__ as { ai: Record<string, unknown> }).ai.apiKey = 'plaintext-secret';
+
+		// WR-03: the stored-secret guard decides only whether to WRITE; the strip must still run.
+		expect(await migrateApiKeyToKeychain(plugin, keychain)).toBe(false);
+		const ai = (plugin.data__ as { ai: Record<string, unknown> }).ai;
+		expect(Object.prototype.hasOwnProperty.call(ai, 'apiKey')).toBe(false);
+		expect(await keychain.get(AI_PROVIDER_KEY_ID)).toBe('stored-secret');
+	});
+
+	it('leaves the stored secret byte-identical on a second migration', async () => {
+		const { plugin, keychain } = sharedStoreKeychain();
+		await keychain.set(AI_PROVIDER_KEY_ID, 'stored-secret');
+		(plugin.data__ as { ai: Record<string, unknown> }).ai.apiKey = 'plaintext-secret';
+		expect(await migrateApiKeyToKeychain(plugin, keychain)).toBe(false);
+		const record = (plugin.data__ as { ai: { fallbackKeys: Record<string, string> } }).ai.fallbackKeys[
+			AI_PROVIDER_KEY_ID
+		];
+
+		expect(await migrateApiKeyToKeychain(plugin, keychain)).toBe(false);
+		expect(
+			(plugin.data__ as { ai: { fallbackKeys: Record<string, string> } }).ai.fallbackKeys[
+				AI_PROVIDER_KEY_ID
+			],
+		).toBe(record);
+		expect(await keychain.get(AI_PROVIDER_KEY_ID)).toBe('stored-secret');
+	});
+
 	it('no plaintext survives migration in the persisted data', async () => {
 		const { plugin, keychain } = sharedStoreKeychain();
 
