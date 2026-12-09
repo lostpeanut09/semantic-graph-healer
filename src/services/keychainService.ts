@@ -70,20 +70,16 @@ function toBase64(bytes: Uint8Array): string {
 	return btoa(binary);
 }
 
-function fromBase64(value: string): Uint8Array<ArrayBuffer> {
-	const binary = atob(value);
-	const bytes = new Uint8Array(binary.length);
-	for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-	return bytes;
-}
-
 /**
  * Persisted base64 is untrusted input (data.json syncs and is hand-editable): decode failures
  * read as `null` so a corrupt record or seed can never throw out of `get()`/`set()` (CR-01).
  */
 function decodeBase64(value: string): Uint8Array<ArrayBuffer> | null {
 	try {
-		return fromBase64(value);
+		const binary = atob(value);
+		const bytes = new Uint8Array(binary.length);
+		for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+		return bytes;
 	} catch {
 		return null;
 	}
@@ -169,14 +165,8 @@ export class KeychainService {
 
 	private parseRecord(record: string): FallbackRecord | null {
 		if (!record.startsWith(SGHK1_PREFIX)) return null;
-		let bytes: Uint8Array<ArrayBuffer>;
-		try {
-			bytes = fromBase64(record.slice(SGHK1_PREFIX.length));
-		} catch {
-			// A persisted record is untrusted (data.json syncs and is hand-editable): an invalid
-			// base64 payload reads as "no record" instead of throwing out of get() (CR-01).
-			return null;
-		}
+		const bytes = decodeBase64(record.slice(SGHK1_PREFIX.length));
+		if (!bytes) return null;
 		const header = SALT_BYTES + IV_BYTES + TAG_BYTES;
 		if (bytes.length < header) return null;
 		return {
@@ -194,8 +184,10 @@ export class KeychainService {
 		if (!record || !seed) return null;
 		const parsed = this.parseRecord(record);
 		if (!parsed) return null;
+		const seedBytes = decodeBase64(seed);
+		if (!seedBytes) return null;
 		try {
-			const key = await deriveFallbackKey(fromBase64(seed), parsed.salt);
+			const key = await deriveFallbackKey(seedBytes, parsed.salt);
 			const sealed = new Uint8Array(parsed.ciphertext.length + TAG_BYTES);
 			sealed.set(parsed.ciphertext, 0);
 			sealed.set(parsed.tag, parsed.ciphertext.length);
