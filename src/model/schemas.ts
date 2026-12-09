@@ -9,10 +9,17 @@ export const AI_PROVIDERS = ['disabled', 'ollama', 'openai'] as const;
 /**
  * Plain `z.object` (unknown keys stripped), never a strict variant: persisted settings survive
  * app upgrades, so a field added in a future version must not reject a whole `data.json`.
- * Every leaf carries `.catch()` so one malformed value cannot discard the surrounding object.
+ * Every leaf carries `.catch()` so one malformed value cannot discard the surrounding object,
+ * and every section is wrapped by `section()` so a malformed section cannot either.
  */
+const section = <T extends z.ZodRawShape>(shape: T) =>
+	z.preprocess(
+		(value) => (typeof value === 'object' && value !== null && !Array.isArray(value) ? value : {}),
+		z.object(shape),
+	);
+
 export const settingsSchema = z.object({
-	ai: z.object({
+	ai: section({
 		enabled: z.boolean().catch(false),
 		provider: z.enum(AI_PROVIDERS).catch('disabled'),
 		endpoint: z.string().catch('http://localhost:11434'),
@@ -30,11 +37,11 @@ export const settingsSchema = z.object({
 		// reduces the fallback to decoration, which the first-use Notice already discloses.
 		fallbackSeed: z.string().nullable().catch(null),
 	}),
-	diagnostics: z.object({
+	diagnostics: section({
 		autoRunOnOpen: z.boolean().catch(true),
 		minScoreThreshold: z.number().catch(0.3),
 	}),
-	thresholds: z.object({
+	thresholds: section({
 		minLinkDensity: z.number().catch(0.1),
 		maxOrphanLinks: z.number().catch(5),
 	}),
