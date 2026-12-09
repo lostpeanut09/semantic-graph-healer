@@ -106,6 +106,41 @@ describe('CapabilityMatrix', () => {
 			expect(matrix.gate('datacore', 'advanced queries')).toBe(true);
 			expect(spy).not.toHaveBeenCalled();
 		});
+
+		it('blocks an installed but disabled dependency with an enable Notice', () => {
+			const spy = noticeSpy();
+			const app = createConfiguredApp();
+			// Pitfall P8: the mock cannot represent installed-but-disabled through its normal API.
+			pluginsOf(app).manifests['breadcrumbs'] = {
+				id: 'breadcrumbs',
+				name: 'Breadcrumbs',
+				version: '4.22.1',
+			};
+			const matrix = new CapabilityMatrix(app);
+			matrix.evaluate();
+
+			expect(matrix.stateOf('breadcrumbs')).toBe('installed');
+			expect(matrix.gate('breadcrumbs', 'hierarchy view')).toBe(false);
+			expect(spy).toHaveBeenCalledTimes(1);
+			const message = spy.mock.calls[0]?.[0] as string;
+			expect(message).toContain('Enable');
+			expect(message).toContain('Breadcrumbs');
+			expect(message).toContain('hierarchy view');
+		});
+
+		it('blocks an enabled dependency without an api with an update Notice', () => {
+			const spy = noticeSpy();
+			const app = createConfiguredApp();
+			pluginsOf(app).registerPlugin__('datacore', installed('datacore'));
+			const matrix = new CapabilityMatrix(app);
+			matrix.evaluate();
+
+			expect(matrix.stateOf('datacore')).toBe('enabled');
+			expect(matrix.gate('datacore', 'advanced queries')).toBe(false);
+			expect(spy).toHaveBeenCalledTimes(1);
+			const message = spy.mock.calls[0]?.[0] as string;
+			expect(message).toContain('Update');
+		});
 	});
 
 	describe('core is never gated', () => {
