@@ -46,6 +46,20 @@ export const edgeCandidateSchema = z.object({
 	provenanceKey: z.string().optional(),
 });
 
+/**
+ * WR-07/D-04b: the raw `CachedMetadata` shape the adapter maps from, validated BEFORE mapping so
+ * a corrupt cache (a truthy non-array link list, a null element) becomes a parse Result at the
+ * port instead of a `TypeError`. All three arrays are optional (03-RESEARCH P6): an empty cache
+ * `{}` and a cache without embeds/frontmatter links are normal. Plain `z.object` strips unknown
+ * keys; required string leaves keep junk candidates out (the `edgeCandidateSchema` parse stays as
+ * a second gate).
+ */
+export const cachedMetadataShapeSchema = z.object({
+	links: z.array(z.object({ link: z.string(), original: z.string() })).optional(),
+	embeds: z.array(z.object({ link: z.string(), original: z.string() })).optional(),
+	frontmatterLinks: z.array(z.object({ link: z.string(), original: z.string(), key: z.string() })).optional(),
+});
+
 /** D-01/REP-17: confidence is bounded at the boundary rather than by convention. */
 export const typedEdgeSchema = z.object({
 	source: z.string(),

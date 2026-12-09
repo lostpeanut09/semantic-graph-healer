@@ -1,9 +1,9 @@
-import type { App, CachedMetadata, EventRef, Reference, TAbstractFile } from 'obsidian';
+import type { App, EventRef, TAbstractFile } from 'obsidian';
 import { TFile } from 'obsidian';
 import { z } from 'zod';
 import { err, ok, type Result } from '../model/errors';
 import { classifyUnresolved, type TypedEdge } from '../model/graph';
-import { edgeCandidateSchema } from '../model/schemas';
+import { cachedMetadataShapeSchema, edgeCandidateSchema } from '../model/schemas';
 import type { DirtySet, IMetadataSource } from '../ports/metadataSource';
 import { linktextPath, resolveLinkpath } from './linkPaths';
 
@@ -32,8 +32,14 @@ export class NativeMetadataSource implements IMetadataSource {
 			return ok([]);
 		}
 		// D-03/D-04b: a bad MetadataCache shape is a vault-side failure converted to Result::Err
-		// at the port. No try/catch: programming errors still propagate as throws.
-		const parsed = z.array(edgeCandidateSchema).safeParse(this.toCandidates(cache));
+		// at the port. Validate the RAW cache before mapping, so a non-array link list or a null
+		// element cannot throw a TypeError out of `.map()`. No try/catch: programming errors
+		// still propagate as throws.
+		const shape = cachedMetadataShapeSchema.safeParse(cache);
+		if (!shape.success) {
+			return err({ kind: 'parse', path, issues: shape.error.issues.map((issue) => issue.message) });
+		}
+		const parsed = z.array(edgeCandidateSchema).safeParse(this.toCandidates(shape.data));
 		if (!parsed.success) {
 			return err({ kind: 'parse', path, issues: parsed.error.issues.map((issue) => issue.message) });
 		}
@@ -103,8 +109,11 @@ export class NativeMetadataSource implements IMetadataSource {
 		this.pendingResolve.clear();
 	}
 
-	private toCandidates(cache: CachedMetadata): EdgeCandidate[] {
-		const fromReferences = (references: Reference[] | undefined, provenance: EdgeCandidate['provenance']): EdgeCandidate[] =>
+	private toCandidates(cache: z.infer<typeof cachedMetadataShapeSchema>): EdgeCandidate[] {
+		const fromReferences = (
+			references: { link: string; original: string }[] | undefined,
+			provenance: EdgeCandidate['provenance'],
+		): EdgeCandidate[] =>
 			(references ?? []).map((reference) => ({
 				link: reference.link,
 				original: reference.original,
