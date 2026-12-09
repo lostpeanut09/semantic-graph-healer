@@ -121,6 +121,48 @@ describe('NativeMetadataSource', () => {
 			expect(good.ok).toBe(true);
 			if (good.ok) expect(good.value).toHaveLength(2);
 		});
+
+		it('returns a parse Result for a non-array links value', () => {
+			// WR-07: a truthy non-array `links` value is vault-side corruption, not a programming
+			// error, so the port must validate the raw cache shape and return Result::Err rather
+			// than letting a TypeError escape from `.map()`.
+			const app = appFor();
+			app.vault.createSync__('notes/shape.md', '');
+			// `cache__` is mock-only: seed the raw cache directly so the malformed value reaches
+			// the adapter unmodified (`setCache__` would re-index and reject it first).
+			const mockCache = app.metadataCache as unknown as { cache__: Map<string, unknown> };
+			mockCache.cache__.set('notes/shape.md', { links: {} });
+			const source = new NativeMetadataSource(app);
+
+			let result: ReturnType<NativeMetadataSource['edgesForPath']> | undefined;
+			expect(() => {
+				result = source.edgesForPath('notes/shape.md');
+			}).not.toThrow();
+			expect(result).toBeDefined();
+			if (!result) return;
+			expect(result.ok).toBe(false);
+			if (result.ok) return;
+			expect(result.error.kind).toBe('parse');
+			expect(result.error).toMatchObject({ path: 'notes/shape.md' });
+		});
+
+		it('returns a parse Result for a null link element', () => {
+			const app = appFor();
+			app.vault.createSync__('notes/null-link.md', '');
+			const mockCache = app.metadataCache as unknown as { cache__: Map<string, unknown> };
+			mockCache.cache__.set('notes/null-link.md', { links: [null] });
+			const source = new NativeMetadataSource(app);
+
+			let result: ReturnType<NativeMetadataSource['edgesForPath']> | undefined;
+			expect(() => {
+				result = source.edgesForPath('notes/null-link.md');
+			}).not.toThrow();
+			expect(result).toBeDefined();
+			if (!result) return;
+			expect(result.ok).toBe(false);
+			if (result.ok) return;
+			expect(result.error.kind).toBe('parse');
+		});
 	});
 
 	describe('dirty set', () => {
