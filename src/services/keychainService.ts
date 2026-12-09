@@ -127,7 +127,7 @@ export class KeychainService {
 		} catch {
 			/* fall through to the fallback record */
 		}
-		return this.readFallback();
+		return this.readFallback(id);
 	}
 
 	/**
@@ -177,9 +177,9 @@ export class KeychainService {
 		};
 	}
 
-	private async readFallback(): Promise<string | null> {
+	private async readFallback(id: string): Promise<string | null> {
 		const settings = this.settings.read();
-		const record = settings.ai.fallbackKey;
+		const record = settings.ai.fallbackKeys[id];
 		const seed = settings.ai.fallbackSeed;
 		if (!record || !seed) return null;
 		const parsed = this.parseRecord(record);
@@ -202,7 +202,7 @@ export class KeychainService {
 		}
 	}
 
-	private async writeFallback(_id: string, value: string): Promise<void> {
+	private async writeFallback(id: string, value: string): Promise<void> {
 		const settings = this.settings.read();
 		let seed = settings.ai.fallbackSeed;
 		let seedBytes = seed === null ? null : decodeBase64(seed);
@@ -215,7 +215,8 @@ export class KeychainService {
 			seedBytes = minted;
 			new Notice(DISCLOSURE_MESSAGE);
 		}
-		const existing = settings.ai.fallbackKey ? this.parseRecord(settings.ai.fallbackKey) : null;
+		const existingRecord = settings.ai.fallbackKeys[id];
+		const existing = existingRecord ? this.parseRecord(existingRecord) : null;
 		const salt = existing?.salt ?? crypto.getRandomValues(new Uint8Array(SALT_BYTES));
 		const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES));
 		const key = await deriveFallbackKey(seedBytes, salt);
@@ -235,7 +236,11 @@ export class KeychainService {
 		record.set(ciphertext, SALT_BYTES + IV_BYTES + TAG_BYTES);
 		await this.settings.write({
 			...settings,
-			ai: { ...settings.ai, fallbackKey: SGHK1_PREFIX + toBase64(record), fallbackSeed: seed },
+			ai: {
+				...settings.ai,
+				fallbackKeys: { ...settings.ai.fallbackKeys, [id]: SGHK1_PREFIX + toBase64(record) },
+				fallbackSeed: seed,
+			},
 		});
 	}
 }

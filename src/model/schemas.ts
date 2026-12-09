@@ -19,9 +19,11 @@ export const settingsSchema = z.object({
 		model: z.string().catch('nomic-embed-text'),
 		// D-09: a REFERENCE to the SecretStorage entry, never the secret value.
 		apiKeySecretId: z.string().catch(''),
-		// D-08/sghk1: the whole `sghk1:<base64([12B IV][16B tag][ciphertext])>` record string,
-		// so a future format change stays an additive migration.
-		fallbackKey: z.string().nullable().catch(null),
+		// D-08/sghk1: per-secret-id fallback records, each `sghk1:<base64>`. The byte layout is
+		// [16B salt][12B IV][16B tag][ciphertext]; SALT_BYTES/IV_BYTES/TAG_BYTES/SEED_BYTES in
+		// keychainService.ts are the source of truth, so a future format change stays an
+		// additive migration.
+		fallbackKeys: z.record(z.string(), z.string()).catch({}),
 		// D-08: base64 of the 32-byte PBKDF2 seed the fallback record is opened with, read and
 		// written through the injected settings accessor in plan 03-04. This is non-secret
 		// key-wrapping material, NOT the secret D-08/D-10 forbid in plaintext: exposing it only
