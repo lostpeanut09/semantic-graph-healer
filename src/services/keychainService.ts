@@ -77,6 +77,18 @@ function fromBase64(value: string): Uint8Array<ArrayBuffer> {
 	return bytes;
 }
 
+/**
+ * Persisted base64 is untrusted input (data.json syncs and is hand-editable): decode failures
+ * read as `null` so a corrupt record or seed can never throw out of `get()`/`set()` (CR-01).
+ */
+function decodeBase64(value: string): Uint8Array<ArrayBuffer> | null {
+	try {
+		return fromBase64(value);
+	} catch {
+		return null;
+	}
+}
+
 async function deriveFallbackKey(
 	seed: Uint8Array<ArrayBuffer>,
 	salt: Uint8Array<ArrayBuffer>,
@@ -141,7 +153,13 @@ export class KeychainService {
 
 	/** D-13's redaction source: ids only, never values. */
 	registeredIds(): string[] {
-		return this.app.secretStorage.listSecrets();
+		try {
+			return this.app.secretStorage.listSecrets();
+		} catch {
+			// The logger calls this on every emission; a failing registry reads as "no ids"
+			// instead of throwing while reporting an error (WR-04).
+			return [];
+		}
 	}
 
 	/** Obsidian's own predicate, copied verbatim from the installed implementation. */
@@ -195,16 +213,20 @@ export class KeychainService {
 	private async writeFallback(_id: string, value: string): Promise<void> {
 		const settings = this.settings.read();
 		let seed = settings.ai.fallbackSeed;
-		if (seed === null) {
+		let seedBytes = seed === null ? null : decodeBase64(seed);
+		if (seedBytes === null) {
 			// The seed is the only key-wrapping material; there is no trustworthy device-bound
-			// source when SecretStorage is absent. Mint once, persist, and disclose honestly.
-			seed = toBase64(crypto.getRandomValues(new Uint8Array(SEED_BYTES)));
+			// source when SecretStorage is absent. Mint once (or re-mint over a corrupt persisted
+			// value), persist, and disclose honestly.
+			const minted = crypto.getRandomValues(new Uint8Array(SEED_BYTES));
+			seed = toBase64(minted);
+			seedBytes = minted;
 			new Notice(DISCLOSURE_MESSAGE);
 		}
 		const existing = settings.ai.fallbackKey ? this.parseRecord(settings.ai.fallbackKey) : null;
 		const salt = existing?.salt ?? crypto.getRandomValues(new Uint8Array(SALT_BYTES));
 		const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES));
-		const key = await deriveFallbackKey(fromBase64(seed), salt);
+		const key = await deriveFallbackKey(seedBytes, salt);
 		const sealed = new Uint8Array(
 			await crypto.subtle.encrypt(
 				{ name: 'AES-GCM', iv },
