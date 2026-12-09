@@ -151,7 +151,14 @@ export class KeychainService {
 
 	private parseRecord(record: string): FallbackRecord | null {
 		if (!record.startsWith(SGHK1_PREFIX)) return null;
-		const bytes = fromBase64(record.slice(SGHK1_PREFIX.length));
+		let bytes: Uint8Array<ArrayBuffer>;
+		try {
+			bytes = fromBase64(record.slice(SGHK1_PREFIX.length));
+		} catch {
+			// A persisted record is untrusted (data.json syncs and is hand-editable): an invalid
+			// base64 payload reads as "no record" instead of throwing out of get() (CR-01).
+			return null;
+		}
 		const header = SALT_BYTES + IV_BYTES + TAG_BYTES;
 		if (bytes.length < header) return null;
 		return {
