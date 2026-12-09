@@ -111,7 +111,7 @@ describe('KeychainService sghk1 fallback', () => {
 		const settings = makeSettings();
 		const service = new KeychainService(unavailableStorage(), settings.accessor);
 		expect(await service.set('first-id', 'secret-value')).toBe('fallback');
-		expect(settings.snapshot().ai.fallbackKey?.startsWith(SGHK1_PREFIX) ?? false).toBe(true);
+		expect(settings.snapshot().ai.fallbackKeys['first-id']?.startsWith(SGHK1_PREFIX) ?? false).toBe(true);
 	});
 
 	it('round-trips a secret through the sghk1 record', async () => {
@@ -125,7 +125,10 @@ describe('KeychainService sghk1 fallback', () => {
 		const settings = makeSettings();
 		const base = settings.snapshot();
 		const seed = btoa(String.fromCharCode(...new Uint8Array(32)));
-		settings.accessor.write({ ...base, ai: { ...base.ai, fallbackKey: 'sghk1:%%%%', fallbackSeed: seed } });
+		settings.accessor.write({
+			...base,
+			ai: { ...base.ai, fallbackKeys: { 'first-id': 'sghk1:%%%%' }, fallbackSeed: seed },
+		});
 		const service = new KeychainService(createConfiguredApp(), settings.accessor);
 		await expect(service.get('first-id')).resolves.toBeNull();
 	});
@@ -145,7 +148,10 @@ describe('KeychainService sghk1 fallback', () => {
 		const settings = makeSettings();
 		const base = settings.snapshot();
 		const seed = btoa(String.fromCharCode(...new Uint8Array(32)));
-		settings.accessor.write({ ...base, ai: { ...base.ai, fallbackKey: 'sghk1:%%%%', fallbackSeed: seed } });
+		settings.accessor.write({
+			...base,
+			ai: { ...base.ai, fallbackKeys: { 'first-id': 'sghk1:%%%%' }, fallbackSeed: seed },
+		});
 		const service = new KeychainService(app, settings.accessor);
 		await expect(service.get('first-id')).resolves.toBe('primary-value');
 	});
@@ -153,19 +159,19 @@ describe('KeychainService sghk1 fallback', () => {
 	it('ignores a record with a different prefix', async () => {
 		const settings = makeSettings();
 		const base = settings.snapshot();
-		settings.accessor.write({ ...base, ai: { ...base.ai, fallbackKey: 'other:YWJj' } });
+		settings.accessor.write({ ...base, ai: { ...base.ai, fallbackKeys: { 'first-id': 'other:YWJj' } } });
 		const service = new KeychainService(createConfiguredApp(), settings.accessor);
 		expect(await service.get('first-id')).toBeNull();
 	});
 
-	it('produces distinct records for two ids', async () => {
+	it('round-trips two ids independently through the fallback store', async () => {
 		const settings = makeSettings();
 		const service = new KeychainService(unavailableStorage(), settings.accessor);
 		await service.set('first-id', 'secret-one');
-		const first = settings.snapshot().ai.fallbackKey ?? '';
 		await service.set('second-id', 'secret-two');
-		const second = settings.snapshot().ai.fallbackKey ?? '';
-		expect(first === second).toBe(false);
+		expect(await service.get('first-id')).toBe('secret-one');
+		expect(await service.get('second-id')).toBe('secret-two');
+		expect(await service.get('third-id')).toBeNull();
 	});
 
 	it('derives the fallback key at exactly 220000 iterations', () => {
@@ -251,7 +257,7 @@ describe('KeychainService apiKey migration', () => {
 		expect(await keychain.get(AI_PROVIDER_KEY_ID)).toBe('plaintext-secret');
 		const ai = (plugin.data__ as { ai: Record<string, unknown> }).ai;
 		expect(Object.prototype.hasOwnProperty.call(ai, 'apiKey')).toBe(false);
-		expect((ai.fallbackKey as string | undefined)?.startsWith(SGHK1_PREFIX) ?? false).toBe(true);
+		expect((ai.fallbackKeys as Record<string, string> | undefined)?.[AI_PROVIDER_KEY_ID]?.startsWith(SGHK1_PREFIX) ?? false).toBe(true);
 		expect(ai.fallbackSeed).not.toBeNull();
 
 		// A second load over the saved data must be a no-op, never overwrite a rotated key.
@@ -269,7 +275,7 @@ describe('KeychainService apiKey migration', () => {
 		expect(persisted.includes('"apiKey":')).toBe(false);
 		const ai = (plugin.data__ as { ai: Record<string, unknown> }).ai;
 		expect(Object.prototype.hasOwnProperty.call(ai, 'apiKey')).toBe(false);
-		expect((ai.fallbackKey as string | undefined)?.startsWith(SGHK1_PREFIX) ?? false).toBe(true);
+		expect((ai.fallbackKeys as Record<string, string> | undefined)?.[AI_PROVIDER_KEY_ID]?.startsWith(SGHK1_PREFIX) ?? false).toBe(true);
 		expect(ai.fallbackSeed).not.toBeNull();
 		expect(await keychain.get(AI_PROVIDER_KEY_ID)).toBe('plaintext-secret');
 	});
@@ -285,7 +291,7 @@ describe('KeychainService apiKey migration', () => {
 		expect(await reloaded.get(AI_PROVIDER_KEY_ID)).toBe('plaintext-secret');
 
 		const ai = (plugin.data__ as { ai: Record<string, unknown> }).ai;
-		expect((ai.fallbackKey as string | undefined)?.startsWith(SGHK1_PREFIX) ?? false).toBe(true);
+		expect((ai.fallbackKeys as Record<string, string> | undefined)?.[AI_PROVIDER_KEY_ID]?.startsWith(SGHK1_PREFIX) ?? false).toBe(true);
 		expect(ai.fallbackSeed).not.toBeNull();
 		expect(Object.prototype.hasOwnProperty.call(ai, 'apiKey')).toBe(false);
 

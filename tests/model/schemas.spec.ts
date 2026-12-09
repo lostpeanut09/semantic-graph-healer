@@ -61,10 +61,29 @@ describe('Zod boundary schemas', () => {
 			expect(result.ai.apiKeySecretId).toBe('');
 		});
 
-		it('defaults fallbackKey and fallbackSeed to null', () => {
+		it('defaults fallbackKeys to an empty map and fallbackSeed to null', () => {
 			const result = parseJsonSafe({ ai: {}, diagnostics: {}, thresholds: {} }, settingsSchema, FALLBACK);
-			expect(result.ai.fallbackKey).toBeNull();
+			expect(result.ai.fallbackKeys).toEqual({});
 			expect(result.ai.fallbackSeed).toBeNull();
+		});
+
+		it('round-trips a per-id fallback record map', () => {
+			const result = settingsSchema.parse({
+				ai: { fallbackKeys: { 'ai-provider-key': 'sghk1:AAAA' } },
+				diagnostics: {},
+				thresholds: {},
+			});
+			expect(Object.keys(result.ai.fallbackKeys)).toEqual(['ai-provider-key']);
+			expect(result.ai.fallbackKeys['ai-provider-key']).toBe('sghk1:AAAA');
+		});
+
+		it('falls back to an empty map when a fallback record is not a string', () => {
+			const result = settingsSchema.parse({
+				ai: { fallbackKeys: { 'ai-provider-key': 42 } },
+				diagnostics: {},
+				thresholds: {},
+			});
+			expect(result.ai.fallbackKeys).toEqual({});
 		});
 
 		it('carries no plaintext apiKey field', () => {
