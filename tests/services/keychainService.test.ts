@@ -111,6 +111,35 @@ describe('KeychainService sghk1 fallback', () => {
 		expect(await service.get('first-id')).toBe('secret-value');
 	});
 
+	it('returns null for a malformed persisted record instead of throwing', async () => {
+		const settings = makeSettings();
+		const base = settings.snapshot();
+		const seed = btoa(String.fromCharCode(...new Uint8Array(32)));
+		settings.accessor.write({ ...base, ai: { ...base.ai, fallbackKey: 'sghk1:%%%%', fallbackSeed: seed } });
+		const service = new KeychainService(createConfiguredApp(), settings.accessor);
+		await expect(service.get('first-id')).resolves.toBeNull();
+	});
+
+	it('returns null for a malformed persisted seed instead of throwing', async () => {
+		const settings = makeSettings();
+		const service = new KeychainService(unavailableStorage(), settings.accessor);
+		await service.set('first-id', 'secret-value');
+		const written = settings.snapshot();
+		settings.accessor.write({ ...written, ai: { ...written.ai, fallbackSeed: 'not-base64!' } });
+		await expect(service.get('first-id')).resolves.toBeNull();
+	});
+
+	it('returns the primary value despite a malformed persisted record', async () => {
+		const app = createConfiguredApp();
+		vi.spyOn(app.secretStorage, 'getSecret').mockReturnValue('primary-value');
+		const settings = makeSettings();
+		const base = settings.snapshot();
+		const seed = btoa(String.fromCharCode(...new Uint8Array(32)));
+		settings.accessor.write({ ...base, ai: { ...base.ai, fallbackKey: 'sghk1:%%%%', fallbackSeed: seed } });
+		const service = new KeychainService(app, settings.accessor);
+		await expect(service.get('first-id')).resolves.toBe('primary-value');
+	});
+
 	it('ignores a record with a different prefix', async () => {
 		const settings = makeSettings();
 		const base = settings.snapshot();
