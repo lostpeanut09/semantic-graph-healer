@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { Plugin } from 'obsidian';
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { SemanticGraphHealerSettingTab } from '../src/settings';
-import { AI_PROVIDERS, DEFAULT_SETTINGS, parseJsonSafe, settingsSchema } from '../src/types';
+import { AI_PROVIDERS, DEFAULT_SETTINGS, parseJsonSafe, settingsSchema, type PluginSettings } from '../src/types';
 import { createConfiguredApp, createManifest } from './conftest';
 
 const parse = (input: unknown) => parseJsonSafe(input, settingsSchema, DEFAULT_SETTINGS);
@@ -165,6 +165,68 @@ const definitions = () => {
 	const tab = new SemanticGraphHealerSettingTab(app, new TestPlugin(app, createManifest()));
 	return tab.getSettingDefinitions();
 };
+
+/** `data__` is mock-only, so it is absent from the real `obsidian` Plugin typings. */
+type DataPlugin = Plugin & { data__: unknown };
+
+/**
+ * Builds the settings tab over an in-memory `data.json` stand-in, mirroring `main.ts` wiring:
+ * the plugin settings are the PARSED form of the same raw data the tab persists back into.
+ */
+const makeTab = (data: unknown) => {
+	const app = createConfiguredApp();
+	const plugin = new TestPlugin(app, createManifest()) as DataPlugin;
+	plugin.data__ = data;
+	plugin.settings = parseJsonSafe(data, settingsSchema, DEFAULT_SETTINGS);
+	const tab = new SemanticGraphHealerSettingTab(app, plugin);
+	return { plugin, tab };
+};
+
+describe('control persistence (WR-06, WR-07)', () => {
+	it('displays and persists the ai endpoint and model controls', async () => {
+		const { plugin, tab } = makeTab({ ai: { endpoint: 'http://a:1', model: 'm1' }, diagnostics: {}, thresholds: {} });
+		expect(tab.getControlValue('ai-endpoint')).toBe('http://a:1');
+		expect(tab.getControlValue('ai-model')).toBe('m1');
+
+		await tab.setControlValue('ai-endpoint', 'http://b:2');
+		await tab.setControlValue('ai-model', 'm2');
+
+		const settings = plugin.settings as PluginSettings;
+		expect(settings.ai.endpoint).toBe('http://b:2');
+		expect(settings.ai.model).toBe('m2');
+		const persisted = plugin.data__ as { ai: { endpoint: string; model: string } };
+		expect(persisted.ai.endpoint).toBe('http://b:2');
+		expect(persisted.ai.model).toBe('m2');
+	});
+
+	it('does not rewrite data.json for an unhandled control key', async () => {
+		const { plugin, tab } = makeTab({ ai: {}, diagnostics: {}, thresholds: {} });
+		const save = vi.spyOn(plugin, 'saveData');
+		await tab.setControlValue('future-control', 1);
+		expect(save).not.toHaveBeenCalled();
+	});
+
+	it('preserves unknown top-level keys across a control change', async () => {
+		const { plugin, tab } = makeTab({ ai: {}, diagnostics: {}, thresholds: {}, futureField: 1 });
+		await tab.setControlValue('ai-enabled', true);
+		expect((plugin.data__ as Record<string, unknown>).futureField).toBe(1);
+	});
+
+	it('keeps the other sections when a corrupt section is toggled', async () => {
+		const { plugin, tab } = makeTab({ ai: null, diagnostics: { autoRunOnOpen: false }, thresholds: { maxOrphanLinks: 9 } });
+		await tab.setControlValue('ai-enabled', true);
+		const persisted = plugin.data__ as { thresholds: { maxOrphanLinks: number } };
+		expect(persisted.thresholds.maxOrphanLinks).toBe(9);
+	});
+
+	it('never mutates DEFAULT_SETTINGS', async () => {
+		const snapshot = structuredClone(DEFAULT_SETTINGS);
+		const { tab } = makeTab({ ai: {}, diagnostics: {}, thresholds: {} });
+		await tab.setControlValue('ai-enabled', true);
+		await tab.setControlValue('ai-endpoint', 'http://x:1');
+		expect(DEFAULT_SETTINGS).toEqual(snapshot);
+	});
+});
 
 describe('declarative settings disclosure', () => {
 	it('exposes a declarative secret control keyed to ai-secret', () => {
