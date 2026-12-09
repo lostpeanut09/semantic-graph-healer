@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
 	AI_PROVIDERS,
+	cachedMetadataShapeSchema,
 	edgeCandidateSchema,
 	parseJsonSafe,
 	settingsSchema,
@@ -109,6 +110,31 @@ describe('Zod boundary schemas', () => {
 		});
 		it('rejects a numeric link', () => {
 			expect(edgeCandidateSchema.safeParse({ link: 42, original: 'x', provenance: 'body' }).success).toBe(false);
+		});
+	});
+
+	describe('cachedMetadataShapeSchema (WR-07)', () => {
+		it('accepts an empty cache because every link array is optional (P6)', () => {
+			expect(cachedMetadataShapeSchema.safeParse({}).success).toBe(true);
+		});
+		it('accepts a well-formed reference array', () => {
+			expect(cachedMetadataShapeSchema.safeParse({ links: [{ link: 'a', original: '[[a]]' }] }).success).toBe(true);
+		});
+		it('strips an unknown top-level key', () => {
+			const result = cachedMetadataShapeSchema.safeParse({ futureField: 1 });
+			expect(result.success).toBe(true);
+			if (result.success) expect(result.data).not.toHaveProperty('futureField');
+		});
+		it('rejects a non-array links value', () => {
+			expect(cachedMetadataShapeSchema.safeParse({ links: {} }).success).toBe(false);
+		});
+		it('rejects a null link element', () => {
+			expect(cachedMetadataShapeSchema.safeParse({ links: [null] }).success).toBe(false);
+		});
+		it('rejects a frontmatter link missing key', () => {
+			expect(cachedMetadataShapeSchema.safeParse({ frontmatterLinks: [{ link: 'a', original: '[[a]]' }] }).success).toBe(
+				false,
+			);
 		});
 	});
 });
