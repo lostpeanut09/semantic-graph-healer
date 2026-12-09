@@ -109,8 +109,19 @@ export class CapabilityMatrix {
 	 * Phase 5/12 gated command. When that lands, move the Notice up into the commands layer.
 	 */
 	gate(id: string, featureLabel: string): boolean {
-		if (!this.isMissing(id)) return true;
-		new Notice(`Install ${label(id)} to enable ${featureLabel}`);
+		switch (this.stateOf(id)) {
+			case 'api-ready':
+				return true;
+			case 'missing':
+				new Notice(`Install ${label(id)} to enable ${featureLabel}`);
+				break;
+			case 'installed':
+				new Notice(`Enable ${label(id)} to use ${featureLabel}`);
+				break;
+			case 'enabled':
+				new Notice(`Update ${label(id)} to use ${featureLabel}`);
+				break;
+		}
 		return false;
 	}
 }
