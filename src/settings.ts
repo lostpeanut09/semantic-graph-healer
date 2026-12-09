@@ -1,5 +1,5 @@
 import { App, PluginSettingTab, SettingDefinitionItem, Plugin } from 'obsidian';
-import { PluginSettings, DEFAULT_SETTINGS, parseJsonSafe, settingsSchema, AI_PROVIDERS } from './types';
+import { PluginSettings, DEFAULT_SETTINGS, AI_PROVIDERS } from './types';
 
 export { DEFAULT_SETTINGS };
 
@@ -78,6 +78,10 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 				return s.ai.enabled;
 			case 'ai-provider':
 				return s.ai.provider;
+			case 'ai-endpoint':
+				return s.ai.endpoint;
+			case 'ai-model':
+				return s.ai.model;
 			case 'ai-secret':
 				return s.ai.apiKeySecretId ?? '';
 			default:
@@ -86,18 +90,48 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 	}
 
 	override async setControlValue(key: string, value: unknown): Promise<void> {
-		const data = (await this.plugin.loadData()) as Record<string, unknown> | null;
-		const merged = parseJsonSafe({ ...DEFAULT_SETTINGS, ...data }, settingsSchema, DEFAULT_SETTINGS);
-		if (key === 'ai-enabled' && typeof value === 'boolean') {
-			merged.ai = { ...merged.ai, enabled: value };
-		} else if (key === 'ai-provider' && typeof value === 'string') {
-			const prov = AI_PROVIDERS.find((p) => p === value);
-			if (prov) merged.ai = { ...merged.ai, provider: prov };
-		} else if (key === 'ai-secret' && typeof value === 'string') {
-			// The declarative control persists the key; store only the reference, never a value.
-			merged.ai = { ...merged.ai, apiKeySecretId: value };
+		const current = this.plugin.settings as PluginSettings | undefined;
+		if (!current) return;
+		// Copy before editing: `current` may alias `DEFAULT_SETTINGS`, which is shared and must
+		// never be mutated in place.
+		const next: PluginSettings = {
+			ai: { ...current.ai },
+			diagnostics: { ...current.diagnostics },
+			thresholds: { ...current.thresholds },
+		};
+		switch (key) {
+			case 'ai-enabled':
+				if (typeof value !== 'boolean') return;
+				next.ai.enabled = value;
+				break;
+			case 'ai-provider': {
+				if (typeof value !== 'string') return;
+				const prov = AI_PROVIDERS.find((p) => p === value);
+				if (!prov) return;
+				next.ai.provider = prov;
+				break;
+			}
+			case 'ai-endpoint':
+				if (typeof value !== 'string') return;
+				next.ai.endpoint = value;
+				break;
+			case 'ai-model':
+				if (typeof value !== 'string') return;
+				next.ai.model = value;
+				break;
+			case 'ai-secret':
+				// The declarative control persists the key; store only the reference, never a value.
+				if (typeof value !== 'string') return;
+				next.ai.apiKeySecretId = value;
+				break;
+			default:
+				// An unhandled key must not rewrite data.json.
+				return;
 		}
-		await this.plugin.saveData(merged);
-		this.plugin.settings = merged;
+		const raw: unknown = await this.plugin.loadData();
+		const base = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+		// Merge into the raw file so unrecognized top-level keys survive the save.
+		await this.plugin.saveData({ ...base, ai: next.ai, diagnostics: next.diagnostics, thresholds: next.thresholds });
+		this.plugin.settings = next;
 	}
 }
