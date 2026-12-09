@@ -54,6 +54,18 @@ describe('HealerLogger redaction', () => {
 		expect(line).not.toContain('sk-abcdefgh1234');
 		expect(line).not.toContain('s3cr3t-value');
 	});
+
+	it('redacts sk-proj and sk_live token shapes', () => {
+		const line = redactSecrets(
+			'sk-proj-abc123456 and sk_live_xyz987654',
+			[],
+			SECRET_SHAPES,
+		);
+
+		expect(line).toContain('<redacted>');
+		expect(line).not.toContain('abc123456');
+		expect(line).not.toContain('xyz987654');
+	});
 });
 
 describe('HealerLogger rate limit', () => {
@@ -94,6 +106,16 @@ describe('HealerLogger rate limit', () => {
 		logger.info('beta', 'key-b');
 
 		expect(info).toHaveBeenCalledTimes(2);
+	});
+
+	it('keys the rate limit on the redacted message', () => {
+		const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+		const logger = new HealerLogger();
+
+		logger.info('failed sk-aaaaaaaa1');
+		logger.info('failed sk-bbbbbbbb2');
+
+		expect(info).toHaveBeenCalledTimes(1);
 	});
 });
 
