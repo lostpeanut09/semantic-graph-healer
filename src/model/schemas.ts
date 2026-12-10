@@ -30,7 +30,16 @@ export const settingsSchema = z.object({
 		// [16B salt][12B IV][16B tag][ciphertext]; SALT_BYTES/IV_BYTES/TAG_BYTES/SEED_BYTES in
 		// keychainService.ts are the source of truth, so a future format change stays an
 		// additive migration.
-		fallbackKeys: z.record(z.string(), z.string()).catch({}),
+		// CR-01: one malformed entry must never discard the other ids' records (data.json syncs
+		// and is hand-editable), so recovery is per entry: keep only string values, and
+		// normalize a non-object to an empty map. The preprocess is total, so z.record cannot fail.
+		fallbackKeys: z.preprocess(
+			(value) =>
+				typeof value === 'object' && value !== null && !Array.isArray(value)
+					? Object.fromEntries(Object.entries(value).filter(([, entry]) => typeof entry === 'string'))
+					: {},
+			z.record(z.string(), z.string()),
+		),
 		// D-08: base64 of the 32-byte PBKDF2 seed the fallback record is opened with, read and
 		// written through the injected settings accessor in plan 03-04. This is non-secret
 		// key-wrapping material, NOT the secret D-08/D-10 forbid in plaintext: exposing it only
