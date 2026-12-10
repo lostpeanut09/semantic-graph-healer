@@ -5,13 +5,15 @@ export const ORDER: Record<Severity, number> = { debug: 0, info: 1, warn: 2, err
 
 /**
  * D-13 / 03-RESEARCH §Code Examples: bearer token, provider `sk-`/`sk_` token and
- * `api_key`-shaped assignment. The token class spans `-`/`_` so current formats
- * (`sk-proj-…`, `sk-ant-…`, `sk_live_…`) match, while a short word such as `sk-learn`
- * (fewer than 8 characters after the prefix) does not.
+ * `api_key`-shaped assignment. The bearer class spans every non-space character: a
+ * standard-base64 token carries `+`, `/` and `=` padding, and over-matching is safe for
+ * redaction while under-matching leaks the token tail (03-REVIEW WR-04). The `sk-` class
+ * spans `-`/`_` so current formats (`sk-proj-…`, `sk-ant-…`, `sk_live_…`) match, while a
+ * short word such as `sk-learn` (fewer than 8 characters after the prefix) does not.
  * Exported so the empty-registry contract case can prove this pass is independent of the secret ids.
  */
 export const SECRET_SHAPES: readonly RegExp[] = [
-	/bearer\s+[\w\-.]+/gi,
+	/bearer\s+\S+/gi,
 	/sk[-_][A-Za-z0-9_-]{8,}/g,
 	/api[-_]?key["'\s:=]+\S+/gi,
 ];
