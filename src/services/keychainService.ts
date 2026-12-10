@@ -209,7 +209,7 @@ export class KeychainService {
 		const parsed = this.parseRecord(record);
 		if (!parsed) return null;
 		const seedBytes = decodeBase64(seed);
-		if (!seedBytes) return null;
+		if (!seedBytes || seedBytes.length !== SEED_BYTES) return null;
 		try {
 			const key = await deriveFallbackKey(seedBytes, parsed.salt);
 			const sealed = new Uint8Array(parsed.ciphertext.length + TAG_BYTES);
@@ -230,10 +230,11 @@ export class KeychainService {
 		const settings = this.settings.read();
 		let seed = settings.ai.fallbackSeed;
 		let seedBytes = seed === null ? null : decodeBase64(seed);
-		if (seedBytes === null) {
+		if (!seedBytes || seedBytes.length !== SEED_BYTES) {
 			// The seed is the only key-wrapping material; there is no trustworthy device-bound
-			// source when SecretStorage is absent. Mint once (or re-mint over a corrupt persisted
-			// value), persist, and disclose honestly.
+			// source when SecretStorage is absent. Mint once (or re-mint over a corrupt or
+			// wrong-length persisted value), persist, and disclose honestly. WR-02: a
+			// wrong-length seed would write a record that can never be read back.
 			const minted = crypto.getRandomValues(new Uint8Array(SEED_BYTES));
 			seed = toBase64(minted);
 			seedBytes = minted;
