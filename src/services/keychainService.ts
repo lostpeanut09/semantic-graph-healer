@@ -177,6 +177,16 @@ export class KeychainService {
 		return /^[a-z0-9-]+$/.test(id) && id.length <= 64;
 	}
 
+	/**
+	 * WR-01: the fallback map is a plain object, so a bare `keys[id]` lookup returns inherited
+	 * Object.prototype members for ids like `constructor` (which the id predicate accepts) and
+	 * `parseRecord` then throws on a function. One own-property rule for read, write and clear.
+	 */
+	private ownFallback(id: string): string | undefined {
+		const keys = this.settings.read().ai.fallbackKeys;
+		return Object.prototype.hasOwnProperty.call(keys, id) ? keys[id] : undefined;
+	}
+
 	private parseRecord(record: string): FallbackRecord | null {
 		if (!record.startsWith(SGHK1_PREFIX)) return null;
 		const bytes = decodeBase64(record.slice(SGHK1_PREFIX.length));
@@ -193,7 +203,7 @@ export class KeychainService {
 
 	private async readFallback(id: string): Promise<string | null> {
 		const settings = this.settings.read();
-		const record = settings.ai.fallbackKeys[id];
+		const record = this.ownFallback(id);
 		const seed = settings.ai.fallbackSeed;
 		if (!record || !seed) return null;
 		const parsed = this.parseRecord(record);
@@ -229,7 +239,7 @@ export class KeychainService {
 			seedBytes = minted;
 			new Notice(DISCLOSURE_MESSAGE);
 		}
-		const existingRecord = settings.ai.fallbackKeys[id];
+		const existingRecord = this.ownFallback(id);
 		const existing = existingRecord ? this.parseRecord(existingRecord) : null;
 		const salt = existing?.salt ?? crypto.getRandomValues(new Uint8Array(SALT_BYTES));
 		const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES));
@@ -263,8 +273,8 @@ export class KeychainService {
 	 * when a record for this id exists, so a normal keychain save touches nothing.
 	 */
 	private async clearFallback(id: string): Promise<void> {
+		if (this.ownFallback(id) === undefined) return;
 		const settings = this.settings.read();
-		if (!Object.prototype.hasOwnProperty.call(settings.ai.fallbackKeys, id)) return;
 		const remaining = { ...settings.ai.fallbackKeys };
 		delete remaining[id];
 		await this.settings.write({ ...settings, ai: { ...settings.ai, fallbackKeys: remaining } });
