@@ -55,6 +55,22 @@ describe('HealerLogger redaction', () => {
 		expect(line).not.toContain('s3cr3t-value');
 	});
 
+	it('redacts a bearer token with base64 padding characters', () => {
+		const line = redactSecrets('Bearer abc+def/ghi==', [], SECRET_SHAPES);
+
+		expect(line).toContain('<redacted>');
+		expect(line).not.toContain('abc');
+		expect(line).not.toContain('+def');
+		expect(line).not.toContain('/ghi');
+		expect(line).not.toContain('==');
+	});
+
+	it('leaves a short sk- lookalike untouched', () => {
+		const line = redactSecrets('sk-learn', [], SECRET_SHAPES);
+
+		expect(line).toBe('sk-learn');
+	});
+
 	it('redacts sk-proj and sk_live token shapes', () => {
 		const line = redactSecrets(
 			'sk-proj-abc123456 and sk_live_xyz987654',
