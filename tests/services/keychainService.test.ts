@@ -244,6 +244,39 @@ describe('KeychainService sghk1 fallback', () => {
 		expect(await service.get('first-id')).toBe('secret-value');
 	});
 
+	/**
+	 * WR-01: `constructor` is the only Object.prototype name the all-lowercase id predicate
+	 * accepts, and the fallback map is a plain object, so a bare lookup yields an inherited
+	 * function instead of a record. Every id the predicate accepts must be safe on get, set
+	 * and clear.
+	 */
+	it('never rejects for a prototype-named id', async () => {
+		const settings = makeSettings();
+		const base = settings.snapshot();
+		const seed = btoa(String.fromCharCode(...new Uint8Array(32)));
+		settings.accessor.write({ ...base, ai: { ...base.ai, fallbackSeed: seed } });
+		const service = new KeychainService(createConfiguredApp(), settings.accessor);
+		await expect(service.get('constructor')).resolves.toBeNull();
+	});
+
+	it('round-trips a prototype-named id through the fallback store', async () => {
+		const settings = makeSettings();
+		const service = new KeychainService(unavailableStorage(), settings.accessor);
+		await expect(service.set('constructor', 'proto-secret')).resolves.toBe('fallback');
+		await expect(service.get('constructor')).resolves.toBe('proto-secret');
+	});
+
+	it('returns the primary value for a prototype-named id', async () => {
+		const app = createConfiguredApp();
+		vi.spyOn(app.secretStorage, 'getSecret').mockReturnValue('primary-value');
+		const settings = makeSettings();
+		const base = settings.snapshot();
+		const seed = btoa(String.fromCharCode(...new Uint8Array(32)));
+		settings.accessor.write({ ...base, ai: { ...base.ai, fallbackSeed: seed } });
+		const service = new KeychainService(app, settings.accessor);
+		await expect(service.get('constructor')).resolves.toBe('primary-value');
+	});
+
 	it('shows one obfuscation-grade disclosure on first fallback use only', async () => {
 		const spy = noticeSpy();
 		const settings = makeSettings();
