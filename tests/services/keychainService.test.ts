@@ -178,6 +178,25 @@ describe('KeychainService sghk1 fallback', () => {
 		await expect(service.get('first-id')).resolves.toBeNull();
 	});
 
+	it('re-mints an empty persisted seed instead of writing an unreadable record', async () => {
+		const settings = makeSettings();
+		const base = settings.snapshot();
+		settings.accessor.write({ ...base, ai: { ...base.ai, fallbackSeed: '' } });
+		const service = new KeychainService(unavailableStorage(), settings.accessor);
+		await expect(service.set('first-id', 'secret-value')).resolves.toBe('fallback');
+		expect(atob(settings.snapshot().ai.fallbackSeed ?? '').length).toBe(32);
+		await expect(service.get('first-id')).resolves.toBe('secret-value');
+	});
+
+	it('returns null for a wrong-length persisted seed', async () => {
+		const settings = makeSettings();
+		const service = new KeychainService(unavailableStorage(), settings.accessor);
+		await service.set('first-id', 'secret-value');
+		const written = settings.snapshot();
+		settings.accessor.write({ ...written, ai: { ...written.ai, fallbackSeed: btoa('short') } });
+		await expect(service.get('first-id')).resolves.toBeNull();
+	});
+
 	it('returns the primary value despite a malformed persisted record', async () => {
 		const app = createConfiguredApp();
 		vi.spyOn(app.secretStorage, 'getSecret').mockReturnValue('primary-value');
