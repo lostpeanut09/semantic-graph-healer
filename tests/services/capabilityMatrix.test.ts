@@ -143,6 +143,48 @@ describe('CapabilityMatrix', () => {
 		});
 	});
 
+	describe('summary line', () => {
+		it('reports zero ready and every install label with no plugins', () => {
+			const matrix = new CapabilityMatrix(createConfiguredApp());
+			matrix.evaluate();
+
+			const summary = matrix.summary();
+			expect(summary).toContain('0/4 optional dependencies ready');
+			expect(summary.match(/Install /g)).toHaveLength(CAPABILITY_CANDIDATES.length);
+		});
+
+		it('counts only api-ready dependencies and drops their label', () => {
+			const app = createConfiguredApp();
+			pluginsOf(app).registerPlugin__('datacore', installed('datacore', { api: {} }));
+			const matrix = new CapabilityMatrix(app);
+			matrix.evaluate();
+
+			const summary = matrix.summary();
+			expect(summary).toContain('1/4 optional dependencies ready');
+			expect(summary).not.toContain('datacore');
+		});
+
+		it('reports all ready without any install label', () => {
+			const app = createConfiguredApp();
+			for (const id of CAPABILITY_CANDIDATES) {
+				pluginsOf(app).registerPlugin__(id, installed(id, { api: {} }));
+			}
+			const matrix = new CapabilityMatrix(app);
+			matrix.evaluate();
+
+			expect(matrix.summary()).toBe('4/4 optional dependencies ready');
+		});
+
+		it('is sentence case: starts with a digit and carries no exclamation mark', () => {
+			const matrix = new CapabilityMatrix(createConfiguredApp());
+			matrix.evaluate();
+
+			const summary = matrix.summary();
+			expect(summary).toMatch(/^\d/);
+			expect(summary).not.toContain('!');
+		});
+	});
+
 	describe('core is never gated', () => {
 		it('leaves core edges intact with datacore missing', () => {
 			const app = createConfiguredApp(MOCK_VAULT_FILES);

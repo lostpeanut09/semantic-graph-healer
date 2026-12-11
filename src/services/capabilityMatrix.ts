@@ -98,6 +98,18 @@ export class CapabilityMatrix {
 	}
 
 	/**
+	 * One-line diagnostics text for the ungated command Notice: ready/total counts, then the
+	 * install hint for each missing dependency. Sentence case throughout (QUA-06).
+	 */
+	summary(): string {
+		const records = this.records();
+		const ready = records.filter((record) => record.state === 'api-ready').length;
+		const line = `${ready}/${records.length} optional dependencies ready`;
+		const missing = this.missingLabels();
+		return missing.length > 0 ? `${line}. ${missing.join('. ')}` : line;
+	}
+
+	/**
 	 * D-12's user-visible surface: a gated command invoked without its dependency gets a Notice
 	 * naming the dependency and the feature it enables — never a silent no-op (INF-12).
 	 *
