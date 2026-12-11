@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { Plugin } from 'obsidian';
-import { describe, it, expect, vi } from 'vitest';
+import { Plugin, SecretComponent, Setting, type SettingGroup } from 'obsidian';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import { SemanticGraphHealerSettingTab } from '../src/settings';
 import { AI_PROVIDERS, DEFAULT_SETTINGS, parseJsonSafe, settingsSchema, type PluginSettings } from '../src/types';
 import { createConfiguredApp, createManifest } from './conftest';
@@ -160,11 +160,9 @@ describe('parseJsonSafe / settingsSchema', () => {
 /** The real `Plugin` constructor is protected in the public typings; a subclass exposes it. */
 class TestPlugin extends Plugin {}
 
-const definitions = () => {
-	const app = createConfiguredApp();
-	const tab = new SemanticGraphHealerSettingTab(app, new TestPlugin(app, createManifest()));
-	return tab.getSettingDefinitions();
-};
+afterEach(() => vi.restoreAllMocks());
+
+const definitions = () => makeTab({ ai: {}, diagnostics: {}, thresholds: {} }).tab.getSettingDefinitions();
 
 /** `data__` is mock-only, so it is absent from the real `obsidian` Plugin typings. */
 type DataPlugin = Plugin & { data__: unknown };
@@ -181,7 +179,7 @@ const makeTab = (data: unknown) => {
 	const tab = new SemanticGraphHealerSettingTab(app, plugin);
 	// The mock PluginSettingTab does not populate `plugin`; assign the stand-in explicitly.
 	tab.plugin = plugin;
-	return { plugin, tab };
+	return { app, plugin, tab };
 };
 
 describe('control persistence (WR-06, WR-07)', () => {
@@ -231,11 +229,12 @@ describe('control persistence (WR-06, WR-07)', () => {
 });
 
 describe('declarative settings disclosure', () => {
-	it('exposes a declarative secret control keyed to ai-secret', () => {
+	it('declares the AI provider key row as a render row, not a secret control', () => {
 		const rows = definitions();
-		const secret = rows.find((row) => 'control' in row && row.control?.type === 'secret');
+		const secret = rows.find((row) => 'name' in row && row.name === 'AI provider key');
 		expect(secret).toBeDefined();
-		expect(secret && 'control' in secret && secret.control?.key).toBe('ai-secret');
+		expect(secret && 'control' in secret).toBe(false);
+		expect(secret && 'render' in secret && typeof secret.render).toBe('function');
 	});
 
 	it('keeps the Optional dependencies row text-only so no key can be stripped on load', () => {
@@ -251,5 +250,62 @@ describe('declarative settings disclosure', () => {
 		};
 		expect(manifest.minAppVersion).toBe('1.13.2');
 		expect(manifest.isDesktopOnly).toBe(true);
+	});
+});
+
+describe('AI provider key control (G-01)', () => {
+	it('persists the selected secret name as the reference and reads it back', async () => {
+		const { plugin, tab } = makeTab({ ai: {}, diagnostics: {}, thresholds: {} });
+		await tab.setControlValue('ai-secret', 'openai-key');
+		expect((plugin.settings as PluginSettings).ai.apiKeySecretId).toBe('openai-key');
+		expect(tab.getControlValue('ai-secret')).toBe('openai-key');
+		expect((plugin.data__ as { ai: { apiKeySecretId: string } }).ai.apiKeySecretId).toBe('openai-key');
+	});
+
+	it('never writes the selected name into the credential store', async () => {
+		const { app, tab } = makeTab({ ai: {}, diagnostics: {}, thresholds: {} });
+		const setSecret = vi.spyOn(app.secretStorage, 'setSecret');
+		await tab.setControlValue('ai-secret', 'openai-key');
+		expect(setSecret).not.toHaveBeenCalled();
+	});
+
+	it('persists a whitespace-padded reference trimmed', async () => {
+		const { plugin, tab } = makeTab({ ai: {}, diagnostics: {}, thresholds: {} });
+		await tab.setControlValue('ai-secret', '  openai-key  ');
+		expect((plugin.settings as PluginSettings).ai.apiKeySecretId).toBe('openai-key');
+	});
+
+	it('returns the reference, never the stored secret value', async () => {
+		const { app, plugin, tab } = makeTab({ ai: { apiKeySecretId: 'openai-key' }, diagnostics: {}, thresholds: {} });
+		app.secretStorage.setSecret('openai-key', 'sk-real-value');
+		expect(tab.getControlValue('ai-secret')).toBe('openai-key');
+		expect(JSON.stringify(plugin.data__)).not.toContain('sk-real-value');
+	});
+
+	it('clears the reference without touching the shared SecretStorage entry', async () => {
+		const { app, plugin, tab } = makeTab({ ai: { apiKeySecretId: 'openai-key' }, diagnostics: {}, thresholds: {} });
+		app.secretStorage.setSecret('openai-key', 'shared-value');
+		await tab.setControlValue('ai-secret', '');
+		expect((plugin.settings as PluginSettings).ai.apiKeySecretId).toBe('');
+		expect(app.secretStorage.getSecret('openai-key')).toBe('shared-value');
+	});
+
+	it('mounts a masked SecretComponent that displays the reference and forwards the selected name', () => {
+		const { tab } = makeTab({ ai: { apiKeySecretId: 'stored-key' }, diagnostics: {}, thresholds: {} });
+		const row = tab.getSettingDefinitions().find((item) => 'name' in item && item.name === 'AI provider key');
+		expect(row && 'render' in row).toBe(true);
+		if (!row || !('render' in row)) return;
+		const setValue = vi.spyOn(SecretComponent.prototype, 'setValue');
+		const onChange = vi.spyOn(SecretComponent.prototype, 'onChange');
+		const setControlValue = vi.spyOn(tab, 'setControlValue');
+		const setting = new Setting(document.createElement('div'));
+		row.render(setting, {} as SettingGroup);
+		expect(setValue).toHaveBeenCalledWith('stored-key');
+		const callback = onChange.mock.calls[0]?.[0];
+		expect(callback).toBeTypeOf('function');
+		callback?.('openai-key');
+		expect(setControlValue).toHaveBeenCalledWith('ai-secret', 'openai-key');
+		callback?.(null);
+		expect(setControlValue).toHaveBeenCalledWith('ai-secret', '');
 	});
 });
