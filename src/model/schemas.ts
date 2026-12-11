@@ -18,6 +18,10 @@ const section = <T extends z.ZodRawShape>(shape: T) =>
 		z.object(shape),
 	);
 
+/**
+ * The persisted settings boundary: every section and leaf carries a `.catch()` default, so a
+ * malformed or partial `data.json` always parses to a complete settings object.
+ */
 export const settingsSchema = z.object({
 	ai: section({
 		enabled: z.boolean().catch(false),
@@ -64,6 +68,9 @@ export const edgeCandidateSchema = z.object({
 	provenanceKey: z.string().optional(),
 });
 
+/** One raw link reference from the cache: linktext and the text as authored. */
+const cachedReferenceShape = z.object({ link: z.string(), original: z.string() });
+
 /**
  * WR-07/D-04b: the raw `CachedMetadata` shape the adapter maps from, validated BEFORE mapping so
  * a corrupt cache (a truthy non-array link list, a null element) becomes a parse Result at the
@@ -72,8 +79,6 @@ export const edgeCandidateSchema = z.object({
  * keys; required string leaves keep junk candidates out (the `edgeCandidateSchema` parse stays as
  * a second gate).
  */
-const cachedReferenceShape = z.object({ link: z.string(), original: z.string() });
-
 export const cachedMetadataShapeSchema = z.object({
 	links: z.array(cachedReferenceShape).optional(),
 	embeds: z.array(cachedReferenceShape).optional(),

@@ -7,6 +7,11 @@ import { createPluginLogger, type HealerLogger } from './services/logger';
 import { SemanticGraphHealerSettingTab } from './settings';
 import { DEFAULT_SETTINGS, parseJsonSafe, settingsSchema, type PluginSettings } from './types';
 
+/**
+ * Plugin entry point: parses persisted settings at the boundary, wires the keychain, logger,
+ * metadata port, capability matrix and settings tab, then starts vault tracking once the
+ * workspace layout is ready.
+ */
 export default class SemanticGraphHealerPlugin extends Plugin {
 	// The base class declares `settings?: unknown`; narrow it to the parsed shape we install.
 	declare settings: PluginSettings;

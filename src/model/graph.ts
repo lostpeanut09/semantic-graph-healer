@@ -18,11 +18,13 @@ export interface TypedEdge {
 	unresolvedKind?: 'doc' | 'file' | 'external';
 }
 
+/** A note in the graph: its vault-relative POSIX path and display name. */
 export interface Note {
 	path: string;
 	name: string;
 }
 
+/** A raw link occurrence: linking note, authored linktext and resolved target (null when unresolved). */
 export interface Link {
 	source: string;
 	linktext: string;

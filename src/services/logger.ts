@@ -1,6 +1,7 @@
 /** D-13 severity ladder. Only the threshold decides emission; nothing else does. */
 export type Severity = 'debug' | 'info' | 'warn' | 'error';
 
+/** Numeric rank per severity; a message emits only when its rank reaches the configured minimum. */
 export const ORDER: Record<Severity, number> = { debug: 0, info: 1, warn: 2, error: 3 };
 
 /**

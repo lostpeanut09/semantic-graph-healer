@@ -3,6 +3,7 @@ import { AI_PROVIDERS, parseJsonSafe, settingsSchema } from './model/schemas';
 
 export { AI_PROVIDERS, parseJsonSafe, settingsSchema };
 
+/** The validated settings shape inferred from {@link settingsSchema}. */
 export type PluginSettings = z.infer<typeof settingsSchema>;
 
 // Each section must be present for its per-leaf `.catch()` defaults to be applied: parse `{}`
