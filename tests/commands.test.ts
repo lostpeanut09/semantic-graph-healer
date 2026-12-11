@@ -70,5 +70,22 @@ describe('buildCommands', () => {
 			expect((spy.mock.calls[0]?.[0] as string).startsWith('Semantic Graph Healer: ')).toBe(true);
 			vi.restoreAllMocks();
 		});
+
+		it('shows an error Notice instead of throwing when the summary fails', () => {
+			const matrix = {
+				summary: () => {
+					throw new Error('boom');
+				},
+			} as unknown as CapabilityMatrix;
+			const notify = vi.fn();
+
+			expect(() => invokeDiagnostics(matrix, notify)).not.toThrow();
+
+			expect(notify).toHaveBeenCalledTimes(1);
+			const message = notify.mock.calls[0]?.[0] as string;
+			expect(message.startsWith('Semantic Graph Healer: ')).toBe(true);
+			expect(message).toContain('diagnostics failed (vault)');
+			expect(message).toContain('boom');
+		});
 	});
 });
