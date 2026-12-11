@@ -293,13 +293,14 @@ describe('AI provider key control (G-01)', () => {
 	it('mounts a masked SecretComponent that displays the reference and forwards the selected name', () => {
 		const { tab } = makeTab({ ai: { apiKeySecretId: 'stored-key' }, diagnostics: {}, thresholds: {} });
 		const row = tab.getSettingDefinitions().find((item) => 'name' in item && item.name === 'AI provider key');
-		expect(row && 'render' in row).toBe(true);
-		if (!row || !('render' in row)) return;
+		const render = row && 'render' in row ? row.render : undefined;
+		expect(render).toBeTypeOf('function');
+		if (!render) return;
 		const setValue = vi.spyOn(SecretComponent.prototype, 'setValue');
 		const onChange = vi.spyOn(SecretComponent.prototype, 'onChange');
 		const setControlValue = vi.spyOn(tab, 'setControlValue');
 		const setting = new Setting(document.createElement('div'));
-		row.render(setting, {} as SettingGroup);
+		render(setting, {} as SettingGroup);
 		expect(setValue).toHaveBeenCalledWith('stored-key');
 		const callback = onChange.mock.calls[0]?.[0];
 		expect(callback).toBeTypeOf('function');

@@ -1,4 +1,4 @@
-import { App, PluginSettingTab, SettingDefinitionItem, Plugin } from 'obsidian';
+import { App, PluginSettingTab, SettingDefinitionItem, Plugin, SecretComponent } from 'obsidian';
 import { PluginSettings, DEFAULT_SETTINGS, AI_PROVIDERS } from './types';
 
 export { DEFAULT_SETTINGS };
@@ -63,13 +63,19 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 				desc: 'Datacore, Breadcrumbs, Smart Connections and ExcaliBrain extend diagnostics when installed. Missing dependencies never disable core features.',
 			},
 			{
-				// D-09 / 1.13.2: the declarative control lives in SecretStorage and persists only
-				// the key reference; the value never reaches data.json.
+				// D-09 / 1.13.2: the declarative secret control renders no input in Obsidian 1.15.1,
+				// so the row mounts a masked SecretComponent instead. onChange yields the secret
+				// NAME (never the value): settings persist that name and SecretStorage owns the
+				// value. SettingDefinitionRender.render is @since 1.13.0.
 				name: 'AI provider key',
 				desc: 'Stored in your device keychain. The key name is saved in settings; the value never is.',
-				control: {
-					type: 'secret',
-					key: 'ai-secret',
+				render: (setting) => {
+					const secret = new SecretComponent(this.app, setting.controlEl);
+					secret
+						.setValue(((this.plugin.settings as PluginSettings | undefined)?.ai.apiKeySecretId) ?? '')
+						.onChange((value) => {
+							void this.setControlValue('ai-secret', value ?? '');
+						});
 				},
 			},
 		];
@@ -124,11 +130,13 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 				if (typeof value !== 'string') return;
 				next.ai.model = value;
 				break;
-			case 'ai-secret':
-				// The declarative control persists the key; store only the reference, never a value.
+			case 'ai-secret': {
+				// SecretComponent.onChange yields the secret NAME, never the value: persist the
+				// reference only. SecretStorage owns the value, keyed by this name.
 				if (typeof value !== 'string') return;
-				next.ai.apiKeySecretId = value;
+				next.ai.apiKeySecretId = value.trim();
 				break;
+			}
 			default:
 				// An unhandled key must not rewrite data.json.
 				return;
