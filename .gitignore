@@ -11,6 +11,9 @@ node_modules
 # Don't include the compiled main.js file in the repo.
 main.js
 
+# esbuild metafile written by the production build (size report input)
+bundle-metafile.json
+
 # Exclude sourcemaps
 *.map
 
