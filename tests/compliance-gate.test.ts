@@ -5,6 +5,17 @@ import { join } from 'node:path';
 const root = process.cwd();
 const gate = join(root, 'checks', 'phase2-checks.ps1');
 
+const gateScript = (): string => {
+	if (!existsSync(gate)) expect.fail('checks/phase2-checks.ps1 does not exist');
+	return readFileSync(gate, 'utf8');
+};
+
+const manifest = (): Record<string, unknown> => {
+	const path = join(root, 'manifest.json');
+	if (!existsSync(path)) expect.fail('manifest.json does not exist');
+	return JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
+};
+
 describe('compliance gate script (checks/phase2-checks.ps1)', () => {
 	it('checks/phase2-checks.ps1 exists', () => {
 		expect(existsSync(gate)).toBe(true);
@@ -61,5 +72,62 @@ describe('compliance gate script (checks/phase2-checks.ps1)', () => {
 		if (!existsSync(g)) expect.fail('.gitignore does not exist');
 		const c = readFileSync(g, 'utf8');
 		expect(c).toMatch(/node_modules/);
+	});
+});
+
+describe('gate script runs the whole quality chain', () => {
+	it.each([
+		['typecheck', 'tsc'],
+		['lint', 'eslint'],
+		['dead code', 'knip'],
+		['test suite', 'vitest'],
+		['build', 'esbuild'],
+		['bundle size', 'check-bundle-size'],
+	])('runs %s (%s)', (_label, command) => {
+		expect(gateScript()).toContain(command);
+	});
+
+	it('references the INF-14 budget (204800 bytes)', () => {
+		expect(gateScript()).toContain('204800');
+	});
+
+	it('has the negative-control switch', () => {
+		expect(gateScript()).toContain('SkipNegativeControl');
+	});
+
+	it('resolves the project root with Split-Path', () => {
+		expect(gateScript()).toContain('Split-Path');
+	});
+
+	it('pairs every check with a negative control', () => {
+		const text = gateScript();
+		const checks = text.match(/Invoke-Check -Name/g) ?? [];
+		const controls = text.match(/Invoke-NegativeControl -Name/g) ?? [];
+		expect(checks.length).toBeGreaterThanOrEqual(12);
+		expect(controls.length).toBe(checks.length);
+	});
+});
+
+describe('manifest contract (manifest.json)', () => {
+	it('parses as JSON', () => {
+		expect(() => manifest()).not.toThrow();
+	});
+
+	it('declares the plugin identity and desktop-only scope', () => {
+		expect(manifest().id).toBe('semantic-graph-healer');
+		expect(manifest().isDesktopOnly).toBe(true);
+	});
+
+	it('author is a string (PluginManifest.author)', () => {
+		expect(typeof manifest().author).toBe('string');
+	});
+
+	it('declares no self-update fields', () => {
+		expect(manifest()).not.toHaveProperty('updateURL');
+		expect(manifest()).not.toHaveProperty('updateEndpoint');
+	});
+
+	it('minAppVersion is semver', () => {
+		expect(manifest().minAppVersion).toMatch(/^\d+\.\d+\.\d+$/);
 	});
 });
