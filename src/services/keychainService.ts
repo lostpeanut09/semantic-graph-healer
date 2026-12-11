@@ -72,6 +72,11 @@ export async function migrateApiKeyToKeychain(plugin: Plugin, keychain: Keychain
 			: aiRecord;
 	const strippedAi: Record<string, unknown> = { ...latestAiRecord };
 	delete strippedAi.apiKey;
+	// G-01: link the stored key to the reference the settings UI reads. A non-empty reference is
+	// the user's own choice (possibly a rotated key) and is never overwritten.
+	if (typeof strippedAi.apiKeySecretId !== 'string' || strippedAi.apiKeySecretId === '') {
+		strippedAi.apiKeySecretId = AI_PROVIDER_KEY_ID;
+	}
 	await plugin.saveData({ ...latestData, ai: strippedAi });
 	return !alreadyStored;
 }

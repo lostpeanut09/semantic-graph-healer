@@ -7,6 +7,7 @@ import {
 	PBKDF2_ITERATIONS,
 	SGHK1_PREFIX,
 	migrateApiKeyToKeychain,
+	sanitizeApiKeySecretId,
 	type SettingsAccessor,
 } from '../../src/services/keychainService';
 import { settingsSchema } from '../../src/model/schemas';
@@ -454,5 +455,83 @@ describe('KeychainService apiKey migration', () => {
 		// Idempotence: a second migration must not overwrite the stored secret.
 		expect(await migrateApiKeyToKeychain(plugin, keychain)).toBe(false);
 		expect(await reloaded.get(AI_PROVIDER_KEY_ID)).toBe('plaintext-secret');
+	});
+
+	it('links a migrated key to the settings reference', async () => {
+		const { plugin, keychain } = sharedStoreKeychain();
+		expect(await migrateApiKeyToKeychain(plugin, keychain)).toBe(true);
+		const ai = (plugin.data__ as { ai: Record<string, unknown> }).ai;
+		expect(ai.apiKeySecretId).toBe(AI_PROVIDER_KEY_ID);
+	});
+
+	it('never overwrites an existing reference during migration', async () => {
+		const { plugin, keychain } = sharedStoreKeychain();
+		(plugin.data__ as { ai: Record<string, unknown> }).ai.apiKeySecretId = 'user-key-1';
+		expect(await migrateApiKeyToKeychain(plugin, keychain)).toBe(true);
+		const ai = (plugin.data__ as { ai: Record<string, unknown> }).ai;
+		expect(ai.apiKeySecretId).toBe('user-key-1');
+	});
+});
+
+/** G-01: the reference field is healed without ever treating a real id as a value. */
+describe('KeychainService legacy reference sanitize', () => {
+	function referenceSetup(data: unknown) {
+		const app = createConfiguredApp();
+		const plugin = new TestPlugin(app, createManifest()) as DataPlugin;
+		plugin.data__ = data;
+		const accessor: SettingsAccessor = {
+			read: () => parseJsonSafe(plugin.data__, settingsSchema, DEFAULT_SETTINGS),
+			write: (next) => plugin.saveData(next),
+		};
+		return { plugin, app, keychain: new KeychainService(app, accessor) };
+	}
+
+	it('returns false and writes nothing for an empty reference', async () => {
+		const { plugin, keychain } = referenceSetup({ ai: {} });
+		const save = vi.spyOn(plugin, 'saveData');
+		expect(await sanitizeApiKeySecretId(plugin, keychain)).toBe(false);
+		expect(save).not.toHaveBeenCalled();
+	});
+
+	it('never treats the plugin id as a value on a new device', async () => {
+		const { plugin, keychain } = referenceSetup({ ai: { apiKeySecretId: AI_PROVIDER_KEY_ID } });
+		const save = vi.spyOn(plugin, 'saveData');
+		expect(await sanitizeApiKeySecretId(plugin, keychain)).toBe(false);
+		expect(save).not.toHaveBeenCalled();
+	});
+
+	it('leaves a reference that resolves in the keychain', async () => {
+		const { plugin, app, keychain } = referenceSetup({ ai: { apiKeySecretId: 'user-key-1' } });
+		app.secretStorage.setSecret('user-key-1', 'stored-value');
+		const save = vi.spyOn(plugin, 'saveData');
+		expect(await sanitizeApiKeySecretId(plugin, keychain)).toBe(false);
+		expect(save).not.toHaveBeenCalled();
+	});
+
+	it('normalizes a malformed ai section without throwing or writing', async () => {
+		for (const ai of [null, { apiKeySecretId: 42 }]) {
+			const { plugin, keychain } = referenceSetup({ ai });
+			const save = vi.spyOn(plugin, 'saveData');
+			await expect(sanitizeApiKeySecretId(plugin, keychain)).resolves.toBe(false);
+			expect(save).not.toHaveBeenCalled();
+		}
+	});
+
+	it('moves a non-resolving legacy value under the plugin id', async () => {
+		const { plugin, keychain } = referenceSetup({ ai: { apiKeySecretId: 'sk-legacy-1' } });
+		expect(await sanitizeApiKeySecretId(plugin, keychain)).toBe(true);
+		expect(await keychain.get(AI_PROVIDER_KEY_ID)).toBe('sk-legacy-1');
+		const ai = (plugin.data__ as { ai: Record<string, unknown> }).ai;
+		expect(ai.apiKeySecretId).toBe(AI_PROVIDER_KEY_ID);
+		expect(JSON.stringify(plugin.data__)).not.toContain('sk-legacy-1');
+	});
+
+	it('rewrites the reference without overwriting a same-load primary', async () => {
+		const { plugin, keychain } = referenceSetup({ ai: { apiKeySecretId: 'sk-legacy-ref' } });
+		await keychain.set(AI_PROVIDER_KEY_ID, 'primary-value');
+		expect(await sanitizeApiKeySecretId(plugin, keychain, true)).toBe(true);
+		expect(await keychain.get(AI_PROVIDER_KEY_ID)).toBe('primary-value');
+		const ai = (plugin.data__ as { ai: Record<string, unknown> }).ai;
+		expect(ai.apiKeySecretId).toBe(AI_PROVIDER_KEY_ID);
 	});
 });
