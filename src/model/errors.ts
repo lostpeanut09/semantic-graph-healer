@@ -16,6 +16,37 @@ export type Result<T, E = GraphError> =
 	| { ok: true; value: T }
 	| { ok: false; error: E };
 
+/** Wraps a success value in the tagged envelope; the counterpart of {@link err}. */
 export const ok = <T>(value: T): Result<T> => ({ ok: true, value });
 
+/** Wraps a failure in the tagged envelope; the counterpart of {@link ok}. */
 export const err = <E>(error: E): Result<never, E> => ({ ok: false, error });
+
+/**
+ * Normalizes an unknown thrown value into the serializable {@link GraphError} union.
+ *
+ * `catch` binds `unknown` under `strict` (TS 4.4+): an `Error` keeps its message, a thrown
+ * string becomes the message, and everything else (numbers, null, plain objects) falls back to
+ * a fixed text so no raw exception shape leaks into the UI (T-02-11).
+ */
+export function toGraphError(cause: unknown): GraphError {
+	if (cause instanceof Error) return { kind: 'vault', message: cause.message };
+	if (typeof cause === 'string') return { kind: 'vault', message: cause };
+	return { kind: 'vault', message: 'Unknown error' };
+}
+
+/**
+ * Runs `run` and converts any throw into the tagged envelope instead of letting it escape
+ * (T-02-10). The mapper receives the original thrown value untouched, so callers can widen the
+ * error union; it defaults to {@link toGraphError}.
+ */
+export function withErrorBoundary<T, E = GraphError>(
+	run: () => T,
+	mapError: (cause: unknown) => E = toGraphError as (cause: unknown) => E,
+): Result<T, E> {
+	try {
+		return { ok: true, value: run() };
+	} catch (cause) {
+		return { ok: false, error: mapError(cause) };
+	}
+}
