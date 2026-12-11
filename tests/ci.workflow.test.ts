@@ -24,6 +24,18 @@ describe('quality CI workflow (quality.yml)', () => {
 		expect(c).toMatch(/['"]24['"]/);
 		expect(c).toMatch(/['"]26['"]/);
 	});
+	it('runs the matrix on ubuntu, windows and macos', () => {
+		if (!existsSync(file)) expect.fail(file + ' does not exist');
+		const c = readFileSync(file, 'utf8');
+		for (const os of ['ubuntu-latest', 'windows-latest', 'macos-latest']) {
+			expect(c, `matrix is missing ${os}`).toContain(os);
+		}
+	});
+	it('resolves runs-on from the OS matrix axis', () => {
+		if (!existsSync(file)) expect.fail(file + ' does not exist');
+		const c = readFileSync(file, 'utf8');
+		expect(c).toMatch(/runs-on:\s*\$\{\{\s*matrix\.os\s*\}\}/);
+	});
 
 	it('runs tsc typecheck', () => {
 		if (!existsSync(file)) expect.fail(file + ' does not exist');
