@@ -35,7 +35,7 @@ jobs:
         run: npm ci
 
       - name: TypeScript type check
-        run: npx tsc --noEmit -skipLibCheck
+        run: npm run typecheck
 
       - name: ESLint
         run: npx eslint .
