@@ -23,5 +23,5 @@
 		"svelte",
 		"zod"
 	],
-	"ignore": ["main.js", "dist", "test-vault", ".planning"]
+	"ignore": ["main.js", "dist", "test-vault", ".planning", "coverage"]
 }

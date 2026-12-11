@@ -14,6 +14,12 @@ export default tseslint.config(
 			'knip.json',
 			'esbuild.config.mjs',
 			'types/**/*.d.ts',
+			// Generated coverage report (vitest --coverage)
+			'coverage/**',
+			// Untyped ESM tool scripts - outside every TypeScript project
+			'scripts/**',
+			// Generated known-bad inputs for negative controls
+			'checks/.negative-controls/**',
 		],
 	},
 	...tseslint.configs.recommended,

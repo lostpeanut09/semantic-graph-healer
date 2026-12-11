@@ -69,4 +69,26 @@ describe('quality CI workflow (quality.yml)', () => {
 		expect(build).toBeGreaterThanOrEqual(0);
 		expect(gate).toBeGreaterThan(build);
 	});
+	it('uploads a coverage artifact per OS and Node leg', () => {
+		if (!existsSync(file)) expect.fail(file + ' does not exist');
+		const c = readFileSync(file, 'utf8');
+		expect(c).toMatch(/uses:\s*actions\/upload-artifact@v4/);
+		expect(c).toMatch(
+			/name:\s*coverage-\$\{\{\s*matrix\.os\s*\}\}-\$\{\{\s*matrix\.node-version\s*\}\}/,
+		);
+		expect(c).toMatch(/path:\s*coverage\/?(\n|$)/);
+		expect(c).toMatch(/if-no-files-found:\s*ignore/);
+		const vitest = c.indexOf('npx vitest run --coverage');
+		const artifact = c.indexOf('actions/upload-artifact');
+		expect(vitest).toBeGreaterThanOrEqual(0);
+		expect(artifact).toBeGreaterThan(vitest);
+	});
+	it('bounds the job with a timeout, least-privilege permissions and concurrency', () => {
+		if (!existsSync(file)) expect.fail(file + ' does not exist');
+		const c = readFileSync(file, 'utf8');
+		expect(c).toMatch(/timeout-minutes:\s*\d+/);
+		expect(c).toMatch(/permissions:\s*\n\s*contents:\s*read/);
+		expect(c).toMatch(/concurrency:\s*\n\s*group:/);
+		expect(c).toMatch(/cancel-in-progress:\s*true/);
+	});
 });
