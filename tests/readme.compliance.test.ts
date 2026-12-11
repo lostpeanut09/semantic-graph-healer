@@ -33,4 +33,20 @@ describe('README.md compliance', () => {
 		const c = readFileSync(readme, 'utf8');
 		expect(c).toContain('1.13.0');
 	});
+
+	it('documents the test-vault development loop with hot reload and deploy', () => {
+		if (!existsSync(readme)) expect.fail('README.md does not exist');
+		const c = readFileSync(readme, 'utf8');
+		expect(c).toMatch(/hot.?reload/i);
+		expect(c).toContain('npm run deploy');
+		expect(c).toContain('test-vault/.obsidian/plugins/semantic-graph-healer');
+		expect(c).toContain('TEST_VAULT_PLUGIN_DIR');
+	});
+
+	it('states that AI features are deferred and presents no AI provider as a current exception', () => {
+		if (!existsSync(readme)) expect.fail('README.md does not exist');
+		const c = readFileSync(readme, 'utf8');
+		expect(c).toMatch(/ships no AI features|AI features (are|will be) deferred/i);
+		expect(c).not.toMatch(/unless you explicitly configure/i);
+	});
 });
