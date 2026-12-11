@@ -76,6 +76,51 @@ export async function migrateApiKeyToKeychain(plugin: Plugin, keychain: Keychain
 	return !alreadyStored;
 }
 
+/**
+ * G-01/WR-05: heal a legacy plaintext value left in `ai.apiKeySecretId` by the old control.
+ * The reference field is allowed to persist (D-09); the VALUE never is. Reads the reference
+ * through the boundary schema (INF-10: a null or string ai section normalizes instead of
+ * throwing), then moves a non-resolving value into the store under {@link AI_PROVIDER_KEY_ID}
+ * and rewrites the reference.
+ *
+ * `primaryStoredThisLoad` is the single precedence input between the two healing paths: when a
+ * migration already stored the primary on this load, a legacy reference must never overwrite it
+ * (the reference is still rewritten so no plaintext remains).
+ *
+ * Returns whether it rewrote data.json.
+ */
+export async function sanitizeApiKeySecretId(
+	plugin: Plugin,
+	keychain: KeychainService,
+	primaryStoredThisLoad = false,
+): Promise<boolean> {
+	const raw: unknown = await plugin.loadData();
+	const reference = parseJsonSafe(raw, settingsSchema, DEFAULT_SETTINGS).ai.apiKeySecretId;
+	// An empty reference addresses nothing; the plugin's own id is a reference, not a value (a
+	// device-local keychain may legitimately lack it on a new device); a resolving id is a key.
+	if (reference === '' || reference === AI_PROVIDER_KEY_ID) return false;
+	if ((await keychain.get(reference)) !== null) return false;
+
+	if (!primaryStoredThisLoad) await keychain.set(AI_PROVIDER_KEY_ID, reference);
+
+	// `keychain.set()` may persist the sghk1 fallback through the settings accessor (which is
+	// `plugin.saveData()` in production): save from a fresh read so that record is not destroyed
+	// by a snapshot captured before the write (03-VERIFICATION CR-01). Merge into the raw file
+	// so unrecognized keys survive, exactly as setControlValue does.
+	const latest: unknown = await plugin.loadData();
+	const latestData: Record<string, unknown> =
+		latest && typeof latest === 'object' && !Array.isArray(latest)
+			? (latest as Record<string, unknown>)
+			: {};
+	const latestAi = latestData.ai;
+	const aiRecord: Record<string, unknown> =
+		latestAi && typeof latestAi === 'object' && !Array.isArray(latestAi)
+			? (latestAi as Record<string, unknown>)
+			: parseJsonSafe(latest, settingsSchema, DEFAULT_SETTINGS).ai;
+	await plugin.saveData({ ...latestData, ai: { ...aiRecord, apiKeySecretId: AI_PROVIDER_KEY_ID } });
+	return true;
+}
+
 function toBase64(bytes: Uint8Array): string {
 	let binary = '';
 	for (const byte of bytes) binary += String.fromCharCode(byte);

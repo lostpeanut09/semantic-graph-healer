@@ -1,6 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
 import { App, Plugin } from 'obsidian';
 import SemanticGraphHealerPlugin from '../src/main';
+import { AI_PROVIDER_KEY_ID } from '../src/services/keychainService';
+import { createManifest } from './conftest';
 
 /**
  * main.test.ts — plugin lifecycle behaviour.
@@ -54,6 +56,57 @@ describe('SemanticGraphHealerPlugin', () => {
 			const spy = vi.spyOn(plugin, 'addSettingTab');
 			await plugin.onload();
 			expect(spy).toHaveBeenCalled();
+		});
+
+		/** G-01: a raw secret left in `ai.apiKeySecretId` is healed into the keychain on load. */
+		describe('legacy secret reference', () => {
+			/** `data__` is mock-only, so it is absent from the real `obsidian` Plugin typings. */
+			type DataPlugin = Plugin & { data__: unknown };
+			const setup = (data: unknown) => {
+				const app = App.createConfigured__({ files: {} });
+				const plugin = new SemanticGraphHealerPlugin(app, createManifest());
+				(plugin as DataPlugin).data__ = data;
+				return { app, plugin };
+			};
+
+			it('moves the plaintext into the credential store and rewrites the reference', async () => {
+				const { app, plugin } = setup({ ai: { apiKeySecretId: 'sk-legacy-1' } });
+				await plugin.onload();
+				expect(app.secretStorage.getSecret(AI_PROVIDER_KEY_ID)).toBe('sk-legacy-1');
+				const persisted = (plugin as DataPlugin).data__ as { ai: { apiKeySecretId: string } };
+				expect(persisted.ai.apiKeySecretId).toBe(AI_PROVIDER_KEY_ID);
+				expect(JSON.stringify(persisted)).not.toContain('sk-legacy-1');
+				expect(plugin.settings.ai.apiKeySecretId).toBe(AI_PROVIDER_KEY_ID);
+			});
+
+			it('writes nothing for an empty reference', async () => {
+				const { plugin } = setup({ ai: {} });
+				const save = vi.spyOn(plugin, 'saveData');
+				await plugin.onload();
+				expect(save).not.toHaveBeenCalled();
+			});
+
+			it('leaves a resolving reference untouched', async () => {
+				const { app, plugin } = setup({ ai: { apiKeySecretId: 'user-key-1' } });
+				app.secretStorage.setSecret('user-key-1', 'stored-value');
+				await plugin.onload();
+				const persisted = (plugin as DataPlugin).data__ as { ai: { apiKeySecretId: string } };
+				expect(persisted.ai.apiKeySecretId).toBe('user-key-1');
+				expect(app.secretStorage.getSecret('user-key-1')).toBe('stored-value');
+			});
+
+			it('never overwrites a key migrated on the same load', async () => {
+				const { app, plugin } = setup({
+					ai: { apiKey: 'sk-primary-wins', apiKeySecretId: 'sk-legacy-ref' },
+				});
+				await plugin.onload();
+				expect(app.secretStorage.getSecret(AI_PROVIDER_KEY_ID)).toBe('sk-primary-wins');
+				const persisted = (plugin as DataPlugin).data__ as { ai: { apiKeySecretId: string } };
+				expect(persisted.ai.apiKeySecretId).toBe(AI_PROVIDER_KEY_ID);
+				const serialized = JSON.stringify(persisted);
+				expect(serialized).not.toContain('sk-primary-wins');
+				expect(serialized).not.toContain('sk-legacy-ref');
+			});
 		});
 	});
 

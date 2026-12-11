@@ -2,7 +2,7 @@ import { Plugin } from 'obsidian';
 import { NativeMetadataSource } from './adapters/nativeMetadataSource';
 import { buildCommands } from './commands';
 import { CapabilityMatrix } from './services/capabilityMatrix';
-import { KeychainService, migrateApiKeyToKeychain } from './services/keychainService';
+import { KeychainService, migrateApiKeyToKeychain, sanitizeApiKeySecretId } from './services/keychainService';
 import { createPluginLogger, type HealerLogger } from './services/logger';
 import { SemanticGraphHealerSettingTab } from './settings';
 import { DEFAULT_SETTINGS, parseJsonSafe, settingsSchema, type PluginSettings } from './types';
@@ -34,9 +34,14 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 			},
 		});
 		const migrated = await migrateApiKeyToKeychain(this, this.keychain);
+		const healed = await sanitizeApiKeySecretId(this, this.keychain, migrated);
 		this.logger = createPluginLogger(() => this.keychain.registeredIds());
 		if (migrated) {
 			this.logger.info('Moved a legacy plaintext key into the device credential store');
+		}
+		if (healed) {
+			// The healing rewrote data.json: re-parse so the settings tab reads the healed file.
+			this.settings = parseJsonSafe(await this.loadData(), settingsSchema, DEFAULT_SETTINGS);
 		}
 		this.metadataSource = new NativeMetadataSource(this.app, (ref) => this.registerEvent(ref));
 		this.capabilityMatrix = new CapabilityMatrix(this.app);
