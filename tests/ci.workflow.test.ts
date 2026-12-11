@@ -48,4 +48,13 @@ describe('quality CI workflow (quality.yml)', () => {
 		const c = readFileSync(file, 'utf8');
 		expect(c).toMatch(/vitest/);
 	});
+
+	it('gates the bundle size after the build', () => {
+		if (!existsSync(file)) expect.fail(file + ' does not exist');
+		const c = readFileSync(file, 'utf8');
+		const build = c.indexOf('esbuild.config.mjs production');
+		const gate = c.indexOf('check-bundle-size.mjs');
+		expect(build).toBeGreaterThanOrEqual(0);
+		expect(gate).toBeGreaterThan(build);
+	});
 });

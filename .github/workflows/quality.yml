@@ -41,3 +41,6 @@ jobs:
 
       - name: Build
         run: node esbuild.config.mjs production
+
+      - name: Bundle size gate (200 KB)
+        run: node scripts/check-bundle-size.mjs --report
