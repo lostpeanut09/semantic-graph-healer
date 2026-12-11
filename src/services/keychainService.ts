@@ -136,7 +136,9 @@ export class KeychainService {
 		let primary: string | null = null;
 		try {
 			const stored = this.app.secretStorage.getSecret(id);
-			if (stored !== null && stored !== undefined) primary = stored;
+			// An empty stored value is indistinguishable from absent for callers: the host
+			// stores '' when a secret was blanked, and '' is not a usable key.
+			if (stored !== null && stored !== undefined && stored !== '') primary = stored;
 		} catch {
 			/* fall through to the fallback record */
 		}
@@ -165,6 +167,16 @@ export class KeychainService {
 		}
 		await this.writeFallback(id, value);
 		return 'fallback';
+	}
+
+	/**
+	 * Drops the plugin's reference to a key: only the plugin-owned sghk1 fallback record is
+	 * removed. The SecretStorage entry is shared across plugins and the public API has no
+	 * delete, so it is never overwritten here (do not "fix" this into `setSecret(id, '')`).
+	 */
+	async clear(id: string): Promise<void> {
+		if (!KeychainService.isValidId(id)) throw new Error(`invalid secret id: ${id}`);
+		await this.clearFallback(id);
 	}
 
 	/** D-13's redaction source: ids only, never values. */

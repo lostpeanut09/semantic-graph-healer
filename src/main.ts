@@ -40,7 +40,7 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 		}
 		this.metadataSource = new NativeMetadataSource(this.app, (ref) => this.registerEvent(ref));
 		this.capabilityMatrix = new CapabilityMatrix(this.app);
-		this.addSettingTab(new SemanticGraphHealerSettingTab(this.app, this));
+		this.addSettingTab(new SemanticGraphHealerSettingTab(this.app, this, this.keychain));
 		for (const cmd of buildCommands(this.capabilityMatrix)) {
 			this.addCommand(cmd);
 		}

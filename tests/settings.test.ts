@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { Plugin, SecretComponent, Setting, type SettingGroup } from 'obsidian';
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import { SemanticGraphHealerSettingTab } from '../src/settings';
+import { AI_PROVIDER_KEY_ID, KeychainService } from '../src/services/keychainService';
 import { AI_PROVIDERS, DEFAULT_SETTINGS, parseJsonSafe, settingsSchema, type PluginSettings } from '../src/types';
 import { createConfiguredApp, createManifest } from './conftest';
 
@@ -176,10 +177,19 @@ const makeTab = (data: unknown) => {
 	const plugin = new TestPlugin(app, createManifest()) as DataPlugin;
 	plugin.data__ = data;
 	plugin.settings = parseJsonSafe(data, settingsSchema, DEFAULT_SETTINGS);
-	const tab = new SemanticGraphHealerSettingTab(app, plugin);
+	const keychain = new KeychainService(app, {
+		// Same wiring as main.ts: the accessor reads the live parsed settings and writes both
+		// the settings object and data.json.
+		read: () => plugin.settings as PluginSettings,
+		write: (next) => {
+			plugin.settings = next;
+			return plugin.saveData(next);
+		},
+	});
+	const tab = new SemanticGraphHealerSettingTab(app, plugin, keychain);
 	// The mock PluginSettingTab does not populate `plugin`; assign the stand-in explicitly.
 	tab.plugin = plugin;
-	return { app, plugin, tab };
+	return { app, plugin, tab, keychain };
 };
 
 describe('control persistence (WR-06, WR-07)', () => {
@@ -288,6 +298,30 @@ describe('AI provider key control (G-01)', () => {
 		await tab.setControlValue('ai-secret', '');
 		expect((plugin.settings as PluginSettings).ai.apiKeySecretId).toBe('');
 		expect(app.secretStorage.getSecret('openai-key')).toBe('shared-value');
+	});
+
+	it('clearing through the tab drops the fallback record and leaves the shared entry', async () => {
+		const { app, plugin, tab, keychain } = makeTab({ ai: { apiKeySecretId: 'openai-key' }, diagnostics: {}, thresholds: {} });
+		// Force the fallback path for the seed, then restore the primary store.
+		const unavailable = vi.spyOn(app.secretStorage, 'setSecret').mockImplementation(() => {
+			throw new Error('Secure storage is not available.');
+		});
+		await keychain.set('openai-key', 'fb-value');
+		unavailable.mockRestore();
+		app.secretStorage.setSecret('openai-key', 'shared-value');
+		await tab.setControlValue('ai-secret', '');
+		expect((plugin.settings as PluginSettings).ai.apiKeySecretId).toBe('');
+		expect((plugin.settings as PluginSettings).ai.fallbackKeys['openai-key']).toBeUndefined();
+		expect(app.secretStorage.getSecret('openai-key')).toBe('shared-value');
+	});
+
+	it('clearing an already-empty reference is a no-op', async () => {
+		const { app, plugin, tab, keychain } = makeTab({ ai: {}, diagnostics: {}, thresholds: {} });
+		app.secretStorage.setSecret(AI_PROVIDER_KEY_ID, 'stored');
+		const save = vi.spyOn(plugin, 'saveData');
+		await tab.setControlValue('ai-secret', '');
+		expect(await keychain.get(AI_PROVIDER_KEY_ID)).toBe('stored');
+		expect(save).not.toHaveBeenCalled();
 	});
 
 	it('mounts a masked SecretComponent that displays the reference and forwards the selected name', () => {

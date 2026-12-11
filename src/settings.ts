@@ -1,4 +1,5 @@
 import { App, PluginSettingTab, SettingDefinitionItem, Plugin, SecretComponent } from 'obsidian';
+import { KeychainService } from './services/keychainService';
 import { PluginSettings, DEFAULT_SETTINGS, AI_PROVIDERS } from './types';
 
 export { DEFAULT_SETTINGS };
@@ -11,7 +12,11 @@ export { DEFAULT_SETTINGS };
 export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 	declare plugin: Plugin;
 
-	constructor(app: App, plugin: Plugin) {
+	constructor(
+		app: App,
+		plugin: Plugin,
+		private readonly keychain: KeychainService,
+	) {
 		super(app, plugin);
 	}
 
@@ -134,7 +139,17 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 				// SecretComponent.onChange yields the secret NAME, never the value: persist the
 				// reference only. SecretStorage owns the value, keyed by this name.
 				if (typeof value !== 'string') return;
-				next.ai.apiKeySecretId = value.trim();
+				const entered = value.trim();
+				// An empty entry with no reference addresses no key: a stray empty onChange must
+				// never touch a stored secret (the primary may be shared with other plugins).
+				if (entered === '' && current.ai.apiKeySecretId === '') return;
+				if (entered === '') {
+					await this.keychain.clear(current.ai.apiKeySecretId);
+					// Re-read after the clear: its accessor may have rewritten the settings object.
+					next.ai = { ...(this.plugin.settings as PluginSettings).ai, apiKeySecretId: '' };
+				} else {
+					next.ai.apiKeySecretId = entered;
+				}
 				break;
 			}
 			default:

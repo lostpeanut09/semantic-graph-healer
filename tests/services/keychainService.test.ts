@@ -314,6 +314,44 @@ describe('KeychainService sghk1 fallback', () => {
 	});
 });
 
+/** Task 2 - clear drops only the plugin-owned record; the shared store is never overwritten. */
+describe('KeychainService clear', () => {
+	it('drops the fallback record and reads as no secret afterwards', async () => {
+		const settings = makeSettings();
+		const service = new KeychainService(unavailableStorage(), settings.accessor);
+		await service.set('first-id', 'secret-value');
+		expect(settings.snapshot().ai.fallbackKeys['first-id']).toBeDefined();
+		await service.clear('first-id');
+		expect(settings.snapshot().ai.fallbackKeys['first-id']).toBeUndefined();
+		expect(await service.get('first-id')).toBeNull();
+	});
+
+	it('never overwrites the shared primary entry', async () => {
+		const app = createConfiguredApp();
+		app.secretStorage.setSecret('openai-key', 'shared-value');
+		const setSecret = vi.spyOn(app.secretStorage, 'setSecret');
+		const service = new KeychainService(app, makeSettings().accessor);
+		await service.clear('openai-key');
+		expect(app.secretStorage.getSecret('openai-key')).toBe('shared-value');
+		expect(setSecret).not.toHaveBeenCalled();
+	});
+
+	it('treats an empty primary value as absent', async () => {
+		const app = createConfiguredApp();
+		app.secretStorage.setSecret('first-id', '');
+		const service = new KeychainService(app, makeSettings().accessor);
+		expect(await service.get('first-id')).toBeNull();
+	});
+
+	it('writes only sghk1 ciphertext on the fallback path', async () => {
+		const { plugin, keychain } = sharedStoreKeychain();
+		await keychain.set('first-id', 'sk-fb-1');
+		const ai = (plugin.data__ as { ai: { fallbackKeys: Record<string, string> } }).ai;
+		expect(ai.fallbackKeys['first-id']?.startsWith(SGHK1_PREFIX) ?? false).toBe(true);
+		expect(JSON.stringify(plugin.data__)).not.toContain('sk-fb-1');
+	});
+});
+
 class TestPlugin extends Plugin {}
 /** `data__` is mock-only, so it is absent from the real `obsidian` Plugin typings. */
 type DataPlugin = Plugin & { data__: unknown };
