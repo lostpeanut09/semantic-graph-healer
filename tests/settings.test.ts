@@ -253,7 +253,7 @@ describe('declarative settings disclosure', () => {
 		expect(row && 'control' in row).toBe(false);
 	});
 
-	it('pins the manifest floor to the version that legalizes the secret control', () => {
+	it('pins the manifest floor to 1.13.2, the declarative-settings floor, with no secret control declared', () => {
 		const manifest = JSON.parse(readFileSync(resolve(process.cwd(), 'manifest.json'), 'utf8')) as {
 			minAppVersion: string;
 			isDesktopOnly: boolean;
@@ -333,7 +333,7 @@ describe('AI provider key control (G-01)', () => {
 		const setValue = vi.spyOn(SecretComponent.prototype, 'setValue');
 		const onChange = vi.spyOn(SecretComponent.prototype, 'onChange');
 		const setControlValue = vi.spyOn(tab, 'setControlValue');
-		const setting = new Setting(document.createElement('div'));
+		const setting = new Setting(document.body.createDiv());
 		render(setting, {} as SettingGroup);
 		expect(setValue).toHaveBeenCalledWith('stored-key');
 		const callback = onChange.mock.calls[0]?.[0];
@@ -342,5 +342,32 @@ describe('AI provider key control (G-01)', () => {
 		expect(setControlValue).toHaveBeenCalledWith('ai-secret', 'openai-key');
 		callback?.(null);
 		expect(setControlValue).toHaveBeenCalledWith('ai-secret', '');
+	});
+});
+
+describe('declared control surface', () => {
+	it('drives every declared control key and uses only supported control types', async () => {
+		const { tab } = makeTab({ ai: {}, diagnostics: {}, thresholds: {} });
+		const controls = tab
+			.getSettingDefinitions()
+			.flatMap((item) =>
+				'control' in item && item.control ? [{ key: item.control.key, type: item.control.type }] : [],
+			);
+		// A sample per declared control: a newly added control fails until one is added here.
+		const samples: Record<string, { input: unknown; expected: unknown }> = {
+			'ai-enabled': { input: true, expected: true },
+			'ai-provider': { input: 'openai', expected: 'openai' },
+			'ai-endpoint': { input: 'http://x:1', expected: 'http://x:1' },
+			'ai-model': { input: 'm1', expected: 'm1' },
+		};
+		expect(controls.map((control) => control.key).filter((key) => !(key in samples))).toEqual([]);
+		const supported = new Set(['toggle', 'dropdown', 'text', 'textarea', 'number', 'file', 'folder', 'slider', 'color']);
+		expect(controls.filter((control) => !supported.has(control.type)).map((control) => `${control.key}:${control.type}`)).toEqual([]);
+		for (const { key } of controls) {
+			const sample = samples[key];
+			if (!sample) continue;
+			await tab.setControlValue(key, sample.input);
+			expect(tab.getControlValue(key)).toEqual(sample.expected);
+		}
 	});
 });
