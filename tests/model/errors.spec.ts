@@ -41,6 +41,7 @@ describe('error boundary', () => {
 			const mapError = vi.fn(() => ({ kind: 'parse' as const, path: 'x', issues: [] }));
 
 			const result = withErrorBoundary(() => {
+				// eslint-disable-next-line @typescript-eslint/only-throw-error -- a non-Error throw is the behavior under test
 				throw thrown;
 			}, mapError);
 
@@ -56,6 +57,7 @@ describe('error boundary', () => {
 			).not.toThrow();
 			expect(() =>
 				withErrorBoundary(() => {
+					// eslint-disable-next-line @typescript-eslint/only-throw-error -- a non-Error throw is the behavior under test
 					throw 'x';
 				}),
 			).not.toThrow();
