@@ -4,11 +4,13 @@ import type { App } from 'obsidian';
 /** D-11: the four reachable states for an optional dependency. */
 export type CapabilityState = 'installed' | 'enabled' | 'api-ready' | 'missing';
 
+/** One optional dependency's id and its last evaluated {@link CapabilityState}. */
 export interface CapabilityRecord {
 	id: string;
 	state: CapabilityState;
 }
 
+/** The optional dependencies the matrix tracks, in display order (D-11). */
 export const CAPABILITY_CANDIDATES = ['datacore', 'breadcrumbs', 'smart-connections', 'excalibrain'] as const;
 
 /** Human-facing name of each optional dependency, used in the D-12 Notice. */

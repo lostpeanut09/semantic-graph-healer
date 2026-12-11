@@ -11,6 +11,10 @@ export function linktextPath(link: string): string {
 	return parseLinktext(link).path;
 }
 
+/**
+ * Resolves a linktext path to a vault file through Obsidian's own resolution.
+ * @returns the resolved file, or null when the linktext matches nothing
+ */
 export function resolveLinkpath(
 	metadataCache: MetadataCache,
 	linkpath: string,

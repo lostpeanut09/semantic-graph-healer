@@ -3,6 +3,11 @@ import { PluginSettings, DEFAULT_SETTINGS, AI_PROVIDERS } from './types';
 
 export { DEFAULT_SETTINGS };
 
+/**
+ * Declarative settings tab (API 1.13+): the controls read and write plugin settings through
+ * getControlValue/setControlValue, and each save merges into the raw data.json so unknown
+ * top-level keys survive.
+ */
 export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 	declare plugin: Plugin;
 

@@ -8,10 +8,15 @@ export const AI_PROVIDER_KEY_ID = 'ai-provider-key';
 
 /** Locked sghk1 format (user decision 2026-10-31): prefix + base64 of the byte layout below. */
 export const SGHK1_PREFIX = 'sghk1:';
+/** PBKDF2-HMAC-SHA512 iteration count for the fallback key derivation. */
 export const PBKDF2_ITERATIONS = 220000;
+/** Per-record PBKDF2 salt length in bytes. */
 export const SALT_BYTES = 16;
+/** AES-GCM initialization-vector (nonce) length in bytes. */
 export const IV_BYTES = 12;
+/** AES-GCM authentication tag length in bytes. */
 export const TAG_BYTES = 16;
+/** Length of the 32-byte PBKDF2 seed persisted in `ai.fallbackSeed`. */
 export const SEED_BYTES = 32;
 
 /**
@@ -24,6 +29,7 @@ const DISCLOSURE_MESSAGE =
 	'This device has no OS keychain; your key is protected with device-local obfuscation-grade encryption only. ' +
 	'The key material lives in data.json, which syncs with your vault — this is not keychain-equivalent protection.';
 
+/** Read/write access to the live settings object; the sghk1 fallback record persists through it. */
 export interface SettingsAccessor {
 	read(): PluginSettings;
 	write(next: PluginSettings): void | Promise<void>;
