@@ -3,7 +3,7 @@ import { App, Platform, Plugin } from 'obsidian';
 import SemanticGraphHealerPlugin from '../src/main';
 import { INDEX_PROGRESS_EVENT, INDEX_STATE_EVENT } from '../src/core/index/indexState';
 import { VaultIndexService } from '../src/core/index/vaultIndexService';
-import { vaultDbName } from '../src/infra/indexedDbIndex';
+import { IndexedDbIndex, vaultDbName } from '../src/infra/indexedDbIndex';
 import { WorkerHost } from '../src/infra/workerHost';
 import { AI_PROVIDER_KEY_ID } from '../src/services/keychainService';
 import { HealerLogger } from '../src/services/logger';
@@ -249,6 +249,20 @@ describe('SemanticGraphHealerPlugin', () => {
 
 			expect(() => plugin.unload()).not.toThrow();
 			expect(dispose).toHaveBeenCalledTimes(1);
+		});
+
+		it('closes the index database on unload once the flush settles', async () => {
+			const dbName = vaultDbName('/mock-vault', Platform.isWin);
+			await deleteDb(dbName);
+			const { app, plugin } = setup();
+			const close = vi.spyOn(IndexedDbIndex.prototype, 'close');
+
+			plugin.load();
+			app.workspace.setLayoutReady__();
+			await vi.waitFor(() => expect(plugin.indexService?.getIndexState().analyzedAt).not.toBeNull());
+
+			expect(() => plugin.unload()).not.toThrow();
+			await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1));
 		});
 
 		it('never throws from onunload when the flush fails', async () => {

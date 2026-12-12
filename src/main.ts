@@ -11,7 +11,7 @@ import {
 import { InlineGraphRunner } from './core/index/inlineGraphRunner';
 import { routeGraphRunner } from './core/index/thresholds';
 import { VaultIndexService } from './core/index/vaultIndexService';
-import { openIndexDb, vaultDbName } from './infra/indexedDbIndex';
+import { openIndexDb, vaultDbName, type IndexStore } from './infra/indexedDbIndex';
 import { LruCache } from './infra/lruCache';
 import { SerialQueue } from './infra/serialQueue';
 import { WorkerGraphRunner } from './infra/workerGraphRunner';
@@ -46,6 +46,8 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 	indexService!: VaultIndexService;
 	private indexCache!: LruCache<string, TypedEdge[]>;
 	private indexQueue!: SerialQueue;
+	// Kept so onunload can close the connection after the last write settles.
+	private indexStore: IndexStore | null = null;
 	private workerModeNotified = false;
 
 	override async onload() {
@@ -95,8 +97,9 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 	override onunload(): void {
 		// Pitfall 15: onunload is synchronous and cannot await IndexedDB. The flush is
 		// fire-and-forget and never rethrows; the next start reconciles whatever it loses.
+		let flushed: Promise<void> = Promise.resolve();
 		try {
-			void this.indexService?.flush().catch(() => undefined);
+			flushed = this.indexService?.flush() ?? Promise.resolve();
 		} catch {
 			// A synchronous storage failure must still not escape the unload hook.
 		}
@@ -105,6 +108,9 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 		} catch {
 			// dispose clears timers; a failing flush inside it must not break the unload.
 		}
+		// Close only after the last write settled: a leaked connection would block the
+		// next session's schema upgrade. close() itself waits for in-flight transactions.
+		void flushed.finally(() => this.indexStore?.close()).catch(() => undefined);
 	}
 
 	/**
@@ -120,6 +126,7 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 					log: (message) => this.logger.warn(message),
 				})
 			: null;
+		this.indexStore = store;
 		const fileCount = this.app.vault.getMarkdownFiles().length;
 		const runner = routeGraphRunner(
 			fileCount,
