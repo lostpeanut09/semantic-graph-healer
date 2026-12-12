@@ -68,6 +68,8 @@ export class VaultIndexService extends EventTarget {
 	private readonly state: IndexState = initialIndexState();
 	private readonly pending = new Set<string>();
 	private pendingRows: NoteIndexRow[] = [];
+	/** Paths deleted from the graph, persisted in the same debounced write as the upserts. */
+	private pendingDeletes: string[] = [];
 	private persistTimer: ReturnType<typeof setTimeout> | null = null;
 	private invalidateTimer: ReturnType<typeof setTimeout> | null = null;
 	private readonly invalidated = new Set<string>();
@@ -251,6 +253,7 @@ export class VaultIndexService extends EventTarget {
 					const file = files.get(path);
 					return file ? [{ path, mtime: file.mtime, size: file.size, updatedAt: stamp, edges }] : [];
 				}),
+				deletes,
 			);
 		}
 
@@ -312,10 +315,13 @@ export class VaultIndexService extends EventTarget {
 		void this.flush().catch(() => undefined);
 	}
 
-	private schedulePersist(rows: NoteIndexRow[]): void {
+	private schedulePersist(rows: NoteIndexRow[], deletes: string[] = []): void {
 		if (this.disposed) return;
-		if (rows.length === 0 || !this.deps.thresholds.persistIndex || !this.deps.store) return;
+		if ((rows.length === 0 && deletes.length === 0) || !this.deps.thresholds.persistIndex || !this.deps.store) {
+			return;
+		}
 		this.pendingRows.push(...rows);
+		this.pendingDeletes.push(...deletes);
 		if (this.persistTimer !== null) clearTimeout(this.persistTimer);
 		this.persistTimer = setTimeout(() => {
 			this.persistTimer = null;
@@ -325,14 +331,19 @@ export class VaultIndexService extends EventTarget {
 
 	private writePending(): Promise<void> {
 		const rows = this.pendingRows.splice(0);
+		const deletes = this.pendingDeletes.splice(0);
 		const store = this.deps.store;
-		if (rows.length === 0 || !store) return Promise.resolve();
+		if ((rows.length === 0 && deletes.length === 0) || !store) return Promise.resolve();
 		const analyzedAt = this.state.analyzedAt;
 		return this.deps.queue.run(async () => {
 			try {
-				await store.putBatch(rows);
-				if (analyzedAt !== null) {
-					await store.writeMeta({ schemaVersion: INDEX_SCHEMA_VERSION, analyzedAt });
+				// Deletes first: a path that moved is deleted before its new row lands.
+				if (deletes.length > 0) await store.deleteBatch(deletes);
+				if (rows.length > 0) {
+					await store.putBatch(rows);
+					if (analyzedAt !== null) {
+						await store.writeMeta({ schemaVersion: INDEX_SCHEMA_VERSION, analyzedAt });
+					}
 				}
 			} catch (error) {
 				// Every failure stays visible: quota disables persistence, anything else

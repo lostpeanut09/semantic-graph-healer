@@ -464,6 +464,29 @@ describe('VaultIndexService invalidation and persistence', () => {
 		}
 	});
 
+	it('persists deletions alongside the upserts', async () => {
+		vi.useFakeTimers();
+		try {
+			const { service, source, store } = createService();
+			if (!store) throw new Error('expected a memory store');
+			for (const path of source.edges.keys()) source.dirty.add(path);
+			await service.runPass();
+			await service.flush();
+			expect(store.rows.size).toBe(5);
+
+			// a.md disappears from the graph: the next pass sees not_found and deletes it.
+			source.edges.delete('a.md');
+			source.dirty.add('a.md');
+			await service.runPass();
+			await service.flush();
+
+			expect(store.deleted.flat()).toContain('a.md');
+			expect(store.rows.has('a.md')).toBe(false);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it('writes the pending rows immediately on flush', async () => {
 		vi.useFakeTimers();
 		try {
