@@ -5,4 +5,5 @@
  */
 import source from './analysis.worker?worker-source';
 
+/** The bundled analysis worker text, inlined into the plugin bundle at build time. */
 export const ANALYSIS_WORKER_SOURCE: string = source;

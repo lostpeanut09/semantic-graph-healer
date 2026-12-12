@@ -36,6 +36,7 @@ interface PendingEntry {
 /** The rejection message every pending request gets when the host is disposed. */
 const ABORTED_MESSAGE = 'worker disposed';
 
+/** Owns the analysis worker lifecycle: creation, request routing, epoch and cleanup. */
 export class WorkerHost {
 	private worker: Worker | null = null;
 	private url: string | null = null;

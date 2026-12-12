@@ -16,6 +16,7 @@ function toWorkerError(cause: unknown): GraphError {
 	return toGraphError(cause);
 }
 
+/** The GraphRunner port over WorkerHost: Result-typed graph operations, never protocol details. */
 export class WorkerGraphRunner implements GraphRunner {
 	constructor(private readonly host: WorkerHost) {}
 
