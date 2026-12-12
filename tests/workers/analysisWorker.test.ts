@@ -99,4 +99,24 @@ describe('analysis worker protocol', () => {
 			stats: { nodes: 0, edges: 0, unresolved: 0 },
 		});
 	});
+
+	it('answers an invalid apply payload with the worker error envelope', async () => {
+		const target = startWorker();
+		// The only path through errorEnvelope: handleRequest throws on a null payload,
+		// onmessage catches it and posts the serialized envelope with the echoed id.
+		await expect(ask(target, { id: 7, kind: 'apply', payload: null })).resolves.toEqual({
+			id: 7,
+			kind: 'error',
+			error: { kind: 'vault', message: expect.stringMatching(/^sgh-analysis-worker: /) },
+		});
+	});
+
+	it('answers an unknown request kind with the default-branch error', async () => {
+		const target = startWorker();
+		await expect(ask(target, { id: 8, kind: 'nope', payload: null })).resolves.toEqual({
+			id: 8,
+			kind: 'error',
+			error: { kind: 'vault', message: 'Unknown worker request kind: nope' },
+		});
+	});
 });
