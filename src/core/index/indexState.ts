@@ -1,0 +1,67 @@
+/**
+ * The visible index state: one shape the index service publishes and the UI reads,
+ * plus the pure derivations over it (worker mode, one-time notice, status text).
+ */
+
+/**
+ * How the persisted index is doing this session; mirrors `PersistenceStatus` from the
+ * IndexedDB store ('active' | 'disabled' | 'unavailable').
+ */
+export type PersistenceState = 'active' | 'disabled' | 'unavailable';
+
+/** Where the analysis pass ran: on the main thread or in the worker. */
+export type WorkerMode = 'inline' | 'worker';
+
+/** Notes processed out of the total for the current pass. */
+export interface IndexProgress {
+	processed: number;
+	total: number;
+}
+
+/** The index state published through {@link INDEX_STATE_EVENT} and `getIndexState()`. */
+export interface IndexState {
+	/** Completion time of the last finished pass, or null when none ever completed. */
+	analyzedAt: number | null;
+	/** Notes changed since the last pass. */
+	changesSince: number;
+	/** Notes dropped because their files disappeared. */
+	prunedCount: number;
+	persistence: PersistenceState;
+	workerMode: WorkerMode;
+	progress: IndexProgress;
+}
+
+/** Workspace event carrying the latest {@link IndexState}. */
+export const INDEX_STATE_EVENT = 'sgh:index-state';
+/** Workspace event carrying the latest {@link IndexProgress}. */
+export const INDEX_PROGRESS_EVENT = 'sgh:index-progress';
+
+/** The state before any pass ran: never analyzed, nothing counted. */
+export function initialIndexState(): IndexState {
+	return {
+		analyzedAt: null,
+		changesSince: 0,
+		prunedCount: 0,
+		persistence: 'active',
+		workerMode: 'inline',
+		progress: { processed: 0, total: 0 },
+	};
+}
+
+/** The worker mode for a vault of `noteCount` notes at the given threshold. */
+export function workerModeFor(noteCount: number, workerThreshold?: number): WorkerMode {
+	// Placeholder: strict comparison until the routing is wired.
+	return noteCount > (workerThreshold ?? 2000) ? 'worker' : 'inline';
+}
+
+/** Whether the one-time worker-mode Notice should fire for this state. */
+export function shouldNotifyWorkerMode(state: IndexState, alreadyNotified: boolean): boolean {
+	return state.workerMode === 'worker' && !alreadyNotified;
+}
+
+/** Human-readable status line: "analyzed at HH:MM, N changes since" or the never-analyzed form. */
+export function formatIndexStatus(state: IndexState): string {
+	return state.analyzedAt === null
+		? 'Index not analyzed yet'
+		: `analyzed at ${new Date(state.analyzedAt).toLocaleTimeString()}, ${state.changesSince} changes since`;
+}
