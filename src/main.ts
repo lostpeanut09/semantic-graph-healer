@@ -1,7 +1,22 @@
-import { Plugin } from 'obsidian';
+import { FileSystemAdapter, Notice, Platform, Plugin } from 'obsidian';
 import { NativeMetadataSource } from './adapters/nativeMetadataSource';
 import { buildCommands } from './commands';
+import {
+	INDEX_PROGRESS_EVENT,
+	INDEX_STATE_EVENT,
+	shouldNotifyWorkerMode,
+	type IndexProgress,
+	type IndexState,
+} from './core/index/indexState';
+import { InlineGraphRunner } from './core/index/inlineGraphRunner';
+import { routeGraphRunner } from './core/index/thresholds';
+import { VaultIndexService } from './core/index/vaultIndexService';
+import { openIndexDb, vaultDbName } from './infra/indexedDbIndex';
+import { LruCache } from './infra/lruCache';
+import { SerialQueue } from './infra/serialQueue';
+import { WorkerGraphRunner } from './infra/workerGraphRunner';
 import { WorkerHost } from './infra/workerHost';
+import type { TypedEdge } from './model/graph';
 import { CapabilityMatrix } from './services/capabilityMatrix';
 import { KeychainService, migrateApiKeyToKeychain, sanitizeApiKeySecretId } from './services/keychainService';
 import { createPluginLogger, type HealerLogger } from './services/logger';
@@ -11,8 +26,8 @@ import { ANALYSIS_WORKER_SOURCE } from './workers/workerSource';
 
 /**
  * Plugin entry point: parses persisted settings at the boundary, wires the keychain, logger,
- * metadata port, capability matrix and settings tab, then starts vault tracking once the
- * workspace layout is ready.
+ * metadata port, capability matrix and settings tab, then starts vault tracking and the
+ * incremental index once the workspace layout is ready.
  */
 export default class SemanticGraphHealerPlugin extends Plugin {
 	// The base class declares `settings?: unknown`; narrow it to the parsed shape we install.
@@ -27,6 +42,11 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 	private capabilityMatrix!: CapabilityMatrix;
 	// The single owner of the analysis worker; registered for dispose on unload.
 	workerHost!: WorkerHost;
+	// Public so the lifecycle guard can observe the pipeline the plugin owns.
+	indexService!: VaultIndexService;
+	private indexCache!: LruCache<string, TypedEdge[]>;
+	private indexQueue!: SerialQueue;
+	private workerModeNotified = false;
 
 	override async onload() {
 		this.settings = parseJsonSafe(await this.loadData(), settingsSchema, DEFAULT_SETTINGS);
@@ -53,6 +73,14 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 		// terminates the worker, revokes its Blob URL and rejects pending requests.
 		this.workerHost = new WorkerHost({ source: ANALYSIS_WORKER_SOURCE });
 		this.register(() => this.workerHost.dispose());
+		// INF-03: the structural cache (500 entries / 32 MB soft cap) and the write mutex
+		// the index pass composes; both are created once and shared by every pass.
+		this.indexCache = new LruCache<string, TypedEdge[]>({
+			maxEntries: 500,
+			maxBytes: 32 * 1024 * 1024,
+			sizeOf: (edges) => JSON.stringify(edges).length,
+		});
+		this.indexQueue = new SerialQueue();
 		this.addSettingTab(new SemanticGraphHealerSettingTab(this.app, this, this.keychain));
 		for (const cmd of buildCommands(this.capabilityMatrix)) {
 			this.addCommand(cmd);
@@ -60,8 +88,89 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 		this.app.workspace.onLayoutReady(() => {
 			this.metadataSource.start();
 			this.capabilityMatrix.evaluate();
+			void this.setupIndexPipeline();
 		});
 	}
 
-	override onunload() {}
+	override onunload(): void {
+		// Pitfall 15: onunload is synchronous and cannot await IndexedDB. The flush is
+		// fire-and-forget and never rethrows; the next start reconciles whatever it loses.
+		try {
+			void this.indexService?.flush().catch(() => undefined);
+		} catch {
+			// A synchronous storage failure must still not escape the unload hook.
+		}
+		try {
+			this.indexService?.dispose();
+		} catch {
+			// dispose clears timers; a failing flush inside it must not break the unload.
+		}
+	}
+
+	/**
+	 * Builds the whole-vault index after layout ready: vault identity, optional per-vault
+	 * IndexedDB store, threshold-routed runner, the service itself, its state/progress
+	 * forwarding and the vault-event invalidation bridge (04-CONTEXT locked decisions).
+	 */
+	private async setupIndexPipeline(): Promise<void> {
+		const adapter = this.app.vault.adapter;
+		const basePath = adapter instanceof FileSystemAdapter ? adapter.getBasePath() : '';
+		const store = this.settings.thresholds.persistIndex
+			? await openIndexDb(vaultDbName(basePath, Platform.isWin), {
+					log: (message) => this.logger.warn(message),
+				})
+			: null;
+		const fileCount = this.app.vault.getMarkdownFiles().length;
+		const runner = routeGraphRunner(
+			fileCount,
+			{
+				createInline: () => new InlineGraphRunner(),
+				createWorker: () => new WorkerGraphRunner(this.workerHost),
+			},
+			this.settings.thresholds.workerThreshold,
+		);
+		this.indexService = new VaultIndexService({
+			files: () =>
+				this.app.vault.getMarkdownFiles().map((file) => ({
+					path: file.path,
+					mtime: file.stat.mtime,
+					size: file.stat.size,
+				})),
+			source: this.metadataSource,
+			store,
+			runner,
+			cache: this.indexCache,
+			queue: this.indexQueue,
+			thresholds: this.settings.thresholds,
+		});
+		this.indexService.addEventListener(INDEX_STATE_EVENT, (event) =>
+			this.onIndexState((event as CustomEvent<IndexState>).detail),
+		);
+		this.indexService.addEventListener(INDEX_PROGRESS_EVENT, (event) => {
+			this.app.workspace.trigger(INDEX_PROGRESS_EVENT, (event as CustomEvent<IndexProgress>).detail);
+		});
+		// Vault events mark dirty; the service invalidates the cache after the 500 ms debounce.
+		const vault = this.app.vault;
+		this.registerEvent(vault.on('create', (file) => this.indexService.invalidate(file.path)));
+		this.registerEvent(vault.on('modify', (file) => this.indexService.invalidate(file.path)));
+		this.registerEvent(vault.on('delete', (file) => this.indexService.invalidate(file.path)));
+		this.registerEvent(
+			vault.on('rename', (file, oldPath) => {
+				this.indexService.invalidate(oldPath);
+				this.indexService.invalidate(file.path);
+			}),
+		);
+		void this.indexService.start().catch((error: unknown) => {
+			this.logger.error(`Index pass failed: ${error instanceof Error ? error.message : String(error)}`);
+		});
+	}
+
+	/** Republishes the service state app-wide and fires the one-time worker-mode Notice. */
+	private onIndexState(state: IndexState): void {
+		this.app.workspace.trigger(INDEX_STATE_EVENT, state);
+		if (shouldNotifyWorkerMode(state, this.workerModeNotified)) {
+			this.workerModeNotified = true;
+			new Notice(`Index analysis is running in a background worker (${state.progress.total} notes)`);
+		}
+	}
 }

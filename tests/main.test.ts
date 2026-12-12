@@ -1,6 +1,10 @@
-import { describe, it, expect, vi } from 'vitest';
-import { App, Plugin } from 'obsidian';
+import { afterEach, describe, it, expect, vi } from 'vitest';
+import { App, Platform, Plugin } from 'obsidian';
 import SemanticGraphHealerPlugin from '../src/main';
+import { INDEX_PROGRESS_EVENT, INDEX_STATE_EVENT } from '../src/core/index/indexState';
+import { VaultIndexService } from '../src/core/index/vaultIndexService';
+import { vaultDbName } from '../src/infra/indexedDbIndex';
+import { WorkerHost } from '../src/infra/workerHost';
 import { AI_PROVIDER_KEY_ID } from '../src/services/keychainService';
 import { createManifest } from './conftest';
 
@@ -145,6 +149,117 @@ describe('SemanticGraphHealerPlugin', () => {
 	describe('onunload', () => {
 		it('does not throw', () => {
 			const plugin = makePlugin();
+			expect(() => plugin.onunload()).not.toThrow();
+		});
+	});
+
+	describe('index pipeline lifecycle', () => {
+		afterEach(() => {
+			vi.restoreAllMocks();
+		});
+
+		/** Builds a plugin over a fresh mock app; `data` seeds `data.json` before onload. */
+		const setup = (data?: unknown) => {
+			const app = App.createConfigured__({ files: {} });
+			const plugin = new SemanticGraphHealerPlugin(app, createManifest());
+			if (data !== undefined) {
+				// `data__` is mock-only, so it is absent from the real `obsidian` Plugin typings.
+				(plugin as unknown as { data__: unknown }).data__ = data;
+			}
+			return { app, plugin };
+		};
+
+		/** Deletes the per-vault database so one run's persisted rows cannot leak into another. */
+		async function deleteDb(name: string): Promise<void> {
+			await new Promise<void>((resolve, reject) => {
+				const request = indexedDB.deleteDatabase(name);
+				request.onsuccess = () => resolve();
+				request.onerror = () => reject(new Error(request.error?.message ?? 'deleteDatabase failed'));
+			});
+		}
+
+		it('starts the index only after layout ready and reports disabled persistence', async () => {
+			const { app, plugin } = setup({ thresholds: { persistIndex: false } });
+			const start = vi.spyOn(VaultIndexService.prototype, 'start');
+
+			await plugin.onload();
+			expect(start).not.toHaveBeenCalled();
+
+			app.workspace.setLayoutReady__();
+			await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+			await vi.waitFor(() => expect(plugin.indexService.getIndexState().analyzedAt).not.toBeNull());
+			expect(plugin.indexService.getIndexState().persistence).toBe('disabled');
+		});
+
+		it('opens the per-vault database when persistence is enabled', async () => {
+			const dbName = vaultDbName('/mock-vault', Platform.isWin);
+			await deleteDb(dbName);
+			const { app, plugin } = setup();
+
+			await plugin.onload();
+			app.workspace.setLayoutReady__();
+			await vi.waitFor(() => expect(plugin.indexService?.getIndexState().analyzedAt).not.toBeNull());
+			expect(plugin.indexService.getIndexState().persistence).toBe('active');
+		});
+
+		it('forwards vault events to index invalidation', async () => {
+			const { app, plugin } = setup({ thresholds: { persistIndex: false } });
+			await plugin.onload();
+			app.workspace.setLayoutReady__();
+			await vi.waitFor(() => expect(plugin.indexService).toBeDefined());
+
+			const invalidate = vi.spyOn(VaultIndexService.prototype, 'invalidate');
+			const file = app.vault.createSync__('notes/event.md', '');
+			invalidate.mockClear();
+
+			app.vault.trigger('modify', file);
+			app.vault.trigger('delete', file);
+			app.vault.trigger('rename', file, 'notes/old.md');
+
+			expect(invalidate.mock.calls.map(([path]) => path)).toEqual([
+				'notes/event.md',
+				'notes/event.md',
+				'notes/old.md',
+				'notes/event.md',
+			]);
+		});
+
+		it('forwards state and progress to the workspace and switches to worker mode', async () => {
+			const { app, plugin } = setup({ thresholds: { persistIndex: false, workerThreshold: 0 } });
+			const trigger = vi.spyOn(app.workspace, 'trigger');
+
+			await plugin.onload();
+			app.workspace.setLayoutReady__();
+			await vi.waitFor(() => expect(plugin.indexService?.getIndexState().analyzedAt).not.toBeNull());
+
+			expect(plugin.indexService.getIndexState().workerMode).toBe('worker');
+			const names = trigger.mock.calls.map(([name]) => name);
+			expect(names).toContain(INDEX_STATE_EVENT);
+			expect(names).toContain(INDEX_PROGRESS_EVENT);
+		});
+
+		it('disposes the worker exactly once through the registered cleanup on unload', async () => {
+			const { app, plugin } = setup({ thresholds: { persistIndex: false } });
+			const dispose = vi.spyOn(WorkerHost.prototype, 'dispose');
+
+			plugin.load();
+			app.workspace.setLayoutReady__();
+			await vi.waitFor(() => expect(plugin.indexService?.getIndexState().analyzedAt).not.toBeNull());
+
+			expect(() => plugin.unload()).not.toThrow();
+			expect(dispose).toHaveBeenCalledTimes(1);
+		});
+
+		it('never throws from onunload when the flush fails', async () => {
+			const { app, plugin } = setup({ thresholds: { persistIndex: false } });
+			await plugin.onload();
+			app.workspace.setLayoutReady__();
+			await vi.waitFor(() => expect(plugin.indexService).toBeDefined());
+
+			vi.spyOn(VaultIndexService.prototype, 'flush').mockImplementation(() => {
+				throw new Error('storage gone');
+			});
+
 			expect(() => plugin.onunload()).not.toThrow();
 		});
 	});
