@@ -245,9 +245,13 @@ describe('NativeMetadataSource', () => {
 		it('returns the dirty paths once and clears the set', () => {
 			const { app, source } = started();
 			app.vault.createSync__('notes/drained.md', '');
+			app.vault.trigger('modify', fileAt(app, 'notes/beta.md'));
 			expect(source.dirtyPaths.has('notes/drained.md')).toBe(true);
+			expect(source.dirtyPaths.has('notes/beta.md')).toBe(true);
 
-			expect(source.drainDirtyPaths()).toEqual(['notes/drained.md']);
+			const drained = source.drainDirtyPaths();
+			expect(drained).toContain('notes/drained.md');
+			expect(drained).toContain('notes/beta.md');
 			expect(source.dirtyPaths.size).toBe(0);
 			expect(source.drainDirtyPaths()).toEqual([]);
 		});
