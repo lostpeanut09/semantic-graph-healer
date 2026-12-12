@@ -406,6 +406,63 @@ describe('VaultIndexService invalidation and persistence', () => {
 		}
 	});
 
+	it('re-extracts a dirty path and applies its new edges instead of the cached ones', async () => {
+		vi.useFakeTimers();
+		try {
+			const inline = new InlineGraphRunner();
+			const deltas: GraphDelta[] = [];
+			const runner: GraphRunner = {
+				applyDelta(delta: GraphDelta): Promise<Result<GraphStats>> {
+					deltas.push(delta);
+					return inline.applyDelta(delta);
+				},
+				stats: () => inline.stats(),
+				dispose: () => inline.dispose(),
+			};
+			const { service, source } = createService({ runner });
+			for (const path of source.edges.keys()) source.dirty.add(path);
+			await service.runPass();
+			expect(source.reads.length).toBe(5);
+
+			const changed = { ...edgeFor('a.md'), target: 'c.md' };
+			source.edges.set('a.md', [changed]);
+			source.dirty.add('a.md');
+			await service.runPass();
+
+			// The dirty path bypassed the cache: exactly one new read, with the new edges applied.
+			expect(source.reads.length).toBe(6);
+			expect(source.reads[5]).toBe('a.md');
+			const reapplied = deltas
+				.slice(1)
+				.flatMap((delta) => delta.upserts)
+				.filter(({ path }) => path === 'a.md');
+			expect(reapplied).toEqual([{ path: 'a.md', edges: [changed] }]);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('drops the cached entry when a dirty path reports not_found', async () => {
+		vi.useFakeTimers();
+		try {
+			const { service, source, cache } = createService();
+			for (const path of source.edges.keys()) source.dirty.add(path);
+			await service.runPass();
+			expect(cache.has('a.md')).toBe(true);
+
+			source.edges.delete('a.md');
+			source.dirty.add('a.md');
+			await service.runPass();
+
+			// The dirty path was never served from the cache (one fresh read)...
+			expect(source.reads.filter((path) => path === 'a.md').length).toBe(2);
+			// ...and its not_found extraction evicted the entry.
+			expect(cache.has('a.md')).toBe(false);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it('never overlaps passes when invalidations arrive during one', async () => {
 		vi.useFakeTimers();
 		try {
@@ -531,6 +588,39 @@ describe('VaultIndexService failure recovery', () => {
 			const second = await service.runPass();
 			expect(second.processed).toBe(5);
 			expect(second.changesSince).toBe(5);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('serves a cached path on the retry after a failed batch without re-extracting', async () => {
+		vi.useFakeTimers();
+		try {
+			const inline = new InlineGraphRunner();
+			let failed = false;
+			const runner: GraphRunner = {
+				applyDelta(delta: GraphDelta): Promise<Result<GraphStats>> {
+					if (!failed) {
+						failed = true;
+						return Promise.resolve(err({ kind: 'vault', message: 'worker died' }));
+					}
+					return inline.applyDelta(delta);
+				},
+				stats: () => inline.stats(),
+				dispose: () => inline.dispose(),
+			};
+			const { service, source } = createService({ runner });
+			for (const path of source.edges.keys()) source.dirty.add(path);
+
+			const first = await service.runPass();
+			expect(first.changesSince).toBe(0);
+			expect(source.reads.length).toBe(5);
+
+			const second = await service.runPass();
+			expect(second.processed).toBe(5);
+			expect(second.changesSince).toBe(5);
+			// Every retried path came from the cache: no path was extracted twice.
+			expect(source.reads.length).toBe(5);
 		} finally {
 			vi.useRealTimers();
 		}
