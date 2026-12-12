@@ -7,8 +7,8 @@ import { join } from 'node:path';
 // jsdom exposes its own realm's intrinsics, so Node's TextEncoder output fails
 // `instanceof Uint8Array` against jsdom's constructor - the invariant esbuild
 // asserts at import time. Align both globals with Node's realm first.
-const NodeUint8Array = Object.getPrototypeOf(Object.getPrototypeOf(Buffer.from('')))
-	.constructor as Uint8ArrayConstructor;
+const nodeUint8ArrayProto: unknown = Object.getPrototypeOf(Object.getPrototypeOf(Buffer.from('')));
+const NodeUint8Array = (nodeUint8ArrayProto as { constructor: Uint8ArrayConstructor }).constructor;
 globalThis.TextEncoder = NodeTextEncoder;
 globalThis.TextDecoder = NodeTextDecoder;
 globalThis.Uint8Array = NodeUint8Array;

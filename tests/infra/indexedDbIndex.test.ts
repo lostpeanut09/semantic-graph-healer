@@ -35,7 +35,7 @@ async function deleteDb(name: string): Promise<void> {
 	await new Promise<void>((resolve, reject) => {
 		const request = indexedDB.deleteDatabase(name);
 		request.onsuccess = () => resolve();
-		request.onerror = () => reject(request.error);
+		request.onerror = () => reject(request.error instanceof Error ? request.error : new Error(String(request.error)));
 	});
 }
 
@@ -143,7 +143,7 @@ describe('IndexedDbIndex recovery and failure modes', () => {
 				size: 1,
 				updatedAt: 1,
 				edges: [{ bogus: true }],
-			} as unknown as NoteIndexRow);
+			});
 			raw.close();
 
 			const index = await openIndexDb(name);

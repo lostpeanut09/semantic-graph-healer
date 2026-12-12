@@ -252,8 +252,8 @@ export async function openIndexDb(
 						.createObjectStore('notes', { keyPath: 'path' })
 						.createIndex('by-updatedAt', 'updatedAt');
 				}
-				transaction.objectStore('meta').put(version, 'schemaVersion');
-				transaction.objectStore('meta').put(null, 'analyzedAt');
+				void transaction.objectStore('meta').put(version, 'schemaVersion');
+				void transaction.objectStore('meta').put(null, 'analyzedAt');
 			},
 			blocked() {
 				log?.('IndexedDB upgrade blocked by another connection');
