@@ -1,8 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { openDB, type IDBPDatabase, type OpenDBCallbacks } from 'idb';
+import { describe, expect, it, vi } from 'vitest';
 import {
 	INDEX_DB_PREFIX,
+	IndexedDbIndex,
+	isQuotaError,
 	openIndexDb,
 	vaultDbName,
+	type HealerDb,
 	type NoteIndexRow,
 } from '../../src/infra/indexedDbIndex';
 import type { TypedEdge } from '../../src/model/graph';
@@ -92,5 +97,128 @@ describe('IndexedDbIndex round-trip', () => {
 		} finally {
 			await deleteDb(name);
 		}
+	});
+});
+
+describe('IndexedDbIndex version gate', () => {
+	it('drops every store when the schema version changes', async () => {
+		const name = 'sgh-test-version-gate';
+		await deleteDb(name);
+		try {
+			const first = await openIndexDb(name);
+			if (!first) throw new Error('expected an open index');
+			await first.putBatch([row('a.md', 1)]);
+			await first.writeMeta({ schemaVersion: 1, analyzedAt: 3 });
+			first.close();
+
+			const second = await openIndexDb(name, { version: 2 });
+			expect(second).not.toBeNull();
+			if (!second) throw new Error('expected the upgraded database to open');
+
+			// An incompatible shape is dropped, never migrated: no row from version 1 survives.
+			const loaded = await second.loadAll();
+			expect(loaded.rows).toHaveLength(0);
+			expect(loaded.dropped).toHaveLength(0);
+			await expect(second.readMeta()).resolves.toEqual({ schemaVersion: 2, analyzedAt: null });
+			second.close();
+		} finally {
+			await deleteDb(name);
+		}
+	});
+});
+
+describe('IndexedDbIndex recovery and failure modes', () => {
+	it('drops, reports and deletes a malformed persisted row', async () => {
+		const name = 'sgh-test-corrupt-row';
+		await deleteDb(name);
+		try {
+			const seeded = await openIndexDb(name);
+			if (!seeded) throw new Error('expected an open index');
+			seeded.close();
+
+			const raw = await openDB(name);
+			await raw.put('notes', {
+				path: 'bad.md',
+				mtime: 1,
+				size: 1,
+				updatedAt: 1,
+				edges: [{ bogus: true }],
+			} as unknown as NoteIndexRow);
+			raw.close();
+
+			const index = await openIndexDb(name);
+			if (!index) throw new Error('expected the database to reopen');
+
+			const first = await index.loadAll();
+			expect(first.dropped).toEqual(['bad.md']);
+			expect(first.rows).toEqual([]);
+
+			// The invalid row was deleted, so a second pass reports nothing to rebuild.
+			const second = await index.loadAll();
+			expect(second.dropped).toEqual([]);
+			expect(second.rows).toEqual([]);
+			index.close();
+		} finally {
+			await deleteDb(name);
+		}
+	});
+
+	it('returns null when the database cannot be opened', async () => {
+		const open = (async () => {
+			throw new Error('nope');
+		}) as unknown as typeof openDB;
+
+		await expect(openIndexDb('sgh-test-open-failure', { open })).resolves.toBeNull();
+	});
+
+	it('closes on blocking, logs on blocked and disables persistence on terminated', async () => {
+		let callbacks: OpenDBCallbacks<unknown> | undefined;
+		const close = vi.fn();
+		const stubDb = { close } as unknown as IDBPDatabase<unknown>;
+		const open = (async (
+			_name: string,
+			_version?: number,
+			callback?: OpenDBCallbacks<unknown>,
+		) => {
+			callbacks = callback;
+			return stubDb;
+		}) as unknown as typeof openDB;
+		const log = vi.fn();
+
+		const index = await openIndexDb('sgh-test-callbacks', { open, log });
+		expect(index).not.toBeNull();
+		if (!callbacks) throw new Error('expected the open callbacks to be captured');
+
+		callbacks.blocking?.(1, 2, {} as IDBVersionChangeEvent);
+		expect(close).toHaveBeenCalled();
+
+		callbacks.blocked?.(1, 2, {} as IDBVersionChangeEvent);
+		expect(log).toHaveBeenCalled();
+
+		callbacks.terminated?.();
+		expect(index?.status).toBe('unavailable');
+	});
+
+	it('classifies quota errors and disables persistence on a quota rejection', async () => {
+		const quota = new DOMException('full', 'QuotaExceededError');
+		expect(isQuotaError(quota)).toBe(true);
+		expect(isQuotaError(new Error('full'))).toBe(false);
+
+		const stubDb = {
+			transaction: () => ({
+				store: { put: () => Promise.reject(quota) },
+				done: Promise.resolve(),
+			}),
+		} as unknown as IDBPDatabase<HealerDb>;
+		const index = new IndexedDbIndex(stubDb);
+
+		await expect(index.putBatch([row('a.md', 1)])).rejects.toBe(quota);
+		expect(index.status).toBe('disabled');
+	});
+
+	it('never references a vault adapter and imports nothing from obsidian', () => {
+		const source = readFileSync('src/infra/indexedDbIndex.ts', 'utf8');
+		expect(source).not.toMatch(/vault\.adapter/);
+		expect(source).not.toMatch(/from ['"]obsidian['"]/);
 	});
 });

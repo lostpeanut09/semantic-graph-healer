@@ -65,8 +65,8 @@ export function vaultDbName(basePath: string, isWindows: boolean): string {
 }
 
 /** Classifies the storage-full error specifically, never a broad catch (T-04-09). */
-export function isQuotaError(_error: unknown): boolean {
-	return false;
+export function isQuotaError(error: unknown): boolean {
+	return error instanceof DOMException && error.name === 'QuotaExceededError';
 }
 
 /** The port the index service (plan 04-09) depends on. */
@@ -99,18 +99,44 @@ export class IndexedDbIndex implements IndexStore {
 	}
 
 	async loadAll(): Promise<{ rows: NoteIndexRow[]; dropped: string[] }> {
-		const rows = await this.db.getAll('notes');
-		return { rows, dropped: [] };
+		const rows: NoteIndexRow[] = [];
+		const dropped: string[] = [];
+		const transaction = this.db.transaction('notes', 'readwrite');
+		let cursor = await transaction.store.openCursor();
+		while (cursor) {
+			const parsed = noteIndexRowSchema.safeParse(cursor.value);
+			if (parsed.success) {
+				rows.push(parsed.data);
+			} else {
+				// Persisted rows are untrusted (T-04-07): report the path for rebuild and delete
+				// the row - it is never spread into the graph.
+				const path = (cursor.value as { path?: unknown }).path;
+				dropped.push(typeof path === 'string' ? path : String(path));
+				await cursor.delete();
+			}
+			cursor = await cursor.continue();
+		}
+		await transaction.done;
+		return { rows, dropped };
 	}
 
 	async putBatch(rows: readonly NoteIndexRow[]): Promise<void> {
 		if (rows.length === 0) return;
-		const transaction = this.db.transaction('notes', 'readwrite');
-		// Fire every request synchronously inside the transaction, then await the batch:
-		// awaiting a non-IDB promise mid-transaction would let it auto-commit (Pitfall 4).
-		const writes = rows.map((row) => transaction.store.put(row));
-		await Promise.all(writes);
-		await transaction.done;
+		try {
+			const transaction = this.db.transaction('notes', 'readwrite');
+			// Fire every request synchronously inside the transaction, then await the batch:
+			// awaiting a non-IDB promise mid-transaction would let it auto-commit (Pitfall 4).
+			const writes = rows.map((row) => transaction.store.put(row));
+			await Promise.all(writes);
+			await transaction.done;
+		} catch (error) {
+			// Quota exhaustion must stay visible (T-04-09): disable persistence, then rethrow.
+			if (isQuotaError(error)) {
+				this.statusValue = 'disabled';
+				this.log?.('IndexedDB quota exhausted: persistence disabled for this session');
+			}
+			throw error;
+		}
 	}
 
 	async deleteBatch(paths: readonly string[]): Promise<void> {
@@ -180,7 +206,13 @@ export async function openIndexDb(
 	let index: IndexedDbIndex | null = null;
 	try {
 		db = await open<HealerDb>(name, version, {
-			upgrade(database, _oldVersion, _newVersion, transaction) {
+			upgrade(database, oldVersion, _newVersion, transaction) {
+				// The persisted index is derived: an incompatible shape is dropped, never migrated.
+				if (oldVersion !== 0 && oldVersion !== version) {
+					for (const store of Array.from(database.objectStoreNames)) {
+						database.deleteObjectStore(store);
+					}
+				}
 				if (!database.objectStoreNames.contains('meta')) {
 					database.createObjectStore('meta');
 				}
