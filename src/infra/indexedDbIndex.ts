@@ -8,7 +8,10 @@ import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import * as z from 'zod/mini';
 import { typedEdgeSchema } from '../model/schemas';
 
+/** Namespace of every index database name: one database per vault. */
 export const INDEX_DB_PREFIX = 'sgh-index::';
+
+/** Shape version of the persisted row/meta contract; a mismatch drops the stores and rebuilds. */
 export const INDEX_SCHEMA_VERSION = 1;
 
 /** Persistence health for the session: active until storage fails, then visibly degraded. */
@@ -22,6 +25,7 @@ export const noteIndexRowSchema = z.object({
 	updatedAt: z.number(),
 	edges: z.array(typedEdgeSchema),
 });
+/** A validated persisted note row. */
 export type NoteIndexRow = z.infer<typeof noteIndexRowSchema>;
 
 /** The meta-record shape: a schema version plus the last analysis stamp. */
@@ -29,6 +33,7 @@ export const indexMetaSchema = z.object({
 	schemaVersion: z.number(),
 	analyzedAt: z.nullable(z.number()),
 });
+/** A validated meta record. */
 export type IndexMeta = z.infer<typeof indexMetaSchema>;
 
 /** The two stores: version stamps in `meta`, validated rows in `notes`. */
@@ -81,6 +86,12 @@ export interface IndexStore {
 	close(): void;
 }
 
+/**
+ * The IndexStore implementation over one open database.
+ *
+ * Every read validates; a storage failure degrades {@link status} visibly instead of throwing
+ * from unrelated calls.
+ */
 export class IndexedDbIndex implements IndexStore {
 	private statusValue: PersistenceStatus = 'active';
 
@@ -185,6 +196,7 @@ export class IndexedDbIndex implements IndexStore {
 	}
 }
 
+/** Injection seams for {@link openIndexDb}: a version override, the openDB implementation, a log sink. */
 export interface OpenIndexOptions {
 	version?: number;
 	open?: typeof openDB;
