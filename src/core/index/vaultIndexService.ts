@@ -122,10 +122,18 @@ export class VaultIndexService extends EventTarget {
 				pruned = missing.length;
 				this.state.prunedCount = pruned;
 				for (const path of dropped) this.pending.add(path);
+				// Rows that still match are the persisted graph: replay them into the runner
+				// so stats/adjacency describe the whole vault after a reload, not just the delta.
+				const replay: NoteIndexRow[] = [];
 				await runChunked([...current], ([path, file]) => {
 					const row = stored.get(path);
-					if (!row || row.mtime !== file.mtime || row.size !== file.size) this.pending.add(path);
+					if (!row || row.mtime !== file.mtime || row.size !== file.size) {
+						this.pending.add(path);
+					} else {
+						replay.push(row);
+					}
 				});
+				await this.replayRows(replay);
 				this.state.analyzedAt = meta.analyzedAt;
 			}
 			this.state.persistence = store.status;
@@ -140,6 +148,25 @@ export class VaultIndexService extends EventTarget {
 		await runChunked(files, (file) => {
 			this.pending.add(file.path);
 		});
+	}
+
+	/**
+	 * Feeds matching persisted rows into the runner in batches. A failed batch is
+	 * re-queued for re-extraction, so a bad replay degrades to a full re-read.
+	 */
+	private async replayRows(rows: readonly NoteIndexRow[]): Promise<void> {
+		const batchSize = batchSizeFor(rows.length, this.deps.thresholds.maxBatchSize);
+		for (let start = 0; start < rows.length; start += batchSize) {
+			if (this.disposed) return;
+			const slice = rows.slice(start, start + batchSize);
+			const applied = await this.deps.runner.applyDelta({
+				upserts: slice.map(({ path, edges }) => ({ path, edges })),
+				deletes: [],
+			});
+			if (!applied.ok) {
+				for (const row of slice) this.pending.add(row.path);
+			}
+		}
 	}
 
 	/** Runs one pass over the drained dirty set. */

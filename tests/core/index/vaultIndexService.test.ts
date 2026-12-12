@@ -302,6 +302,36 @@ describe('VaultIndexService startup reconciliation', () => {
 		}
 	});
 
+	it('replays matching persisted rows into the runner before the pass', async () => {
+		vi.useFakeTimers();
+		try {
+			const paths = ['a.md', 'b.md', 'c.md'];
+			const store = new MemoryStore();
+			store.rows.set('a.md', rowFor('a.md', 1, 10));
+			store.rows.set('b.md', rowFor('b.md', 2, 11));
+			store.meta = { schemaVersion: INDEX_SCHEMA_VERSION, analyzedAt: 7 };
+			const inline = new InlineGraphRunner();
+			const deltas: GraphDelta[] = [];
+			const runner: GraphRunner = {
+				applyDelta(delta: GraphDelta): Promise<Result<GraphStats>> {
+					deltas.push(delta);
+					return inline.applyDelta(delta);
+				},
+				stats: () => inline.stats(),
+				dispose: () => inline.dispose(),
+			};
+			const { service } = createService({ paths, store, runner });
+
+			await service.start();
+
+			// First the persisted graph (both matching rows), then only the changed c.md.
+			expect(deltas[0]?.upserts.map(({ path }) => path)).toEqual(['a.md', 'b.md']);
+			expect(deltas.slice(1).flatMap((delta) => delta.upserts.map(({ path }) => path))).toEqual(['c.md']);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it('rebuilds only rows the store reported as dropped', async () => {
 		vi.useFakeTimers();
 		try {
