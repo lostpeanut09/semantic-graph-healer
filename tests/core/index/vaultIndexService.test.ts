@@ -170,6 +170,7 @@ describe('VaultIndexService whole-vault pass', () => {
 		vi.useFakeTimers();
 		try {
 			const { service, source, store, queue } = createService();
+			if (!store) throw new Error('expected a memory store');
 			for (const path of source.edges.keys()) source.dirty.add(path);
 			const progress = progressEvents(service);
 			const states: IndexState[] = [];
@@ -188,8 +189,8 @@ describe('VaultIndexService whole-vault pass', () => {
 				progress: { processed: 5, total: 5 },
 			});
 			expect(progress[0]).toEqual({ processed: 0, total: 5 });
-			expect(progress.at(-1)).toEqual({ processed: 5, total: 5 });
-			expect(states.at(-1)).toMatchObject({ analyzedAt: 42, changesSince: 5 });
+			expect(progress[progress.length - 1]).toEqual({ processed: 5, total: 5 });
+			expect(states[states.length - 1]).toMatchObject({ analyzedAt: 42, changesSince: 5 });
 			expect(source.dirty.size).toBe(0);
 
 			expect(store.rows.size).toBe(0);

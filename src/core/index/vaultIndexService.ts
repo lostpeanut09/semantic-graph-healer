@@ -3,13 +3,25 @@
  * batches extraction through the GraphRunner, persists rows through the SerialQueue
  * and publishes explicit state/progress (ANL-11, INF-03, INF-04).
  */
-import type { IndexStore } from '../../infra/indexedDbIndex';
+import {
+	INDEX_SCHEMA_VERSION,
+	isQuotaError,
+	type IndexStore,
+	type NoteIndexRow,
+} from '../../infra/indexedDbIndex';
 import type { LruCache } from '../../infra/lruCache';
 import type { SerialQueue } from '../../infra/serialQueue';
 import type { TypedEdge } from '../../model/graph';
 import type { IMetadataSource } from '../../ports/metadataSource';
 import type { GraphRunner } from '../../ports/graphEngine';
-import { initialIndexState, type IndexState } from './indexState';
+import {
+	INDEX_PROGRESS_EVENT,
+	INDEX_STATE_EVENT,
+	initialIndexState,
+	type IndexState,
+} from './indexState';
+import { batchSizeFor } from './thresholds';
+import { runChunked } from './yieldToMain';
 
 /** One markdown file as the index sees it: path plus the fingerprint reconciliation compares. */
 export interface IndexSnapshotFile {
@@ -53,6 +65,9 @@ export const DEFAULT_PROGRESS_EVERY = 100;
  */
 export class VaultIndexService extends EventTarget {
 	private readonly state: IndexState = initialIndexState();
+	private readonly pending = new Set<string>();
+	private pendingRows: NoteIndexRow[] = [];
+	private persistTimer: ReturnType<typeof setTimeout> | null = null;
 	private readonly now: () => number;
 	private readonly progressEvery: number;
 
@@ -73,22 +88,123 @@ export class VaultIndexService extends EventTarget {
 	}
 
 	/** Runs one pass over the drained dirty set. */
-	runPass(): Promise<PassResult> {
-		return Promise.resolve({ processed: 0, pruned: 0, changesSince: 0 });
+	async runPass(): Promise<PassResult> {
+		const paths = new Set(this.pending);
+		this.pending.clear();
+		for (const path of this.deps.source.drainDirtyPaths()) paths.add(path);
+		const total = paths.size;
+		this.emitProgress(0, total);
+
+		const list = [...paths];
+		const batchSize = batchSizeFor(total, this.deps.thresholds.maxBatchSize);
+		const files = new Map(this.deps.files().map((file) => [file.path, file]));
+		let processed = 0;
+		let changesSince = 0;
+		let lastEmitted = 0;
+
+		for (let start = 0; start < list.length; start += batchSize) {
+			const slice = list.slice(start, start + batchSize);
+			const upserts: Array<{ path: string; edges: TypedEdge[] }> = [];
+			const deletes: string[] = [];
+			await runChunked(slice, (path) => {
+				const result = this.deps.source.edgesForPath(path);
+				if (result.ok) {
+					this.deps.cache.set(path, result.value);
+					upserts.push({ path, edges: result.value });
+				} else if (result.error.kind === 'not_found') {
+					deletes.push(path);
+				} else {
+					// A read failure is retried by the next pass, never dropped.
+					this.pending.add(path);
+				}
+				processed += 1;
+				if (processed - lastEmitted >= this.progressEvery) {
+					lastEmitted = processed;
+					this.emitProgress(processed, total);
+				}
+			});
+
+			const applied = await this.deps.runner.applyDelta({ upserts, deletes });
+			if (!applied.ok) {
+				for (const path of slice) this.pending.add(path);
+				continue;
+			}
+			// T-04-20: only paths whose batch applied count as changed.
+			changesSince += upserts.length + deletes.length;
+			const stamp = this.now();
+			this.schedulePersist(
+				upserts.flatMap(({ path, edges }) => {
+					const file = files.get(path);
+					return file ? [{ path, mtime: file.mtime, size: file.size, updatedAt: stamp, edges }] : [];
+				}),
+			);
+		}
+
+		this.state.analyzedAt = this.now();
+		this.state.changesSince = changesSince;
+		this.emitProgress(processed, total);
+		this.publish();
+		return { processed, pruned: 0, changesSince };
 	}
 
 	/** Drops a path from the cache and re-queues it, 500 ms debounced. */
-	invalidate(_path: string): void {
-		// Skeleton: the debounce lands with the invalidation task.
+	invalidate(path: string): void {
+		this.pending.add(path);
 	}
 
 	/** Cancels the pending persist and awaits the queued write. */
 	flush(): Promise<void> {
-		return Promise.resolve();
+		if (this.persistTimer !== null) {
+			clearTimeout(this.persistTimer);
+			this.persistTimer = null;
+		}
+		return this.writePending();
 	}
 
 	/** Flushes fire-and-forget and clears every timer. */
 	dispose(): void {
-		// Skeleton: timer cleanup lands with the persistence task.
+		if (this.persistTimer !== null) {
+			clearTimeout(this.persistTimer);
+			this.persistTimer = null;
+		}
+		void this.flush().catch(() => undefined);
+	}
+
+	private schedulePersist(rows: NoteIndexRow[]): void {
+		if (rows.length === 0 || !this.deps.thresholds.persistIndex || !this.deps.store) return;
+		this.pendingRows.push(...rows);
+		if (this.persistTimer !== null) clearTimeout(this.persistTimer);
+		this.persistTimer = setTimeout(() => {
+			this.persistTimer = null;
+			void this.writePending().catch(() => undefined);
+		}, PERSIST_DEBOUNCE_MS);
+	}
+
+	private writePending(): Promise<void> {
+		const rows = this.pendingRows.splice(0);
+		const store = this.deps.store;
+		if (rows.length === 0 || !store) return Promise.resolve();
+		const analyzedAt = this.state.analyzedAt;
+		return this.deps.queue.run(async () => {
+			try {
+				await store.putBatch(rows);
+				if (analyzedAt !== null) {
+					await store.writeMeta({ schemaVersion: INDEX_SCHEMA_VERSION, analyzedAt });
+				}
+			} catch (error) {
+				if (!isQuotaError(error)) throw error;
+				this.state.persistence = 'disabled';
+				this.publish();
+			}
+		});
+	}
+
+	private publish(): void {
+		this.dispatchEvent(new CustomEvent(INDEX_STATE_EVENT, { detail: this.getIndexState() }));
+	}
+
+	private emitProgress(processed: number, total: number): void {
+		this.state.progress = { processed, total };
+		this.dispatchEvent(new CustomEvent(INDEX_PROGRESS_EVENT, { detail: { processed, total } }));
 	}
 }
