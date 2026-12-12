@@ -98,6 +98,37 @@ describe('IndexedDbIndex round-trip', () => {
 			await deleteDb(name);
 		}
 	});
+
+	it('deletes exactly the named rows and clears both stores', async () => {
+		const name = 'sgh-test-delete-clear';
+		await deleteDb(name);
+		try {
+			const index = await openIndexDb(name);
+			expect(index).not.toBeNull();
+			if (!index) throw new Error('expected an open index');
+
+			await index.putBatch([row('a.md', 10), row('b.md', 20), row('c.md', 30)]);
+			const meta = { schemaVersion: 1, analyzedAt: 7 };
+			await index.writeMeta(meta);
+
+			// Exactly the named row disappears: the other rows and the meta record survive.
+			await index.deleteBatch(['b.md']);
+			const remaining = await index.loadAll();
+			expect(remaining.dropped).toEqual([]);
+			expect(remaining.rows.map((entry) => entry.path).sort()).toEqual(['a.md', 'c.md']);
+			await expect(index.readMeta()).resolves.toEqual(meta);
+
+			// clear() empties both stores: no rows remain and both meta keys are gone, so the
+			// schema parse fails to null.
+			await index.clear();
+			await expect(index.loadAll()).resolves.toEqual({ rows: [], dropped: [] });
+			await expect(index.readMeta()).resolves.toBeNull();
+
+			index.close();
+		} finally {
+			await deleteDb(name);
+		}
+	});
 });
 
 describe('IndexedDbIndex version gate', () => {
