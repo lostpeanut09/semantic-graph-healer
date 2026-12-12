@@ -4,6 +4,23 @@ import { FakeWorker } from './fakeWorker';
 
 const ZERO_STATS = { nodes: 0, edges: 0, unresolved: 0 };
 
+/** A complete TypedEdge (every required field) that typedEdgeSchema accepts. */
+const VALID_EDGE = {
+	source: 'a.md',
+	target: 'b.md',
+	kind: 'explicit',
+	confidence: 1,
+	linktext: 'b',
+	provenance: 'body',
+	resolved: true,
+} as const;
+
+/** The same edge with confidence 2 - outside the [0,1] bound typedEdgeSchema enforces. */
+const INVALID_DELTA = {
+	upserts: [{ path: 'a.md', edges: [{ ...VALID_EDGE, confidence: 2 }] }],
+	deletes: [],
+};
+
 /** Builds a host whose worker is a FakeWorker and whose Blob URL is inert. */
 function makeHost() {
 	const fake = new FakeWorker('blob:test');
@@ -69,6 +86,63 @@ describe('WorkerHost', () => {
 		void host.request({ kind: 'ping', payload: null }).catch(() => undefined);
 		expect(() => fake.emit({ kind: 'nonsense' })).not.toThrow();
 		host.dispose();
+	});
+
+	it('rejects an invalid request before any worker is spawned or posted', async () => {
+		const workers: FakeWorker[] = [];
+		const host = new WorkerHost({
+			source: 'sgh-analysis-worker',
+			create: (url) => {
+				const worker = new FakeWorker(url);
+				workers.push(worker);
+				return worker as unknown as Worker;
+			},
+			createObjectUrl: () => 'blob:test',
+			revokeObjectUrl: vi.fn(),
+		});
+
+		const pending = host.request({ kind: 'apply', payload: INVALID_DELTA });
+		// Dispose after capturing the promise so the RED run rejects instead of hanging:
+		// today the unvalidated request is posted and only dispose settles it.
+		host.dispose();
+
+		const error = await pending.then(
+			() => null,
+			(reason: unknown) => reason,
+		);
+		// Asserted as a scalar so a TAP report stays parseable (a multi-line object diff is not).
+		expect((error as { kind?: unknown } | null)?.kind).toBe('parse');
+		expect(workers).toHaveLength(0);
+	});
+
+	it('does not consume an id for a rejected request', async () => {
+		const { host, fake } = makeHost();
+
+		// Handled immediately: in RED this request is posted and later resolved.
+		const invalid = host.request({ kind: 'apply', payload: INVALID_DELTA }).then(
+			() => null,
+			(error: unknown) => error,
+		);
+		const ping = host.request({ kind: 'ping', payload: null });
+
+		// Asserted before awaiting so the RED run fails fast instead of hanging on id 2.
+		expect(fake.posted).toEqual([{ id: 1, kind: 'ping', payload: null }]);
+
+		fake.emit({ id: 1, kind: 'ok', stats: ZERO_STATS });
+		await expect(ping).resolves.toEqual({ id: 1, kind: 'ok', stats: ZERO_STATS });
+		host.dispose();
+		await expect(invalid).resolves.toMatchObject({ kind: 'parse' });
+	});
+
+	it('posts and resolves a valid apply delta', async () => {
+		const { host, fake } = makeHost();
+		const delta = { upserts: [{ path: 'a.md', edges: [VALID_EDGE] }], deletes: ['b.md'] };
+
+		const pending = host.request({ kind: 'apply', payload: delta });
+		expect(fake.posted).toEqual([{ id: 1, kind: 'apply', payload: delta }]);
+
+		fake.emit({ id: 1, kind: 'ok', stats: ZERO_STATS });
+		await expect(pending).resolves.toEqual({ id: 1, kind: 'ok', stats: ZERO_STATS });
 	});
 });
 
