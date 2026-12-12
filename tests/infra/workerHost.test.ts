@@ -97,9 +97,8 @@ describe('WorkerHost dispose', () => {
 		await expect(pending).rejects.toEqual({ kind: 'vault', message: 'worker disposed' });
 	});
 
-	it('spawns a fresh worker and URL after dispose', async () => {
+	it('rejects requests after dispose instead of spawning a fresh worker', async () => {
 		const workers: FakeWorker[] = [];
-		const urls = ['blob:first', 'blob:second'];
 		const host = new WorkerHost({
 			source: 'sgh-analysis-worker',
 			create: (url) => {
@@ -107,19 +106,19 @@ describe('WorkerHost dispose', () => {
 				workers.push(worker);
 				return worker as unknown as Worker;
 			},
-			createObjectUrl: () => urls.shift() ?? 'blob:extra',
+			createObjectUrl: () => 'blob:first',
 			revokeObjectUrl: vi.fn(),
 		});
 
 		void host.request({ kind: 'ping', payload: null }).catch(() => undefined);
 		host.dispose();
-		const after = host.request({ kind: 'ping', payload: null });
 
-		expect(workers).toHaveLength(2);
-		expect(workers[1]?.url).toBe('blob:second');
-		workers[1]?.emit({ id: 2, kind: 'ok', stats: ZERO_STATS });
-		await expect(after).resolves.toMatchObject({ id: 2, kind: 'ok' });
-		host.dispose();
+		// Terminal: a late caller (an in-flight pass after unload) must not resurrect the worker.
+		await expect(host.request({ kind: 'ping', payload: null })).rejects.toEqual({
+			kind: 'vault',
+			message: 'worker disposed',
+		});
+		expect(workers).toHaveLength(1);
 	});
 
 	it('rejects every pending request with a vault error on worker error', async () => {

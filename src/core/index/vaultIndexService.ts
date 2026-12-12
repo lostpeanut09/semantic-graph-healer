@@ -73,6 +73,8 @@ export class VaultIndexService extends EventTarget {
 	private readonly invalidated = new Set<string>();
 	private readonly now: () => number;
 	private readonly progressEvery: number;
+	/** Terminal after {@link dispose}: an in-flight pass stops between batches, timers never rearm. */
+	private disposed = false;
 
 	constructor(private readonly deps: VaultIndexDeps) {
 		super();
@@ -163,6 +165,8 @@ export class VaultIndexService extends EventTarget {
 		let sliceStart = performance.now();
 
 		for (let start = 0; start < list.length; start += batchSize) {
+			// Disposed mid-pass (plugin unload): stop before touching the runner again.
+			if (this.disposed) break;
 			// Yield between batches when this slice already ran past the budget, so a
 			// long pass never blocks the main thread across its whole duration (INF-11).
 			if (performance.now() - sliceStart >= TIME_BUDGET_MS) {
@@ -215,6 +219,7 @@ export class VaultIndexService extends EventTarget {
 
 	/** Drops a path from the cache and re-queues it, 500 ms debounced. */
 	invalidate(path: string): void {
+		if (this.disposed) return;
 		this.invalidated.add(path);
 		if (this.invalidateTimer !== null) clearTimeout(this.invalidateTimer);
 		this.invalidateTimer = setTimeout(() => {
@@ -236,8 +241,9 @@ export class VaultIndexService extends EventTarget {
 		return this.writePending();
 	}
 
-	/** Flushes fire-and-forget and clears every timer. */
+	/** Flushes fire-and-forget and clears every timer; terminal for the service. */
 	dispose(): void {
+		this.disposed = true;
 		if (this.invalidateTimer !== null) {
 			clearTimeout(this.invalidateTimer);
 			this.invalidateTimer = null;
@@ -250,6 +256,7 @@ export class VaultIndexService extends EventTarget {
 	}
 
 	private schedulePersist(rows: NoteIndexRow[]): void {
+		if (this.disposed) return;
 		if (rows.length === 0 || !this.deps.thresholds.persistIndex || !this.deps.store) return;
 		this.pendingRows.push(...rows);
 		if (this.persistTimer !== null) clearTimeout(this.persistTimer);

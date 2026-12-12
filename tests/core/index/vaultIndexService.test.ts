@@ -446,6 +446,34 @@ describe('VaultIndexService failure recovery', () => {
 		}
 	});
 
+	it('stops an in-flight pass between batches after dispose', async () => {
+		vi.useFakeTimers();
+		try {
+			// 120 notes at the default cap means batches of 50: three batches.
+			const paths = Array.from({ length: 120 }, (_, position) => `notes/${position}.md`);
+			const inline = new InlineGraphRunner();
+			let service: VaultIndexService | undefined;
+			const runner: GraphRunner = {
+				applyDelta(delta: GraphDelta): Promise<Result<GraphStats>> {
+					// Dispose during the first batch, as an unload mid-pass would.
+					service?.dispose();
+					return inline.applyDelta(delta);
+				},
+				stats: () => inline.stats(),
+				dispose: () => inline.dispose(),
+			};
+			const created = createService({ paths, runner });
+			service = created.service;
+			for (const path of created.source.edges.keys()) created.source.dirty.add(path);
+
+			const result = await created.service.runPass();
+
+			expect(result.processed).toBe(50);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it('disables persistence on a quota error without stopping the pass', async () => {
 		vi.useFakeTimers();
 		try {

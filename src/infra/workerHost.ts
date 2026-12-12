@@ -42,6 +42,8 @@ export class WorkerHost {
 	private url: string | null = null;
 	private epoch = 0;
 	private nextId = 1;
+	/** Terminal after {@link dispose}: the plugin is unloading, nothing may spawn a worker again. */
+	private disposed = false;
 	private readonly pending = new Map<number, PendingEntry>();
 	private readonly source: string;
 	private readonly create: WorkerFactory;
@@ -56,7 +58,7 @@ export class WorkerHost {
 		this.revokeObjectUrl = options.revokeObjectUrl ?? ((url) => URL.revokeObjectURL(url));
 	}
 
-	/** Lazily creates the URL and worker; a post-dispose call builds fresh ones. */
+	/** Lazily creates the URL and worker; only reached while the host is live. */
 	private ensure(): Worker {
 		if (this.worker) return this.worker;
 		this.url = this.createObjectUrl(new Blob([this.source], { type: 'text/javascript' }));
@@ -92,8 +94,10 @@ export class WorkerHost {
 		entry.resolve(response);
 	}
 
-	/** Sends one request and resolves with its validated response. */
+	/** Sends one request and resolves with its validated response; rejects once disposed. */
 	request(request: WorkerRequestInput): Promise<ParsedResponse> {
+		// Terminal state: an in-flight pass must not resurrect the worker after unload.
+		if (this.disposed) return Promise.reject({ kind: 'vault', message: ABORTED_MESSAGE });
 		const worker = this.ensure();
 		const id = this.nextId++;
 		const epoch = this.epoch;
@@ -104,10 +108,12 @@ export class WorkerHost {
 	}
 
 	/**
-	 * Terminate, revoke and reject: the only cleanup path. Idempotent - a second
-	 * call finds nothing to terminate or revoke.
+	 * Terminate, revoke and reject: the only cleanup path, and terminal - every
+	 * later request is rejected instead of spawning a worker that would outlive
+	 * the plugin. Idempotent: a second call finds nothing to terminate or revoke.
 	 */
 	dispose(): void {
+		this.disposed = true;
 		this.epoch++;
 		this.worker?.terminate();
 		this.worker = null;
