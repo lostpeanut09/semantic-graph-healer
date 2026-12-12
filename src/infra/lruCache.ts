@@ -56,6 +56,15 @@ export class LruCache<K, V> {
 		return this.map.has(key);
 	}
 
+	/** Removes `key` and its byte count; returns whether it was present. */
+	delete(key: K): boolean {
+		const entry = this.map.get(key);
+		if (!entry) return false;
+		this.map.delete(key);
+		this.bytes -= entry.bytes;
+		return true;
+	}
+
 	get size(): number {
 		return this.map.size;
 	}

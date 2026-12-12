@@ -69,6 +69,8 @@ export class VaultIndexService extends EventTarget {
 	private readonly pending = new Set<string>();
 	private pendingRows: NoteIndexRow[] = [];
 	private persistTimer: ReturnType<typeof setTimeout> | null = null;
+	private invalidateTimer: ReturnType<typeof setTimeout> | null = null;
+	private readonly invalidated = new Set<string>();
 	private readonly now: () => number;
 	private readonly progressEvery: number;
 
@@ -187,7 +189,16 @@ export class VaultIndexService extends EventTarget {
 
 	/** Drops a path from the cache and re-queues it, 500 ms debounced. */
 	invalidate(path: string): void {
-		this.pending.add(path);
+		this.invalidated.add(path);
+		if (this.invalidateTimer !== null) clearTimeout(this.invalidateTimer);
+		this.invalidateTimer = setTimeout(() => {
+			this.invalidateTimer = null;
+			for (const invalidated of this.invalidated) {
+				this.deps.cache.delete(invalidated);
+				this.pending.add(invalidated);
+			}
+			this.invalidated.clear();
+		}, INVALIDATE_DEBOUNCE_MS);
 	}
 
 	/** Cancels the pending persist and awaits the queued write. */
@@ -201,6 +212,10 @@ export class VaultIndexService extends EventTarget {
 
 	/** Flushes fire-and-forget and clears every timer. */
 	dispose(): void {
+		if (this.invalidateTimer !== null) {
+			clearTimeout(this.invalidateTimer);
+			this.invalidateTimer = null;
+		}
 		if (this.persistTimer !== null) {
 			clearTimeout(this.persistTimer);
 			this.persistTimer = null;
