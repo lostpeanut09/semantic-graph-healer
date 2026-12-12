@@ -121,6 +121,36 @@ describe('WorkerHost dispose', () => {
 		expect(workers).toHaveLength(1);
 	});
 
+	it('rejects the request when postMessage throws instead of leaving it pending', async () => {
+		const host = new WorkerHost({
+			source: 'sgh-analysis-worker',
+			create: () =>
+				({
+					postMessage: () => {
+						throw new Error('not cloneable');
+					},
+					terminate: () => undefined,
+				}) as unknown as Worker,
+			createObjectUrl: () => 'blob:test',
+			revokeObjectUrl: vi.fn(),
+		});
+
+		await expect(host.request({ kind: 'ping', payload: null })).rejects.toEqual({
+			kind: 'vault',
+			message: 'not cloneable',
+		});
+		host.dispose();
+	});
+
+	it('rejects pending requests when a message fails to deserialize', async () => {
+		const { host, fake } = makeHost();
+		const pending = host.request({ kind: 'ping', payload: null });
+
+		fake.messageError();
+
+		await expect(pending).rejects.toEqual({ kind: 'vault', message: 'worker message error' });
+	});
+
 	it('rejects every pending request with a vault error on worker error', async () => {
 		const { host, fake } = makeHost();
 		const first = host.request({ kind: 'ping', payload: null });

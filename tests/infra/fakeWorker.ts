@@ -6,6 +6,7 @@
 export class FakeWorker {
 	onmessage: ((event: MessageEvent) => void) | null = null;
 	onerror: ((event: ErrorEvent) => void) | null = null;
+	onmessageerror: ((event: MessageEvent) => void) | null = null;
 	readonly posted: unknown[] = [];
 	terminated = 0;
 
@@ -27,5 +28,10 @@ export class FakeWorker {
 	/** Delivers an error event to the host's handler. */
 	fail(message: string): void {
 		this.onerror?.({ message } as ErrorEvent);
+	}
+
+	/** Delivers a deserialization-failure event to the host's handler. */
+	messageError(): void {
+		this.onmessageerror?.({} as MessageEvent);
 	}
 }

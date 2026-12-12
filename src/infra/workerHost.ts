@@ -7,7 +7,7 @@
  * #760, obsidian-similar-notes #8: about 2 GB per reload). `dispose()` is the
  * single cleanup path and the caller registers it on the plugin component.
  */
-import type { GraphError } from '../model/errors';
+import { toGraphError, type GraphError } from '../model/errors';
 import { parseWorkerResponse, type ParsedRequest, type ParsedResponse } from '../workers/workerProtocol';
 
 /** Creates the Worker for a Blob URL; tests inject a fake here. */
@@ -67,6 +67,11 @@ export class WorkerHost {
 		worker.onerror = (event: ErrorEvent) => {
 			this.rejectAll({ kind: 'vault', message: event.message });
 		};
+		// A message that fails deserialization never reaches onmessage: without this
+		// the awaiting caller would stay pending forever and stall the pass.
+		worker.onmessageerror = () => {
+			this.rejectAll({ kind: 'vault', message: 'worker message error' });
+		};
 		this.worker = worker;
 		return worker;
 	}
@@ -103,7 +108,13 @@ export class WorkerHost {
 		const epoch = this.epoch;
 		return new Promise<ParsedResponse>((resolve, reject) => {
 			this.pending.set(id, { resolve, reject, epoch });
-			worker.postMessage({ ...request, id });
+			try {
+				worker.postMessage({ ...request, id });
+			} catch (error) {
+				// A non-cloneable payload throws synchronously: never leave the caller pending.
+				this.pending.delete(id);
+				reject(toGraphError(error));
+			}
 		});
 	}
 
