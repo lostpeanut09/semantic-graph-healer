@@ -31,10 +31,20 @@ export default defineConfig({
 			provider: 'v8',
 			reporter: ['text', 'lcov'],
 			exclude: ['**/*.test.ts', '**/*.spec.ts', '**/obsidian.ts'],
-			// Measured on 2026-12-11 (full suite, win32, Node 26.5.1):
-			// statements 85.15, branches 75.83, functions 92.03, lines 87.63.
+			// Measured on 2026-12-13 (full suite, win32, Node 26.5.1):
+			// statements 92.68, branches 83.16, functions 95.95, lines 94.69.
 			// Each threshold is the measured percentage rounded DOWN, so any
 			// coverage regression turns the suite red instead of being reported.
+			// Remaining 0-hit functions, each with its reason (dated 2026-12-13):
+			// - main.ts openIndexDb log callback: only from a blocked upgrade or a 5 s open timeout.
+			// - indexedDbIndex.ts late-open catch: runs only when the late close() throws.
+			// - workerHost.ts default revokeObjectUrl: every test injects its own factory.
+			// - nativeMetadataSource.ts issue map: only when the cached shape parses but its edges do not.
+			// - schemas.ts onError issue map: optional-call short-circuit; no failing-schema caller passes onError.
+			// - check-bundle-size.mjs CLI arg finder: the isCli block never runs when imported.
+			// - errors.ts ok/err/withErrorBoundary and analysisCore.ts handleRequest: direct tests
+			//   pass; the @vitest/web-worker merge reports 0 hits for the worker-side copy.
+			// - tests/conftest.ts makePlugin: test helper.
 			thresholds: {
 				statements: 85,
 				branches: 75,
