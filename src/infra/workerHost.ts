@@ -102,6 +102,7 @@ export class WorkerHost {
 	/** Sends one request and resolves with its validated response; rejects once disposed. */
 	request(request: WorkerRequestInput): Promise<ParsedResponse> {
 		// Terminal state: an in-flight pass must not resurrect the worker after unload.
+		// eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- GraphError is a plain tagged object by design (D-03), never an Error
 		if (this.disposed) return Promise.reject({ kind: 'vault', message: ABORTED_MESSAGE });
 		const worker = this.ensure();
 		const id = this.nextId++;
@@ -113,6 +114,7 @@ export class WorkerHost {
 			} catch (error) {
 				// A non-cloneable payload throws synchronously: never leave the caller pending.
 				this.pending.delete(id);
+				// eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- GraphError is a plain tagged object by design (D-03), never an Error
 				reject(toGraphError(error));
 			}
 		});
