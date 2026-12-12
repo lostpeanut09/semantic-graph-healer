@@ -14,7 +14,7 @@ import {
 } from '../../../src/infra/indexedDbIndex';
 import { LruCache } from '../../../src/infra/lruCache';
 import { SerialQueue } from '../../../src/infra/serialQueue';
-import { err, ok } from '../../../src/model/errors';
+import { err, ok, type Result } from '../../../src/model/errors';
 import type { TypedEdge } from '../../../src/model/graph';
 import type { IMetadataSource } from '../../../src/ports/metadataSource';
 import type { GraphDelta, GraphRunner, GraphStats } from '../../../src/ports/graphEngine';
@@ -348,5 +348,134 @@ describe('VaultIndexService startup reconciliation', () => {
 		} finally {
 			vi.useRealTimers();
 		}
+	});
+});
+
+describe('VaultIndexService invalidation and persistence', () => {
+	it('drops the cache entry only after 500 ms and re-queues the path', async () => {
+		vi.useFakeTimers();
+		try {
+			const { service, source, cache } = createService();
+			for (const path of source.edges.keys()) source.dirty.add(path);
+			await service.runPass();
+			expect(cache.has('a.md')).toBe(true);
+
+			service.invalidate('a.md');
+			await vi.advanceTimersByTimeAsync(499);
+			expect(cache.has('a.md')).toBe(true);
+
+			await vi.advanceTimersByTimeAsync(1);
+			expect(cache.has('a.md')).toBe(false);
+
+			const readsBefore = source.reads.length;
+			const result = await service.runPass();
+			expect(result.processed).toBe(1);
+			expect(source.reads[readsBefore]).toBe('a.md');
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('writes rows 2 s after the pass and not before', async () => {
+		vi.useFakeTimers();
+		try {
+			const { service, source, store, queue } = createService();
+			if (!store) throw new Error('expected a memory store');
+			for (const path of source.edges.keys()) source.dirty.add(path);
+			await service.runPass();
+
+			await vi.advanceTimersByTimeAsync(1999);
+			await queue.idle();
+			expect(store.rows.size).toBe(0);
+
+			await vi.advanceTimersByTimeAsync(1);
+			await queue.idle();
+			expect(store.rows.size).toBe(5);
+			expect(store.writtenMeta[store.writtenMeta.length - 1]?.analyzedAt).toBe(42);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('writes the pending rows immediately on flush', async () => {
+		vi.useFakeTimers();
+		try {
+			const { service, source, store } = createService();
+			if (!store) throw new Error('expected a memory store');
+			for (const path of source.edges.keys()) source.dirty.add(path);
+			await service.runPass();
+
+			await service.flush();
+
+			expect(store.rows.size).toBe(5);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+});
+
+describe('VaultIndexService failure recovery', () => {
+	it('returns every path of a failed batch to the dirty set', async () => {
+		vi.useFakeTimers();
+		try {
+			const inline = new InlineGraphRunner();
+			let failed = false;
+			const runner: GraphRunner = {
+				applyDelta(delta: GraphDelta): Promise<Result<GraphStats>> {
+					if (!failed) {
+						failed = true;
+						return Promise.resolve(err({ kind: 'vault', message: 'worker died' }));
+					}
+					return inline.applyDelta(delta);
+				},
+				stats: () => inline.stats(),
+				dispose: () => inline.dispose(),
+			};
+			const { service, source } = createService({ runner });
+			for (const path of source.edges.keys()) source.dirty.add(path);
+
+			const first = await service.runPass();
+			expect(first.changesSince).toBe(0);
+			expect(service.getIndexState().changesSince).toBe(0);
+
+			const second = await service.runPass();
+			expect(second.processed).toBe(5);
+			expect(second.changesSince).toBe(5);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('disables persistence on a quota error without stopping the pass', async () => {
+		vi.useFakeTimers();
+		try {
+			const store = new MemoryStore();
+			store.failPut = new DOMException('quota', 'QuotaExceededError');
+			const { service, source } = createService({ store });
+			for (const path of source.edges.keys()) source.dirty.add(path);
+
+			const result = await service.runPass();
+			expect(result.processed).toBe(5);
+			await service.flush();
+
+			expect(service.getIndexState().persistence).toBe('disabled');
+			expect(service.getIndexState().analyzedAt).toBe(42);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+});
+
+describe('VaultIndexService progress cadence', () => {
+	it('emits every 100 processed notes plus start and end', async () => {
+		const paths = Array.from({ length: 250 }, (_, position) => `notes/${position}.md`);
+		const { service, source } = createService({ paths, progressEvery: 100 });
+		for (const path of source.edges.keys()) source.dirty.add(path);
+		const progress = progressEvents(service);
+
+		await service.runPass();
+		await service.flush();
+
+		expect(progress.map((event) => event.processed)).toEqual([0, 100, 200, 250]);
 	});
 });

@@ -232,4 +232,54 @@ describe('NativeMetadataSource', () => {
 			expect(source.dirtyPaths.has('notes/pending.md')).toBe(false);
 		});
 	});
+
+	describe('drainDirtyPaths', () => {
+		const started = () => {
+			const app = appFor();
+			const source = new NativeMetadataSource(app);
+			source.start();
+			app.workspace.setLayoutReady__();
+			return { app, source };
+		};
+
+		it('returns the dirty paths once and clears the set', () => {
+			const { app, source } = started();
+			app.vault.createSync__('notes/drained.md', '');
+			expect(source.dirtyPaths.has('notes/drained.md')).toBe(true);
+
+			expect(source.drainDirtyPaths()).toEqual(['notes/drained.md']);
+			expect(source.dirtyPaths.size).toBe(0);
+			expect(source.drainDirtyPaths()).toEqual([]);
+		});
+
+		it('returns the new path after a rename and never the old one', async () => {
+			const { app, source } = started();
+			source.drainDirtyPaths();
+			await app.vault.rename(fileAt(app, 'notes/alpha.md'), 'notes/renamed.md');
+
+			const drained = source.drainDirtyPaths();
+			expect(drained).toContain('notes/renamed.md');
+			expect(drained).not.toContain('notes/alpha.md');
+		});
+
+		it('returns a deleted path', async () => {
+			const { app, source } = started();
+			source.drainDirtyPaths();
+			const file = app.vault.createSync__('notes/deleted.md', '');
+			source.drainDirtyPaths();
+			await app.fileManager.trashFile(file);
+
+			expect(source.drainDirtyPaths()).toContain('notes/deleted.md');
+		});
+
+		it('re-adds pending paths at the resolved barrier before the next drain', () => {
+			const { app, source } = started();
+			app.vault.createSync__('notes/pending.md', 'Links to [[beta]].');
+			source.drainDirtyPaths();
+
+			app.metadataCache.trigger('resolved');
+
+			expect(source.drainDirtyPaths()).toEqual(['notes/pending.md']);
+		});
+	});
 });
