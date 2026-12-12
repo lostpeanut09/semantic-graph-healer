@@ -22,6 +22,17 @@ describe('batchSizeFor', () => {
 		expect(batchSizeFor(100_000, 100)).toBe(100);
 	});
 
+	it('never returns a non-positive batch size for a persisted zero or negative cap', () => {
+		expect(batchSizeFor(1000, 0)).toBe(1);
+		expect(batchSizeFor(1000, -5)).toBe(1);
+		expect(batchSizeFor(1000, 0.5)).toBe(1);
+	});
+
+	it('falls back to the default maximum for a non-finite cap', () => {
+		expect(batchSizeFor(100_000, Number.NaN)).toBe(500);
+		expect(batchSizeFor(100_000, Number.POSITIVE_INFINITY)).toBe(500);
+	});
+
 	it('is monotonic non-decreasing over a sampled range', () => {
 		let previous = 0;
 		for (let noteCount = 0; noteCount <= 100_000; noteCount += 1000) {

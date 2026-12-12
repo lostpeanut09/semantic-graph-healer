@@ -45,9 +45,12 @@ export const MAX_BATCH_SIZE = 500;
 /**
  * Notes per batch for a vault of `noteCount` notes: one per 200 notes, floored
  * at 50 and capped by `maxBatchSize`. Non-finite and negative counts clamp to
- * the floor, so the function is total for any number.
+ * the floor, so the function is total for any number. The cap itself is clamped
+ * to at least 1: `maxBatchSize` comes from hand-editable `data.json`, and a
+ * zero or negative batch size would make the pass loop never advance.
  */
 export function batchSizeFor(noteCount: number, maxBatchSize = MAX_BATCH_SIZE): number {
+	const cap = Number.isFinite(maxBatchSize) ? Math.max(1, Math.floor(maxBatchSize)) : MAX_BATCH_SIZE;
 	const scaled = Number.isFinite(noteCount) ? Math.ceil(noteCount / 200) : 50;
-	return Math.min(maxBatchSize, Math.max(50, scaled));
+	return Math.min(cap, Math.max(50, scaled));
 }
