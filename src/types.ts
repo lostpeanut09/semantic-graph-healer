@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import * as z from 'zod/mini';
 import { AI_PROVIDERS, parseJsonSafe, settingsSchema } from './model/schemas';
 
 export { AI_PROVIDERS, parseJsonSafe, settingsSchema };
