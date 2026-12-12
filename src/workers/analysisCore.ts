@@ -6,6 +6,7 @@ import type { TypedEdge } from '../model/graph';
 import type { GraphDelta, GraphStats } from '../ports/graphEngine';
 import type { ParsedRequest, ParsedResponse } from './workerProtocol';
 
+/** The worker's incremental graph state: per-note edge contributions plus out/in adjacency maps. */
 export interface AnalysisState {
 	readonly noteEdges: Map<string, readonly TypedEdge[]>;
 	readonly outAdjacency: Map<string, Set<string>>;
@@ -34,6 +35,7 @@ function countersOf(state: AnalysisState): AnalysisCounters {
 	return counters;
 }
 
+/** Creates an empty AnalysisState with its derived counters initialized lazily. */
 export function createAnalysisState(): AnalysisState {
 	return { noteEdges: new Map(), outAdjacency: new Map(), inAdjacency: new Map() };
 }

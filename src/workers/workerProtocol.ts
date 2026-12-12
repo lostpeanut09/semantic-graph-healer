@@ -8,6 +8,7 @@ import { err, ok, type GraphError, type Result } from '../model/errors';
 import { typedEdgeSchema } from '../model/schemas';
 import type { GraphDelta, GraphStats } from '../ports/graphEngine';
 
+/** Protocol version shared by the host and the analysis worker; bump on any message-shape change. */
 export const WORKER_PROTOCOL_VERSION = 1;
 
 /** One note's full edge contribution; the path is the note being (re)indexed. */
@@ -41,11 +42,13 @@ export const workerResponseSchema = z.object({
 	error: z.optional(z.object({ kind: z.literal('vault'), message: z.string() })),
 });
 
+/** A host-to-worker request after boundary validation: ping, apply a graph delta, or read stats. */
 export type ParsedRequest =
 	| { id: number; kind: 'ping'; payload: null }
 	| { id: number; kind: 'apply'; payload: GraphDelta }
 	| { id: number; kind: 'stats'; payload: null };
 
+/** A worker-to-host response after boundary validation: success with stats, or a typed error. */
 export type ParsedResponse =
 	| { id: number; kind: 'ok'; stats: GraphStats }
 	| { id: number; kind: 'error'; error: GraphError };
