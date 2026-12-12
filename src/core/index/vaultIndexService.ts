@@ -192,7 +192,13 @@ export class VaultIndexService extends EventTarget {
 	private async runPassOnce(): Promise<PassResult> {
 		const paths = new Set(this.pending);
 		this.pending.clear();
-		for (const path of this.deps.source.drainDirtyPaths()) paths.add(path);
+		// The source's dirty set stays authoritative: a drained path is never served
+		// from the cache, even when an entry survives from an earlier pass.
+		const dirty = new Set<string>();
+		for (const path of this.deps.source.drainDirtyPaths()) {
+			dirty.add(path);
+			paths.add(path);
+		}
 		const total = paths.size;
 		this.emitProgress(0, total);
 
@@ -223,15 +229,25 @@ export class VaultIndexService extends EventTarget {
 			const upserts: Array<{ path: string; edges: TypedEdge[] }> = [];
 			const deletes: string[] = [];
 			await runChunked(slice, (path) => {
-				const result = this.deps.source.edgesForPath(path);
-				if (result.ok) {
-					this.deps.cache.set(path, result.value);
-					upserts.push({ path, edges: result.value });
-				} else if (result.error.kind === 'not_found') {
-					deletes.push(path);
+				// A hit skips the MetadataCache round-trip entirely; get() refreshes recency.
+				const cached = dirty.has(path) ? undefined : this.deps.cache.get(path);
+				if (cached !== undefined) {
+					upserts.push({ path, edges: cached });
 				} else {
-					// A read failure is retried by the next pass, never dropped.
-					this.pending.add(path);
+					const result = this.deps.source.edgesForPath(path);
+					if (result.ok) {
+						this.deps.cache.set(path, result.value);
+						upserts.push({ path, edges: result.value });
+					} else if (result.error.kind === 'not_found') {
+						// A deleted note must never be re-served from the cache.
+						this.deps.cache.delete(path);
+						deletes.push(path);
+					} else {
+						// A read failure is retried by the next pass, never dropped - and never
+						// with the pre-change extraction, so the entry is evicted first.
+						this.deps.cache.delete(path);
+						this.pending.add(path);
+					}
 				}
 				processed += 1;
 				if (processed - lastEmitted >= this.progressEvery) {
