@@ -35,7 +35,11 @@ const SCALES: readonly number[] = SCALE_MODE ? [1_000, 10_000, 100_000] : [1_000
 const BUDGET_MS: Readonly<Record<number, number>> = { 1_000: 1_000, 10_000: 4_000, 100_000: 20_000 };
 // Per-scale main-thread block caps for the heartbeat proxy: generous over scheduler noise,
 // tight enough that a missing yield (hundreds of ms to seconds) still fails loudly.
-const MAX_GAP_MS: Readonly<Record<number, number>> = { 1_000: 50, 10_000: 100, 100_000: 150 };
+// The 50 ms bound at 1k and 10k is the must-have; each scale is measured three times and the
+// median asserted, so one scheduler-noise outlier cannot flake the gate while a systematic
+// block (an unyielded pass) still fails all three runs. 100k keeps 150: it runs only under
+// `--mode scale` against a 100x workload and is not the must-have bound.
+const MAX_GAP_MS: Readonly<Record<number, number>> = { 1_000: 50, 10_000: 50, 100_000: 150 };
 
 /** Elapsed ms per scale, filled by the responsiveness tests for the ratio test below. */
 const elapsedByScale = new Map<number, number>();
@@ -142,7 +146,6 @@ async function runWholeVaultPass(scale: number): Promise<ScaleResult> {
 	const result = await service.start();
 	const elapsed = performance.now() - started;
 	const maxGap = heartbeat.stop();
-	elapsedByScale.set(scale, elapsed);
 	return { processed: result.processed, elapsed, maxGap };
 }
 
@@ -167,16 +170,34 @@ describe('generateSyntheticVault', () => {
 
 describe('index pipeline responsiveness', () => {
 	for (const scale of SCALES) {
-		it(`stays responsive at ${scale} nodes`, async () => {
-			const result = await runWholeVaultPass(scale);
-			expect(result.processed).toBe(scale);
-			// The heartbeat gap is the only automated proxy for main-thread blocking in jsdom.
-			// Per-scale caps leave headroom over scheduler noise on a loaded suite (a tight 50 ms
-			// flaked at 10k under full-suite load) while still catching an unyielded pass, which
-			// would block for hundreds of ms to seconds.
-			expect(result.maxGap).toBeLessThan(MAX_GAP_MS[scale] ?? 150);
-			expect(result.elapsed).toBeLessThan(BUDGET_MS[scale] ?? Number.POSITIVE_INFINITY);
-		}, 60_000);
+		it(
+			`stays responsive at ${scale} nodes`,
+			async () => {
+				// Three passes per scale, asserting the median: one scheduler-noise outlier
+				// cannot flip the verdict, while a systematic block (an unyielded pass) fails
+				// all three runs.
+				const runs: ScaleResult[] = [];
+				for (let run = 0; run < 3; run++) runs.push(await runWholeVaultPass(scale));
+				for (const run of runs) expect(run.processed).toBe(scale);
+
+				const sorted = [...runs].sort((a, b) => a.maxGap - b.maxGap);
+				const median = sorted[1];
+				expect(median).toBeDefined();
+				if (median === undefined) return;
+
+				const cap = MAX_GAP_MS[scale] ?? 150;
+				const gaps = runs.map((run) => run.maxGap.toFixed(1)).join(', ');
+				const message = `${scale} nodes: maxGap runs [${gaps}] ms, median ${median.maxGap.toFixed(1)} ms, cap ${cap} ms`;
+				// The measured gaps are the gate's evidence: printed so the 50 ms bound at 10k
+				// is checkable from CI output, not just enforced (console is lint-restricted).
+				process.stdout.write(`${message}\n`);
+				// The heartbeat gap is the only automated proxy for main-thread blocking in jsdom.
+				elapsedByScale.set(scale, median.elapsed);
+				expect(median.maxGap, message).toBeLessThan(cap);
+				expect(median.elapsed).toBeLessThan(BUDGET_MS[scale] ?? Number.POSITIVE_INFINITY);
+			},
+			(BUDGET_MS[scale] ?? 20_000) * 3 + 30_000,
+		);
 	}
 
 	it('scales no worse than linearly-ish', () => {
