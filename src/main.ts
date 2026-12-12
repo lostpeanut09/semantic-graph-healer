@@ -49,6 +49,9 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 	// Kept so onunload can close the connection after the last write settles.
 	private indexStore: IndexStore | null = null;
 	private workerModeNotified = false;
+	// The note count captured at pipeline setup: the first published state still has
+	// progress.total 0, so the one-time worker Notice must not read it from there.
+	private workerModeNoteCount = 0;
 
 	override async onload() {
 		this.settings = parseJsonSafe(await this.loadData(), settingsSchema, DEFAULT_SETTINGS);
@@ -128,6 +131,7 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 			: null;
 		this.indexStore = store;
 		const fileCount = this.app.vault.getMarkdownFiles().length;
+		this.workerModeNoteCount = fileCount;
 		const runner = routeGraphRunner(
 			fileCount,
 			{
@@ -177,7 +181,8 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 		this.app.workspace.trigger(INDEX_STATE_EVENT, state);
 		if (shouldNotifyWorkerMode(state, this.workerModeNotified)) {
 			this.workerModeNotified = true;
-			new Notice(`Index analysis is running in a background worker (${state.progress.total} notes)`);
+			const notes = state.progress.total || this.workerModeNoteCount;
+			new Notice(`Index analysis is running in a background worker (${notes} notes)`);
 		}
 	}
 }

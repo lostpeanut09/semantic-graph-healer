@@ -1,5 +1,5 @@
 import { afterEach, describe, it, expect, vi } from 'vitest';
-import { App, Platform, Plugin } from 'obsidian';
+import { App, Notice, Platform, Plugin } from 'obsidian';
 import SemanticGraphHealerPlugin from '../src/main';
 import { INDEX_PROGRESS_EVENT, INDEX_STATE_EVENT } from '../src/core/index/indexState';
 import { VaultIndexService } from '../src/core/index/vaultIndexService';
@@ -8,6 +8,9 @@ import { WorkerHost } from '../src/infra/workerHost';
 import { AI_PROVIDER_KEY_ID } from '../src/services/keychainService';
 import { HealerLogger } from '../src/services/logger';
 import { createManifest } from './conftest';
+
+/** The mock's constructor hook, the only seam a Notice assertion can spy on. */
+type NoticeHook = { constructor__(message: DocumentFragment | string, duration?: number): void };
 
 /**
  * main.test.ts — plugin lifecycle behaviour.
@@ -237,6 +240,18 @@ describe('SemanticGraphHealerPlugin', () => {
 			const names = trigger.mock.calls.map(([name]) => name);
 			expect(names).toContain(INDEX_STATE_EVENT);
 			expect(names).toContain(INDEX_PROGRESS_EVENT);
+		});
+
+		it('reports the real note count in the one-time worker notice', async () => {
+			const { app, plugin } = setup({ thresholds: { persistIndex: false, workerThreshold: 0 } });
+			app.vault.createSync__('notes/one.md', '');
+			const notice = vi.spyOn(Notice.prototype as unknown as NoticeHook, 'constructor__');
+
+			await plugin.onload();
+			app.workspace.setLayoutReady__();
+
+			await vi.waitFor(() => expect(notice).toHaveBeenCalled());
+			expect(notice.mock.calls[0]?.[0]).toContain('(1 notes)');
 		});
 
 		it('disposes the worker exactly once through the registered cleanup on unload', async () => {
