@@ -270,6 +270,47 @@ describe('IndexedDbIndex recovery and failure modes', () => {
 		expect(index.status).toBe('disabled');
 	});
 
+	it('rejects every store operation on an aborted transaction, with no unhandled rejection', async () => {
+		// Each transaction() call mints a fresh rejected `done`, so the store's own
+		// `done.catch` observer is attached in the same tick as the rejection.
+		const double = {
+			transaction: () => ({
+				store: {
+					put: () => Promise.resolve(1),
+					delete: () => Promise.resolve(),
+					openCursor: () => Promise.resolve(null),
+				},
+				objectStore: () => ({ clear: () => Promise.resolve() }),
+				done: Promise.reject(new Error('aborted')),
+			}),
+		} as unknown as IDBPDatabase<HealerDb>;
+		const index = new IndexedDbIndex(double);
+
+		// The run itself fails on an unhandled rejection: these assertions are the proof
+		// that every `transaction.done` observer exists.
+		await expect(index.deleteBatch(['a.md'])).rejects.toThrow('aborted');
+		await expect(index.writeMeta({ schemaVersion: 1, analyzedAt: null })).rejects.toThrow('aborted');
+		await expect(index.clear()).rejects.toThrow('aborted');
+		await expect(index.loadAll()).rejects.toThrow('aborted');
+	});
+
+	it('closes a connection that arrives after the open timeout', async () => {
+		let resolveOpen: (connection: { close: () => void }) => void = () => undefined;
+		const pending = new Promise<{ close: () => void }>((resolve) => {
+			resolveOpen = resolve;
+		});
+		const open = (() => pending) as unknown as typeof openDB;
+		const log = vi.fn();
+		const lateClose = vi.fn();
+
+		await expect(openIndexDb('sgh-test-late-open', { open, log, timeoutMs: 5 })).resolves.toBeNull();
+		expect(log).toHaveBeenCalledWith('IndexedDB open timed out: continuing without persistence');
+
+		// The connection nobody waits for any more must not leak.
+		resolveOpen({ close: lateClose });
+		await vi.waitFor(() => expect(lateClose).toHaveBeenCalled());
+	});
+
 	it('never references a vault adapter and imports nothing from obsidian', () => {
 		const source = readFileSync('src/infra/indexedDbIndex.ts', 'utf8');
 		expect(source).not.toMatch(/vault\.adapter/);
