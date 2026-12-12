@@ -8,6 +8,7 @@ export default tseslint.config(
 			'main.js',
 			'dist/**',
 			'.planning/**',
+			'.gsd/**',
 			'test-vault/**',
 			'node_modules/**',
 			'eslint.config.mts',
