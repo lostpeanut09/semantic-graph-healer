@@ -120,7 +120,8 @@ interface ServiceOptions {
 	runner?: GraphRunner;
 	cache?: LruCache<string, TypedEdge[]>;
 	queue?: SerialQueue;
-	now?: () => number;
+	/** `null` omits the clock so the service's own wall-clock default is exercised. */
+	now?: (() => number) | null;
 	progressEvery?: number;
 	workerThreshold?: number;
 }
@@ -150,7 +151,7 @@ function createService(options: ServiceOptions = {}) {
 			maxBatchSize: 500,
 			persistIndex: true,
 		},
-		now: options.now ?? (() => 42),
+		...(options.now === null ? {} : { now: options.now ?? (() => 42) }),
 		progressEvery: options.progressEvery,
 	});
 	return { service, source, store, cache, queue, paths };
@@ -362,6 +363,21 @@ describe('VaultIndexService startup reconciliation', () => {
 			expect(service.getIndexState().persistence).toBe('disabled');
 			expect(result.processed).toBe(2);
 			expect(source.reads.length).toBe(2);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('stamps analyzedAt from the wall clock when no clock is injected', async () => {
+		vi.useFakeTimers();
+		try {
+			vi.setSystemTime(new Date('2026-01-02T03:04:05.000Z'));
+			const { service, source } = createService({ now: null });
+			for (const path of source.edges.keys()) source.dirty.add(path);
+
+			await service.runPass();
+
+			expect(service.getIndexState().analyzedAt).toBe(Date.parse('2026-01-02T03:04:05.000Z'));
 		} finally {
 			vi.useRealTimers();
 		}
@@ -685,6 +701,74 @@ describe('VaultIndexService failure recovery', () => {
 
 			expect(service.getIndexState().persistence).toBe('disabled');
 			expect(service.getIndexState().analyzedAt).toBe(42);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('swallows a rejected pass triggered by invalidation and runs the next one', async () => {
+		vi.useFakeTimers();
+		try {
+			const inline = new InlineGraphRunner();
+			let failed = false;
+			const runner: GraphRunner = {
+				applyDelta(delta: GraphDelta): Promise<Result<GraphStats>> {
+					if (!failed) {
+						failed = true;
+						return Promise.reject(new Error('worker crashed'));
+					}
+					return inline.applyDelta(delta);
+				},
+				stats: () => inline.stats(),
+				dispose: () => inline.dispose(),
+			};
+			const { service, source } = createService({ runner });
+
+			service.invalidate('a.md');
+			await vi.advanceTimersByTimeAsync(500);
+
+			// The rejected pass reset the running flag instead of wedging the service.
+			source.dirty.add('b.md');
+			const result = await service.runPass();
+			expect(result.processed).toBe(1);
+			expect(service.getIndexState().analyzedAt).toBe(42);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('marks persistence unavailable when the dispose flush rejects', async () => {
+		vi.useFakeTimers();
+		try {
+			const store = new MemoryStore();
+			const { service, source, queue } = createService({ store });
+			for (const path of source.edges.keys()) source.dirty.add(path);
+			await service.runPass();
+			store.failPut = new Error('connection closed');
+
+			expect(() => service.dispose()).not.toThrow();
+			await vi.advanceTimersByTimeAsync(0);
+			await queue.idle();
+
+			expect(service.getIndexState().persistence).toBe('unavailable');
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('marks persistence unavailable when the debounced persist rejects', async () => {
+		vi.useFakeTimers();
+		try {
+			const store = new MemoryStore();
+			const { service, source, queue } = createService({ store });
+			for (const path of source.edges.keys()) source.dirty.add(path);
+			await service.runPass();
+			store.failPut = new Error('connection closed');
+
+			await vi.advanceTimersByTimeAsync(2000);
+			await queue.idle();
+
+			expect(service.getIndexState().persistence).toBe('unavailable');
 		} finally {
 			vi.useRealTimers();
 		}
