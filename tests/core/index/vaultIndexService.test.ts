@@ -382,7 +382,7 @@ describe('VaultIndexService startup reconciliation', () => {
 });
 
 describe('VaultIndexService invalidation and persistence', () => {
-	it('drops the cache entry only after 500 ms and re-queues the path', async () => {
+	it('drops the cache entry only after 500 ms, re-queues the path and drains it', async () => {
 		vi.useFakeTimers();
 		try {
 			const { service, source, cache } = createService();
@@ -395,12 +395,49 @@ describe('VaultIndexService invalidation and persistence', () => {
 			expect(cache.has('a.md')).toBe(true);
 
 			await vi.advanceTimersByTimeAsync(1);
-			expect(cache.has('a.md')).toBe(false);
 
-			const readsBefore = source.reads.length;
-			const result = await service.runPass();
-			expect(result.processed).toBe(1);
-			expect(source.reads[readsBefore]).toBe('a.md');
+			// The debounced flush drops the entry, re-queues the path and a follow-up
+			// pass drains it - re-reading a.md for the second time.
+			await vi.waitFor(() =>
+				expect(source.reads.filter((path) => path === 'a.md').length).toBe(2),
+			);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('never overlaps passes when invalidations arrive during one', async () => {
+		vi.useFakeTimers();
+		try {
+			const paths = Array.from({ length: 120 }, (_, position) => `notes/${position}.md`);
+			const inline = new InlineGraphRunner();
+			let active = 0;
+			let maxActive = 0;
+			const runner: GraphRunner = {
+				async applyDelta(delta: GraphDelta): Promise<Result<GraphStats>> {
+					active += 1;
+					maxActive = Math.max(maxActive, active);
+					await Promise.resolve();
+					active -= 1;
+					return inline.applyDelta(delta);
+				},
+				stats: () => inline.stats(),
+				dispose: () => inline.dispose(),
+			};
+			const { service, source } = createService({ paths, runner });
+			for (const path of source.edges.keys()) source.dirty.add(path);
+
+			// Invalidate mid-pass: the debounce fires while the first pass is still running.
+			const running = service.runPass();
+			service.invalidate('notes/0.md');
+			await vi.advanceTimersByTimeAsync(500);
+			await running;
+
+			// One follow-up pass drains the re-queued path (its second read), never two at once.
+			await vi.waitFor(() =>
+				expect(source.reads.filter((path) => path === 'notes/0.md').length).toBe(2),
+			);
+			expect(maxActive).toBe(1);
 		} finally {
 			vi.useRealTimers();
 		}

@@ -75,6 +75,10 @@ export class VaultIndexService extends EventTarget {
 	private readonly progressEvery: number;
 	/** Terminal after {@link dispose}: an in-flight pass stops between batches, timers never rearm. */
 	private disposed = false;
+	/** True while a pass runs; invalidation never starts a second, overlapping pass. */
+	private passRunning = false;
+	/** A pass was requested while one was running: run once more when it ends. */
+	private rerunRequested = false;
 
 	constructor(private readonly deps: VaultIndexDeps) {
 		super();
@@ -169,8 +173,21 @@ export class VaultIndexService extends EventTarget {
 		}
 	}
 
-	/** Runs one pass over the drained dirty set. */
+	/** Runs one pass over the drained dirty set; a pass requested meanwhile runs right after. */
 	async runPass(): Promise<PassResult> {
+		this.passRunning = true;
+		try {
+			return await this.runPassOnce();
+		} finally {
+			this.passRunning = false;
+			if (this.rerunRequested) {
+				this.rerunRequested = false;
+				this.requestPass();
+			}
+		}
+	}
+
+	private async runPassOnce(): Promise<PassResult> {
 		const paths = new Set(this.pending);
 		this.pending.clear();
 		for (const path of this.deps.source.drainDirtyPaths()) paths.add(path);
@@ -256,7 +273,20 @@ export class VaultIndexService extends EventTarget {
 				this.pending.add(invalidated);
 			}
 			this.invalidated.clear();
+			// Without this trigger the re-queued paths would never be drained: the only
+			// other caller of runPass is start().
+			this.requestPass();
 		}, INVALIDATE_DEBOUNCE_MS);
+	}
+
+	/** Starts a pass unless one is running, in which case exactly one more runs after it. */
+	private requestPass(): void {
+		if (this.disposed) return;
+		if (this.passRunning) {
+			this.rerunRequested = true;
+			return;
+		}
+		void this.runPass().catch(() => undefined);
 	}
 
 	/** Cancels the pending persist and awaits the queued write. */
