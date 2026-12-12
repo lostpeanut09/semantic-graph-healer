@@ -221,3 +221,132 @@ describe('VaultIndexService whole-vault pass', () => {
 		}
 	});
 });
+
+describe('VaultIndexService startup reconciliation', () => {
+	it('prunes stored rows for files that no longer exist and publishes the count', async () => {
+		vi.useFakeTimers();
+		try {
+			const paths = ['a.md', 'b.md'];
+			const store = new MemoryStore();
+			store.rows.set('gone.md', rowFor('gone.md', 1, 10));
+			store.rows.set('a.md', rowFor('a.md', 1, 10));
+			store.meta = { schemaVersion: INDEX_SCHEMA_VERSION, analyzedAt: 7 };
+			const { service } = createService({ paths, store });
+
+			const result = await service.start();
+
+			expect(store.deleted.length).toBe(1);
+			expect(store.deleted[0]?.[0]).toBe('gone.md');
+			expect(store.deleted[0]?.length).toBe(1);
+			expect(store.rows.has('gone.md')).toBe(false);
+			expect(service.getIndexState().prunedCount).toBe(1);
+			expect(result.pruned).toBe(1);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('re-processes a stored row whose fingerprint changed', async () => {
+		vi.useFakeTimers();
+		try {
+			const paths = ['a.md', 'b.md'];
+			const store = new MemoryStore();
+			store.rows.set('a.md', rowFor('a.md', 999, 10));
+			store.rows.set('b.md', rowFor('b.md', 2, 11));
+			store.meta = { schemaVersion: INDEX_SCHEMA_VERSION, analyzedAt: 7 };
+			const { service, source } = createService({ paths, store });
+
+			await service.start();
+
+			expect(source.reads.length).toBe(1);
+			expect(source.reads[0]).toBe('a.md');
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('rebuilds everything when the meta is missing', async () => {
+		vi.useFakeTimers();
+		try {
+			const paths = ['a.md', 'b.md'];
+			const store = new MemoryStore();
+			store.rows.set('a.md', rowFor('a.md', 1, 10));
+			store.meta = null;
+			const { service, source } = createService({ paths, store });
+
+			await service.start();
+
+			expect(store.clears).toBe(1);
+			expect(source.reads.length).toBe(2);
+			expect(service.getIndexState().prunedCount).toBe(0);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('rebuilds everything when the stored schema version does not match', async () => {
+		vi.useFakeTimers();
+		try {
+			const paths = ['a.md'];
+			const store = new MemoryStore();
+			store.rows.set('a.md', rowFor('a.md', 1, 10));
+			store.meta = { schemaVersion: INDEX_SCHEMA_VERSION + 1, analyzedAt: 7 };
+			const { service, source } = createService({ paths, store });
+
+			await service.start();
+
+			expect(store.clears).toBe(1);
+			expect(source.reads.length).toBe(1);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('rebuilds only rows the store reported as dropped', async () => {
+		vi.useFakeTimers();
+		try {
+			const paths = ['a.md', 'b.md', 'c.md'];
+			const store = new MemoryStore();
+			paths.forEach((path, position) => store.rows.set(path, rowFor(path, position + 1, 10 + position)));
+			store.dropped = ['a.md'];
+			store.meta = { schemaVersion: INDEX_SCHEMA_VERSION, analyzedAt: 7 };
+			const { service, source } = createService({ paths, store });
+
+			await service.start();
+
+			expect(source.reads.length).toBe(1);
+			expect(source.reads[0]).toBe('a.md');
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('processes every file when the store is unavailable and reports persistence disabled', async () => {
+		vi.useFakeTimers();
+		try {
+			const paths = ['a.md', 'b.md'];
+			const { service, source } = createService({ paths, store: null });
+
+			const result = await service.start();
+
+			expect(service.getIndexState().persistence).toBe('disabled');
+			expect(result.processed).toBe(2);
+			expect(source.reads.length).toBe(2);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('publishes the worker mode derived from the file count and threshold', async () => {
+		vi.useFakeTimers();
+		try {
+			const { service } = createService({ paths: ['a.md'], workerThreshold: 1 });
+
+			await service.start();
+
+			expect(service.getIndexState().workerMode).toBe('worker');
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+});
