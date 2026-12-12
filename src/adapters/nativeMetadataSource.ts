@@ -50,6 +50,13 @@ export class NativeMetadataSource implements IMetadataSource {
 		return this.dirty;
 	}
 
+	/** Consumes the dirty set so an index pass cannot re-read the same paths forever (Pitfall 9). */
+	drainDirtyPaths(): string[] {
+		const paths = [...this.dirty];
+		this.dirty.clear();
+		return paths;
+	}
+
 	/** Register inside onLayoutReady: a vault `create` fires for every file on vault load otherwise. */
 	start(): void {
 		this.app.workspace.onLayoutReady(() => this.registerEvents());
