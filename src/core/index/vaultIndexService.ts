@@ -22,7 +22,7 @@ import {
 	type IndexState,
 } from './indexState';
 import { batchSizeFor } from './thresholds';
-import { runChunked } from './yieldToMain';
+import { runChunked, TIME_BUDGET_MS, yieldToMain } from './yieldToMain';
 
 /** One markdown file as the index sees it: path plus the fingerprint reconciliation compares. */
 export interface IndexSnapshotFile {
@@ -97,27 +97,33 @@ export class VaultIndexService extends EventTarget {
 		if (!store) {
 			// No store: the session works in memory, visibly.
 			this.state.prunedCount = 0;
-			for (const file of files) this.pending.add(file.path);
+			await this.seedPending(files);
 		} else {
 			const [{ rows, dropped }, meta] = await Promise.all([store.loadAll(), store.readMeta()]);
 			if (meta === null || meta.schemaVersion !== INDEX_SCHEMA_VERSION) {
 				// T-04-17: no trusted meta means no trusted rows - drop and rebuild.
 				await store.clear();
 				this.state.prunedCount = 0;
-				for (const file of files) this.pending.add(file.path);
+				await this.seedPending(files);
 			} else {
-				const stored = new Map(rows.map((row) => [row.path, row]));
-				const current = new Map(files.map((file) => [file.path, file]));
+				const stored = new Map<string, NoteIndexRow>();
+				await runChunked(rows, (row) => {
+					stored.set(row.path, row);
+				});
+				const current = new Map<string, IndexSnapshotFile>();
+				await runChunked(files, (file) => {
+					current.set(file.path, file);
+				});
 				const missing = [...stored.keys()].filter((path) => !current.has(path));
 				// One deleteBatch: its own transaction, never held across another await.
 				if (missing.length > 0) await store.deleteBatch(missing);
 				pruned = missing.length;
 				this.state.prunedCount = pruned;
 				for (const path of dropped) this.pending.add(path);
-				for (const [path, file] of current) {
+				await runChunked([...current], ([path, file]) => {
 					const row = stored.get(path);
 					if (!row || row.mtime !== file.mtime || row.size !== file.size) this.pending.add(path);
-				}
+				});
 				this.state.analyzedAt = meta.analyzedAt;
 			}
 			this.state.persistence = store.status;
@@ -125,6 +131,13 @@ export class VaultIndexService extends EventTarget {
 
 		const result = await this.runPass();
 		return { ...result, pruned };
+	}
+
+	/** Seeds the dirty set from every vault file in cooperative slices (INF-11). */
+	private async seedPending(files: readonly IndexSnapshotFile[]): Promise<void> {
+		await runChunked(files, (file) => {
+			this.pending.add(file.path);
+		});
 	}
 
 	/** Runs one pass over the drained dirty set. */
@@ -137,12 +150,25 @@ export class VaultIndexService extends EventTarget {
 
 		const list = [...paths];
 		const batchSize = batchSizeFor(total, this.deps.thresholds.maxBatchSize);
-		const files = new Map(this.deps.files().map((file) => [file.path, file]));
+		const files = new Map<string, IndexSnapshotFile>();
+		await runChunked(this.deps.files(), (file) => {
+			files.set(file.path, file);
+		});
 		let processed = 0;
 		let changesSince = 0;
 		let lastEmitted = 0;
+		// INF-11: one 500-note batch can finish inside runChunked's budget, so the outer
+		// loop must yield too - otherwise a 100k pass blocks the main thread for its whole
+		// duration (measured ~550 ms) even though every batch was individually small.
+		let sliceStart = performance.now();
 
 		for (let start = 0; start < list.length; start += batchSize) {
+			// Yield between batches when this slice already ran past the budget, so a
+			// long pass never blocks the main thread across its whole duration (INF-11).
+			if (performance.now() - sliceStart >= TIME_BUDGET_MS) {
+				await yieldToMain();
+				sliceStart = performance.now();
+			}
 			const slice = list.slice(start, start + batchSize);
 			const upserts: Array<{ path: string; edges: TypedEdge[] }> = [];
 			const deletes: string[] = [];
