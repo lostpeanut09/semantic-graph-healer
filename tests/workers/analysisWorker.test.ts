@@ -107,7 +107,7 @@ describe('analysis worker protocol', () => {
 		await expect(ask(target, { id: 7, kind: 'apply', payload: null })).resolves.toEqual({
 			id: 7,
 			kind: 'error',
-			error: { kind: 'vault', message: expect.stringMatching(/^sgh-analysis-worker: /) },
+			error: { kind: 'vault', message: expect.stringMatching(/^sgh-analysis-worker: /) as unknown },
 		});
 	});
 
