@@ -18,6 +18,7 @@ import {
 	INDEX_PROGRESS_EVENT,
 	INDEX_STATE_EVENT,
 	initialIndexState,
+	workerModeFor,
 	type IndexState,
 } from './indexState';
 import { batchSizeFor } from './thresholds';
@@ -83,8 +84,45 @@ export class VaultIndexService extends EventTarget {
 	}
 
 	/** Reconciles persisted rows with the current vault, then runs one pass. */
-	start(): Promise<PassResult> {
-		return this.runPass();
+	async start(): Promise<PassResult> {
+		const files = this.deps.files();
+		this.state.workerMode = workerModeFor(files.length, this.deps.thresholds.workerThreshold);
+		this.state.persistence = this.deps.store ? this.deps.store.status : 'disabled';
+		this.publish();
+
+		let pruned = 0;
+		const store = this.deps.store;
+		if (!store) {
+			// No store: the session works in memory, visibly.
+			this.state.prunedCount = 0;
+			for (const file of files) this.pending.add(file.path);
+		} else {
+			const [{ rows, dropped }, meta] = await Promise.all([store.loadAll(), store.readMeta()]);
+			if (meta === null || meta.schemaVersion !== INDEX_SCHEMA_VERSION) {
+				// T-04-17: no trusted meta means no trusted rows - drop and rebuild.
+				await store.clear();
+				this.state.prunedCount = 0;
+				for (const file of files) this.pending.add(file.path);
+			} else {
+				const stored = new Map(rows.map((row) => [row.path, row]));
+				const current = new Map(files.map((file) => [file.path, file]));
+				const missing = [...stored.keys()].filter((path) => !current.has(path));
+				// One deleteBatch: its own transaction, never held across another await.
+				if (missing.length > 0) await store.deleteBatch(missing);
+				pruned = missing.length;
+				this.state.prunedCount = pruned;
+				for (const path of dropped) this.pending.add(path);
+				for (const [path, file] of current) {
+					const row = stored.get(path);
+					if (!row || row.mtime !== file.mtime || row.size !== file.size) this.pending.add(path);
+				}
+				this.state.analyzedAt = meta.analyzedAt;
+			}
+			this.state.persistence = store.status;
+		}
+
+		const result = await this.runPass();
+		return { ...result, pruned };
 	}
 
 	/** Runs one pass over the drained dirty set. */
