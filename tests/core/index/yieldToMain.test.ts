@@ -83,4 +83,27 @@ describe('yieldToMain', () => {
 
 		await expect(pending).resolves.toBeUndefined();
 	});
+
+	it('prefers setImmediate over the clamped timer when the loop provides it', async () => {
+		vi.useFakeTimers();
+		vi.stubGlobal('scheduler', undefined);
+		const immediate = vi.fn((callback: () => void) => callback());
+		vi.stubGlobal('setImmediate', immediate);
+
+		await yieldToMain();
+
+		expect(immediate).toHaveBeenCalledTimes(1);
+	});
+
+	it('falls back to setTimeout when neither scheduler nor setImmediate exist', async () => {
+		vi.useFakeTimers();
+		vi.stubGlobal('scheduler', undefined);
+		vi.stubGlobal('setImmediate', undefined);
+
+		const pending = yieldToMain();
+		expect(vi.getTimerCount()).toBe(1);
+		await vi.advanceTimersByTimeAsync(0);
+
+		await expect(pending).resolves.toBeUndefined();
+	});
 });

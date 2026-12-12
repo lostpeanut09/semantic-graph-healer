@@ -15,12 +15,21 @@ export interface ChunkOptions {
 
 /**
  * Yields to the main thread: `scheduler.yield()` keeps the continuation at
- * boosted priority where supported (workers included); `setTimeout(0)` is the
- * portable fallback.
+ * boosted priority where supported (workers included); `setImmediate` is the
+ * next-best macrotask where a Node-style loop provides it (Electron desktop,
+ * tests) because Windows clamps `setTimeout(0)` to ~15 ms; `setTimeout(0)` is
+ * the portable fallback.
  */
 export function yieldToMain(): Promise<void> {
 	const scheduler = (globalThis as { scheduler?: { yield?: () => Promise<void> } }).scheduler;
-	return scheduler?.yield ? scheduler.yield() : new Promise((resolve) => setTimeout(resolve, 0));
+	if (scheduler?.yield) return scheduler.yield();
+	const immediate = (globalThis as { setImmediate?: (callback: () => void) => unknown }).setImmediate;
+	if (immediate) {
+		return new Promise((resolve) => {
+			immediate(resolve);
+		});
+	}
+	return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
 /**
