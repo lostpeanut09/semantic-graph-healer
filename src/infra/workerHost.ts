@@ -8,7 +8,12 @@
  * single cleanup path and the caller registers it on the plugin component.
  */
 import { toGraphError, type GraphError } from '../model/errors';
-import { parseWorkerResponse, type ParsedRequest, type ParsedResponse } from '../workers/workerProtocol';
+import {
+	parseWorkerRequest,
+	parseWorkerResponse,
+	type ParsedRequest,
+	type ParsedResponse,
+} from '../workers/workerProtocol';
 
 /** Creates the Worker for a Blob URL; tests inject a fake here. */
 export type WorkerFactory = (url: string) => Worker;
@@ -104,13 +109,21 @@ export class WorkerHost {
 		// Terminal state: an in-flight pass must not resurrect the worker after unload.
 		// eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- GraphError is a plain tagged object by design (D-03), never an Error
 		if (this.disposed) return Promise.reject({ kind: 'vault', message: ABORTED_MESSAGE });
+		// The host is the only sender, so it validates the envelope here: a malformed
+		// request is rejected exactly like a malformed response, before it can spawn a
+		// worker or consume an id.
+		const parsed = parseWorkerRequest({ ...request, id: this.nextId });
+		if (!parsed.ok) {
+			// eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- GraphError is a plain tagged object by design (D-03), never an Error
+			return Promise.reject(parsed.error);
+		}
 		const worker = this.ensure();
 		const id = this.nextId++;
 		const epoch = this.epoch;
 		return new Promise<ParsedResponse>((resolve, reject) => {
 			this.pending.set(id, { resolve, reject, epoch });
 			try {
-				worker.postMessage({ ...request, id });
+				worker.postMessage(parsed.value);
 			} catch (error) {
 				// A non-cloneable payload throws synchronously: never leave the caller pending.
 				this.pending.delete(id);
