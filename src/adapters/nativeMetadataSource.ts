@@ -1,6 +1,6 @@
 import type { App, EventRef, TAbstractFile } from 'obsidian';
 import { TFile } from 'obsidian';
-import { z } from 'zod';
+import * as z from 'zod/mini';
 import { err, ok, type Result } from '../model/errors';
 import { classifyUnresolved, type TypedEdge } from '../model/graph';
 import { cachedMetadataShapeSchema, edgeCandidateSchema } from '../model/schemas';
