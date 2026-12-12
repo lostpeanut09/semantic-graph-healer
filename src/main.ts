@@ -116,7 +116,9 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 		const adapter = this.app.vault.adapter;
 		const basePath = adapter instanceof FileSystemAdapter ? adapter.getBasePath() : '';
 		const store = this.settings.thresholds.persistIndex
-			? await openIndexDb(vaultDbName(basePath, Platform.isWin))
+			? await openIndexDb(vaultDbName(basePath, Platform.isWin), {
+					log: (message) => this.logger.warn(message),
+				})
 			: null;
 		const fileCount = this.app.vault.getMarkdownFiles().length;
 		const runner = routeGraphRunner(

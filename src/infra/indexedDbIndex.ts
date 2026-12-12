@@ -215,7 +215,12 @@ export interface OpenIndexOptions {
 	version?: number;
 	open?: typeof openDB;
 	log?: (message: string) => void;
+	/** How long to wait for the database to open before continuing without persistence. */
+	timeoutMs?: number;
 }
+
+/** Default wait for IndexedDB to open: a blocked upgrade must not stall the whole index setup. */
+export const OPEN_TIMEOUT_MS = 5000;
 
 /**
  * Opens (or creates) one vault's index database.
@@ -227,11 +232,11 @@ export async function openIndexDb(
 	name: string,
 	options: OpenIndexOptions = {},
 ): Promise<IndexedDbIndex | null> {
-	const { version = INDEX_SCHEMA_VERSION, open = openDB, log } = options;
+	const { version = INDEX_SCHEMA_VERSION, open = openDB, log, timeoutMs = OPEN_TIMEOUT_MS } = options;
 	let db: IDBPDatabase<HealerDb> | null = null;
 	let index: IndexedDbIndex | null = null;
 	try {
-		db = await open<HealerDb>(name, version, {
+		const opening = open<HealerDb>(name, version, {
 			upgrade(database, oldVersion, _newVersion, transaction) {
 				// The persisted index is derived: an incompatible shape is dropped, never migrated.
 				if (oldVersion !== 0 && oldVersion !== version) {
@@ -260,6 +265,23 @@ export async function openIndexDb(
 				index?.markUnavailable();
 			},
 		});
+		// A blocked upgrade can leave the open pending forever (another window holds the
+		// old connection): race a timeout and degrade to memory instead of stalling setup.
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const timeout = new Promise<null>((resolve) => {
+			timer = setTimeout(() => resolve(null), timeoutMs);
+		});
+		try {
+			db = await Promise.race([opening, timeout]);
+		} finally {
+			clearTimeout(timer);
+		}
+		if (db === null) {
+			log?.('IndexedDB open timed out: continuing without persistence');
+			// If the open completes after the timeout, close it: nobody else owns it.
+			opening.then((late) => late.close()).catch(() => undefined);
+			return null;
+		}
 		index = new IndexedDbIndex(db, log);
 		return index;
 	} catch {

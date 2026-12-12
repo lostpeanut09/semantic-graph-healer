@@ -171,6 +171,14 @@ describe('IndexedDbIndex recovery and failure modes', () => {
 		await expect(openIndexDb('sgh-test-open-failure', { open })).resolves.toBeNull();
 	});
 
+	it('degrades to null when a blocked open never settles', async () => {
+		const open = (() => new Promise(() => undefined)) as unknown as typeof openDB;
+		const log = vi.fn();
+
+		await expect(openIndexDb('sgh-test-open-hang', { open, log, timeoutMs: 5 })).resolves.toBeNull();
+		expect(log).toHaveBeenCalled();
+	});
+
 	it('closes on blocking, logs on blocked and disables persistence on terminated', async () => {
 		let callbacks: OpenDBCallbacks<unknown> | undefined;
 		const close = vi.fn();
