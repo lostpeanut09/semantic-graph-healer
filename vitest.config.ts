@@ -9,7 +9,7 @@ export default defineConfig({
 	test: {
 		globals: true,
 		environment: 'jsdom',
-		setupFiles: ['obsidian-test-mocks/vitest-setup'],
+		setupFiles: ['obsidian-test-mocks/vitest-setup', 'tests/setup/indexeddb.ts'],
 		include: ['tests/**/*.test.ts', 'tests/**/*.spec.ts'],
 		coverage: {
 			provider: 'v8',

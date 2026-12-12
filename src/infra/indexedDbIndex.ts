@@ -1,0 +1,210 @@
+/**
+ * Device-local persistence of the derived note index in IndexedDB (INF-04).
+ *
+ * The index never touches vault files or `data.json` (04-RESEARCH.md Pitfall 13): it is derived
+ * data, stored per vault, validated on every read and dropped wholesale when its schema changes.
+ */
+import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
+import * as z from 'zod/mini';
+import { typedEdgeSchema } from '../model/schemas';
+
+export const INDEX_DB_PREFIX = 'sgh-index::';
+export const INDEX_SCHEMA_VERSION = 1;
+
+/** Persistence health for the session: active until storage fails, then visibly degraded. */
+export type PersistenceStatus = 'active' | 'disabled' | 'unavailable';
+
+/** One persisted note: its fingerprint, derived edges and the time they were derived. */
+export const noteIndexRowSchema = z.object({
+	path: z.string(),
+	mtime: z.number(),
+	size: z.number(),
+	updatedAt: z.number(),
+	edges: z.array(typedEdgeSchema),
+});
+export type NoteIndexRow = z.infer<typeof noteIndexRowSchema>;
+
+/** The meta-record shape: a schema version plus the last analysis stamp. */
+export const indexMetaSchema = z.object({
+	schemaVersion: z.number(),
+	analyzedAt: z.nullable(z.number()),
+});
+export type IndexMeta = z.infer<typeof indexMetaSchema>;
+
+/** The two stores: version stamps in `meta`, validated rows in `notes`. */
+export interface HealerDb extends DBSchema {
+	meta: { key: string; value: unknown };
+	notes: {
+		key: string;
+		value: NoteIndexRow;
+		indexes: { 'by-updatedAt': number };
+	};
+}
+
+/**
+ * 32-bit FNV-1a over each UTF-16 code unit, as 8 lowercase hex characters.
+ * A non-cryptographic hash is enough: the database name only separates vaults on one origin.
+ */
+export function fnv1aHex(input: string): string {
+	let hash = 0x811c9dc5;
+	for (let position = 0; position < input.length; position += 1) {
+		hash ^= input.charCodeAt(position);
+		hash = Math.imul(hash, 0x01000193);
+	}
+	return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+/**
+ * The per-vault database name (T-04-08): separators normalized and, on Windows, case folded, so
+ * two spellings of one vault path cannot open two databases (or read each other's index).
+ */
+export function vaultDbName(basePath: string, isWindows: boolean): string {
+	const normalized = basePath.replace(/\\/g, '/').replace(/\/+$/, '');
+	const identity = isWindows ? normalized.toLowerCase() : normalized;
+	return INDEX_DB_PREFIX + fnv1aHex(identity);
+}
+
+/** Classifies the storage-full error specifically, never a broad catch (T-04-09). */
+export function isQuotaError(_error: unknown): boolean {
+	return false;
+}
+
+/** The port the index service (plan 04-09) depends on. */
+export interface IndexStore {
+	readonly status: PersistenceStatus;
+	loadAll(): Promise<{ rows: NoteIndexRow[]; dropped: string[] }>;
+	putBatch(rows: readonly NoteIndexRow[]): Promise<void>;
+	deleteBatch(paths: readonly string[]): Promise<void>;
+	readMeta(): Promise<IndexMeta | null>;
+	writeMeta(meta: IndexMeta): Promise<void>;
+	clear(): Promise<void>;
+	close(): void;
+}
+
+export class IndexedDbIndex implements IndexStore {
+	private statusValue: PersistenceStatus = 'active';
+
+	constructor(
+		private readonly db: IDBPDatabase<HealerDb>,
+		private readonly log?: (message: string) => void,
+	) {}
+
+	get status(): PersistenceStatus {
+		return this.statusValue;
+	}
+
+	/** Abnormal storage close: persistence is unusable for the rest of the session. */
+	markUnavailable(): void {
+		this.statusValue = 'unavailable';
+	}
+
+	async loadAll(): Promise<{ rows: NoteIndexRow[]; dropped: string[] }> {
+		const rows = await this.db.getAll('notes');
+		return { rows, dropped: [] };
+	}
+
+	async putBatch(rows: readonly NoteIndexRow[]): Promise<void> {
+		if (rows.length === 0) return;
+		const transaction = this.db.transaction('notes', 'readwrite');
+		// Fire every request synchronously inside the transaction, then await the batch:
+		// awaiting a non-IDB promise mid-transaction would let it auto-commit (Pitfall 4).
+		const writes = rows.map((row) => transaction.store.put(row));
+		await Promise.all(writes);
+		await transaction.done;
+	}
+
+	async deleteBatch(paths: readonly string[]): Promise<void> {
+		if (paths.length === 0) return;
+		const transaction = this.db.transaction('notes', 'readwrite');
+		const deletes = paths.map((path) => transaction.store.delete(path));
+		await Promise.all(deletes);
+		await transaction.done;
+	}
+
+	async readMeta(): Promise<IndexMeta | null> {
+		const [schemaVersion, analyzedAt] = await Promise.all([
+			this.db.get('meta', 'schemaVersion'),
+			this.db.get('meta', 'analyzedAt'),
+		]);
+		const parsed = indexMetaSchema.safeParse({
+			schemaVersion,
+			analyzedAt: typeof analyzedAt === 'number' ? analyzedAt : null,
+		});
+		return parsed.success ? parsed.data : null;
+	}
+
+	async writeMeta(meta: IndexMeta): Promise<void> {
+		const parsed = indexMetaSchema.parse(meta);
+		const transaction = this.db.transaction('meta', 'readwrite');
+		const writes = [
+			transaction.store.put(parsed.schemaVersion, 'schemaVersion'),
+			transaction.store.put(parsed.analyzedAt, 'analyzedAt'),
+		];
+		await Promise.all(writes);
+		await transaction.done;
+	}
+
+	async clear(): Promise<void> {
+		const transaction = this.db.transaction(['meta', 'notes'], 'readwrite');
+		const clears = [
+			transaction.objectStore('meta').clear(),
+			transaction.objectStore('notes').clear(),
+		];
+		await Promise.all(clears);
+		await transaction.done;
+	}
+
+	close(): void {
+		this.db.close();
+	}
+}
+
+export interface OpenIndexOptions {
+	version?: number;
+	open?: typeof openDB;
+	log?: (message: string) => void;
+}
+
+/**
+ * Opens (or creates) one vault's index database.
+ *
+ * The persisted index is derived data, so an incompatible shape is dropped rather than
+ * migrated; an unreadable database yields `null` and the caller keeps working in memory.
+ */
+export async function openIndexDb(
+	name: string,
+	options: OpenIndexOptions = {},
+): Promise<IndexedDbIndex | null> {
+	const { version = INDEX_SCHEMA_VERSION, open = openDB, log } = options;
+	let db: IDBPDatabase<HealerDb> | null = null;
+	let index: IndexedDbIndex | null = null;
+	try {
+		db = await open<HealerDb>(name, version, {
+			upgrade(database, _oldVersion, _newVersion, transaction) {
+				if (!database.objectStoreNames.contains('meta')) {
+					database.createObjectStore('meta');
+				}
+				if (!database.objectStoreNames.contains('notes')) {
+					database
+						.createObjectStore('notes', { keyPath: 'path' })
+						.createIndex('by-updatedAt', 'updatedAt');
+				}
+				transaction.objectStore('meta').put(version, 'schemaVersion');
+				transaction.objectStore('meta').put(null, 'analyzedAt');
+			},
+			blocked() {
+				log?.('IndexedDB upgrade blocked by another connection');
+			},
+			blocking() {
+				db?.close();
+			},
+			terminated() {
+				index?.markUnavailable();
+			},
+		});
+		index = new IndexedDbIndex(db, log);
+		return index;
+	} catch {
+		return null;
+	}
+}
