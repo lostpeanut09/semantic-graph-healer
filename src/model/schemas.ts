@@ -60,6 +60,11 @@ export const settingsSchema = z.object({
 	thresholds: section({
 		minLinkDensity: z.catch(z.number(), 0.1),
 		maxOrphanLinks: z.catch(z.number(), 5),
+		// INF-11: 04-CONTEXT.md locks 2000 / 500 / true; tests/settings.test.ts pins these
+		// defaults to SMALL_VAULT_CUTOFF and MAX_BATCH_SIZE in src/core/index/thresholds.ts.
+		workerThreshold: z.catch(z.number(), 2000),
+		maxBatchSize: z.catch(z.number(), 500),
+		persistIndex: z.catch(z.boolean(), true),
 	}),
 });
 

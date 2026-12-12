@@ -83,6 +83,32 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 						});
 				},
 			},
+			{
+				// INF-11: the adaptive routing thresholds are user-tunable; 2000 / 500 / true are
+				// the locked defaults (04-CONTEXT.md) and the routing module reads the same values.
+				name: 'Worker threshold',
+				desc: 'Note count at or above which analysis runs in the worker',
+				control: {
+					type: 'number',
+					key: 'worker-threshold',
+				},
+			},
+			{
+				name: 'Max batch size',
+				desc: 'Maximum notes per worker message during a pass',
+				control: {
+					type: 'number',
+					key: 'max-batch-size',
+				},
+			},
+			{
+				name: 'Persist index',
+				desc: 'Keep the analysis index in this device\u2019s IndexedDB across reloads',
+				control: {
+					type: 'toggle',
+					key: 'persist-index',
+				},
+			},
 		];
 	}
 
@@ -100,6 +126,12 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 				return s.ai.model;
 			case 'ai-secret':
 				return s.ai.apiKeySecretId ?? '';
+			case 'worker-threshold':
+				return s.thresholds.workerThreshold;
+			case 'max-batch-size':
+				return s.thresholds.maxBatchSize;
+			case 'persist-index':
+				return s.thresholds.persistIndex;
 			default:
 				return undefined;
 		}
@@ -152,6 +184,22 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 				}
 				break;
 			}
+			case 'worker-threshold': {
+				// T-04-15: a hand-edited data.json (or a bad control payload) must never reach the
+				// scheduling math - only a finite, non-negative number is accepted, rounded.
+				if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return;
+				next.thresholds.workerThreshold = Math.round(value);
+				break;
+			}
+			case 'max-batch-size': {
+				if (typeof value !== 'number' || !Number.isFinite(value)) return;
+				next.thresholds.maxBatchSize = Math.min(2000, Math.max(1, Math.round(value)));
+				break;
+			}
+			case 'persist-index':
+				if (typeof value !== 'boolean') return;
+				next.thresholds.persistIndex = value;
+				break;
 			default:
 				// An unhandled key must not rewrite data.json.
 				return;
