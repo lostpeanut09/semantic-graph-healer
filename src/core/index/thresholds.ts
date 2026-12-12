@@ -38,3 +38,16 @@ export function routeGraphRunner(
 		? factories.createWorker()
 		: factories.createInline();
 }
+
+/** Maximum notes per worker message; the cap the batch scaling never exceeds. */
+export const MAX_BATCH_SIZE = 500;
+
+/**
+ * Notes per batch for a vault of `noteCount` notes.
+ * Placeholder: not yet scaled by node count - always returns the cap, so the
+ * RED run fails on the planned floor assertions.
+ */
+export function batchSizeFor(noteCount: number, maxBatchSize = MAX_BATCH_SIZE): number {
+	void noteCount;
+	return maxBatchSize;
+}
