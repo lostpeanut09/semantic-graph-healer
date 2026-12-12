@@ -541,6 +541,23 @@ describe('VaultIndexService failure recovery', () => {
 		}
 	});
 
+	it('marks persistence unavailable on a non-quota write failure', async () => {
+		vi.useFakeTimers();
+		try {
+			const store = new MemoryStore();
+			store.failPut = new Error('connection closed');
+			const { service, source } = createService({ store });
+			for (const path of source.edges.keys()) source.dirty.add(path);
+
+			await service.runPass();
+			await expect(service.flush()).rejects.toThrow('connection closed');
+
+			expect(service.getIndexState().persistence).toBe('unavailable');
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it('disables persistence on a quota error without stopping the pass', async () => {
 		vi.useFakeTimers();
 		try {

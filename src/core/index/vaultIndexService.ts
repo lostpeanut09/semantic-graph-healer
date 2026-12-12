@@ -335,9 +335,11 @@ export class VaultIndexService extends EventTarget {
 					await store.writeMeta({ schemaVersion: INDEX_SCHEMA_VERSION, analyzedAt });
 				}
 			} catch (error) {
-				if (!isQuotaError(error)) throw error;
-				this.state.persistence = 'disabled';
+				// Every failure stays visible: quota disables persistence, anything else
+				// (closed connection, constraint error) marks it unavailable.
+				this.state.persistence = isQuotaError(error) ? 'disabled' : 'unavailable';
 				this.publish();
+				if (!isQuotaError(error)) throw error;
 			}
 		});
 	}
