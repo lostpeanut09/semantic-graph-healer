@@ -4,6 +4,8 @@
  * dependency-free so its inlined text fits the bundle budget (research A4).
  */
 import { toGraphError } from '../model/errors';
+import { createAnalysisState, handleRequest } from './analysisCore';
+import type { ParsedRequest } from './workerProtocol';
 
 // The WebWorker lib is not in tsconfig's `lib`; declare the slice we use.
 interface WorkerScope {
@@ -14,6 +16,7 @@ interface WorkerScope {
 const WORKER_NAME = 'sgh-analysis-worker';
 
 const scope = self as unknown as WorkerScope;
+const state = createAnalysisState();
 
 /** Serializes any thrown value into the protocol's error envelope. */
 function errorEnvelope(id: number, cause: unknown): {
@@ -30,7 +33,7 @@ scope.onmessage = (event: MessageEvent) => {
 	const envelope = event.data as { id?: unknown } | null;
 	const id = typeof envelope?.id === 'number' ? envelope.id : 0;
 	try {
-		scope.postMessage({ id, kind: 'ok', stats: { nodes: 0, edges: 0, unresolved: 0 } });
+		scope.postMessage(handleRequest(state, event.data as ParsedRequest));
 	} catch (cause) {
 		scope.postMessage(errorEnvelope(id, cause));
 	}
