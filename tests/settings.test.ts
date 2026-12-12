@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { Plugin, SecretComponent, Setting, type SettingGroup } from 'obsidian';
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import { SemanticGraphHealerSettingTab } from '../src/settings';
+import { MAX_BATCH_SIZE, SMALL_VAULT_CUTOFF } from '../src/core/index/thresholds';
 import { AI_PROVIDER_KEY_ID, KeychainService } from '../src/services/keychainService';
 import { AI_PROVIDERS, DEFAULT_SETTINGS, parseJsonSafe, settingsSchema, type PluginSettings } from '../src/types';
 import { createConfiguredApp, createManifest } from './conftest';
@@ -143,6 +144,52 @@ describe('parseJsonSafe / settingsSchema', () => {
 		});
 	});
 
+	describe('adaptive threshold validation (INF-11)', () => {
+		it('defaults the worker threshold, batch size and persistence leaves', () => {
+			const thresholds = parse({ ai: {}, diagnostics: {} }).thresholds;
+			expect(thresholds.workerThreshold).toBe(2000);
+			expect(thresholds.maxBatchSize).toBe(500);
+			expect(thresholds.persistIndex).toBe(true);
+		});
+
+		it('locks the full thresholds default shape', () => {
+			expect(DEFAULT_SETTINGS.thresholds).toEqual({
+				minLinkDensity: 0.1,
+				maxOrphanLinks: 5,
+				workerThreshold: 2000,
+				maxBatchSize: 500,
+				persistIndex: true,
+			});
+		});
+
+		it('keeps the thresholds defaults in agreement with the routing constants', () => {
+			expect(DEFAULT_SETTINGS.thresholds.workerThreshold).toBe(SMALL_VAULT_CUTOFF);
+			expect(DEFAULT_SETTINGS.thresholds.maxBatchSize).toBe(MAX_BATCH_SIZE);
+		});
+
+		it('falls back per leaf for malformed adaptive thresholds while valid siblings survive', () => {
+			const thresholds = parse({
+				ai: {},
+				diagnostics: {},
+				thresholds: { workerThreshold: 'big', maxBatchSize: 300, persistIndex: 'yes' },
+			}).thresholds;
+			expect(thresholds.workerThreshold).toBe(2000);
+			expect(thresholds.maxBatchSize).toBe(300);
+			expect(thresholds.persistIndex).toBe(true);
+		});
+
+		it('falls back per leaf for NaN thresholds and a non-boolean persist value', () => {
+			const thresholds = parse({
+				ai: {},
+				diagnostics: {},
+				thresholds: { workerThreshold: NaN, maxBatchSize: NaN, persistIndex: 1 },
+			}).thresholds;
+			expect(thresholds.workerThreshold).toBe(2000);
+			expect(thresholds.maxBatchSize).toBe(500);
+			expect(thresholds.persistIndex).toBe(true);
+		});
+	});
+
 	describe('unknown keys (future-version fields)', () => {
 		it('strips a future field instead of rejecting the object', () => {
 			const result = parse({ ai: {}, diagnostics: {}, thresholds: {}, futureField: 1 });
@@ -235,6 +282,44 @@ describe('control persistence (WR-06, WR-07)', () => {
 		await tab.setControlValue('ai-enabled', true);
 		await tab.setControlValue('ai-endpoint', 'http://x:1');
 		expect(DEFAULT_SETTINGS).toEqual(snapshot);
+	});
+
+	it('displays and persists the adaptive threshold controls', async () => {
+		const { plugin, tab } = makeTab({
+			ai: {},
+			diagnostics: {},
+			thresholds: { workerThreshold: 3000, maxBatchSize: 250, persistIndex: false },
+			futureField: 1,
+		});
+		expect(tab.getControlValue('worker-threshold')).toBe(3000);
+		expect(tab.getControlValue('max-batch-size')).toBe(250);
+		expect(tab.getControlValue('persist-index')).toBe(false);
+
+		await tab.setControlValue('worker-threshold', 2500.4);
+		await tab.setControlValue('max-batch-size', 5000);
+		await tab.setControlValue('persist-index', true);
+
+		const settings = plugin.settings as PluginSettings;
+		expect(settings.thresholds.workerThreshold).toBe(2500);
+		expect(settings.thresholds.maxBatchSize).toBe(2000);
+		expect(settings.thresholds.persistIndex).toBe(true);
+		const persisted = plugin.data__ as { thresholds: PluginSettings['thresholds']; futureField: number };
+		expect(persisted.thresholds.workerThreshold).toBe(2500);
+		expect(persisted.thresholds.maxBatchSize).toBe(2000);
+		expect(persisted.thresholds.persistIndex).toBe(true);
+		expect(persisted.futureField).toBe(1);
+	});
+
+	it('rejects malformed adaptive threshold control values without writing', async () => {
+		const { plugin, tab } = makeTab({ ai: {}, diagnostics: {}, thresholds: {} });
+		const save = vi.spyOn(plugin, 'saveData');
+		await tab.setControlValue('worker-threshold', -1);
+		await tab.setControlValue('worker-threshold', 'big');
+		await tab.setControlValue('worker-threshold', NaN);
+		await tab.setControlValue('max-batch-size', Infinity);
+		await tab.setControlValue('max-batch-size', '500');
+		await tab.setControlValue('persist-index', 'yes');
+		expect(save).not.toHaveBeenCalled();
 	});
 });
 
@@ -359,6 +444,9 @@ describe('declared control surface', () => {
 			'ai-provider': { input: 'openai', expected: 'openai' },
 			'ai-endpoint': { input: 'http://x:1', expected: 'http://x:1' },
 			'ai-model': { input: 'm1', expected: 'm1' },
+			'worker-threshold': { input: 3000, expected: 3000 },
+			'max-batch-size': { input: 250, expected: 250 },
+			'persist-index': { input: false, expected: false },
 		};
 		expect(controls.map((control) => control.key).filter((key) => !(key in samples))).toEqual([]);
 		const supported = new Set(['toggle', 'dropdown', 'text', 'textarea', 'number', 'file', 'folder', 'slider', 'color']);
