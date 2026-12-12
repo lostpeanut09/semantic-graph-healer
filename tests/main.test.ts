@@ -6,6 +6,7 @@ import { VaultIndexService } from '../src/core/index/vaultIndexService';
 import { vaultDbName } from '../src/infra/indexedDbIndex';
 import { WorkerHost } from '../src/infra/workerHost';
 import { AI_PROVIDER_KEY_ID } from '../src/services/keychainService';
+import { HealerLogger } from '../src/services/logger';
 import { createManifest } from './conftest';
 
 /**
@@ -261,6 +262,17 @@ describe('SemanticGraphHealerPlugin', () => {
 			});
 
 			expect(() => plugin.onunload()).not.toThrow();
+		});
+
+		it('logs a failing index pass instead of leaving an unhandled rejection', async () => {
+			const { app, plugin } = setup({ thresholds: { persistIndex: false } });
+			const error = vi.spyOn(HealerLogger.prototype, 'error');
+			vi.spyOn(VaultIndexService.prototype, 'start').mockRejectedValueOnce(new Error('boom'));
+
+			await plugin.onload();
+			app.workspace.setLayoutReady__();
+
+			await vi.waitFor(() => expect(error).toHaveBeenCalledWith(expect.stringContaining('boom')));
 		});
 	});
 });
