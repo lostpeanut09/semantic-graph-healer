@@ -71,3 +71,65 @@ describe('WorkerHost', () => {
 		host.dispose();
 	});
 });
+
+describe('WorkerHost dispose', () => {
+	it('rejects every pending request, terminating and revoking exactly once', async () => {
+		const { host, fake, revokeObjectUrl } = makeHost();
+		const first = host.request({ kind: 'ping', payload: null });
+		const second = host.request({ kind: 'stats', payload: null });
+
+		host.dispose();
+		host.dispose();
+
+		await expect(first).rejects.toEqual({ kind: 'vault', message: 'worker disposed' });
+		await expect(second).rejects.toEqual({ kind: 'vault', message: 'worker disposed' });
+		expect(fake.terminated).toBe(1);
+		expect(revokeObjectUrl).toHaveBeenCalledTimes(1);
+	});
+
+	it('drops a late response from the previous epoch', async () => {
+		const { host, fake } = makeHost();
+		const pending = host.request({ kind: 'ping', payload: null });
+
+		host.dispose();
+		// The old worker answers after dispose: nothing may resolve.
+		expect(() => fake.emit({ id: 1, kind: 'ok', stats: ZERO_STATS })).not.toThrow();
+		await expect(pending).rejects.toEqual({ kind: 'vault', message: 'worker disposed' });
+	});
+
+	it('spawns a fresh worker and URL after dispose', async () => {
+		const workers: FakeWorker[] = [];
+		const urls = ['blob:first', 'blob:second'];
+		const host = new WorkerHost({
+			source: 'sgh-analysis-worker',
+			create: (url) => {
+				const worker = new FakeWorker(url);
+				workers.push(worker);
+				return worker as unknown as Worker;
+			},
+			createObjectUrl: () => urls.shift() ?? 'blob:extra',
+			revokeObjectUrl: vi.fn(),
+		});
+
+		void host.request({ kind: 'ping', payload: null }).catch(() => undefined);
+		host.dispose();
+		const after = host.request({ kind: 'ping', payload: null });
+
+		expect(workers).toHaveLength(2);
+		expect(workers[1]?.url).toBe('blob:second');
+		workers[1]?.emit({ id: 2, kind: 'ok', stats: ZERO_STATS });
+		await expect(after).resolves.toMatchObject({ id: 2, kind: 'ok' });
+		host.dispose();
+	});
+
+	it('rejects every pending request with a vault error on worker error', async () => {
+		const { host, fake } = makeHost();
+		const first = host.request({ kind: 'ping', payload: null });
+		const second = host.request({ kind: 'stats', payload: null });
+
+		fake.fail('boom');
+
+		await expect(first).rejects.toEqual({ kind: 'vault', message: 'boom' });
+		await expect(second).rejects.toEqual({ kind: 'vault', message: 'boom' });
+	});
+});

@@ -1,6 +1,22 @@
 import { defineConfig } from 'vitest/config';
 
+/**
+ * Resolves the esbuild-only `?worker-source` specifier to an inert literal so
+ * tests importing src/main.ts never hit the bundler plugin.
+ */
+const workerSourceStub = {
+	name: 'worker-source-stub',
+	enforce: 'pre' as const,
+	resolveId(id: string) {
+		return id.endsWith('?worker-source') ? '\0worker-source-stub' : null;
+	},
+	load(id: string) {
+		return id === '\0worker-source-stub' ? 'export default "sgh-analysis-worker";' : null;
+	},
+};
+
 export default defineConfig({
+	plugins: [workerSourceStub],
 	resolve: {
 		alias: {
 			obsidian: '/tests/obsidian.ts',

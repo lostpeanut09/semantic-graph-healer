@@ -1,6 +1,6 @@
 {
 	"$schema": "https://tomnr.github.io/knip/docs/schema.json",
-	"entry": ["src/main.ts"],
+	"entry": ["src/main.ts", "src/workers/analysis.worker.ts"],
 	"project": ["src/**/*.ts"],
 	"ignoreDependencies": [
 		"^@types/*",

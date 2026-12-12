@@ -1,11 +1,13 @@
 import { Plugin } from 'obsidian';
 import { NativeMetadataSource } from './adapters/nativeMetadataSource';
 import { buildCommands } from './commands';
+import { WorkerHost } from './infra/workerHost';
 import { CapabilityMatrix } from './services/capabilityMatrix';
 import { KeychainService, migrateApiKeyToKeychain, sanitizeApiKeySecretId } from './services/keychainService';
 import { createPluginLogger, type HealerLogger } from './services/logger';
 import { SemanticGraphHealerSettingTab } from './settings';
 import { DEFAULT_SETTINGS, parseJsonSafe, settingsSchema, type PluginSettings } from './types';
+import { ANALYSIS_WORKER_SOURCE } from './workers/workerSource';
 
 /**
  * Plugin entry point: parses persisted settings at the boundary, wires the keychain, logger,
@@ -23,6 +25,8 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 	// layout-ready; `dirtyPaths` is already a public getter on the adapter.
 	metadataSource!: NativeMetadataSource;
 	private capabilityMatrix!: CapabilityMatrix;
+	// The single owner of the analysis worker; registered for dispose on unload.
+	workerHost!: WorkerHost;
 
 	override async onload() {
 		this.settings = parseJsonSafe(await this.loadData(), settingsSchema, DEFAULT_SETTINGS);
@@ -45,6 +49,10 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 		}
 		this.metadataSource = new NativeMetadataSource(this.app, (ref) => this.registerEvent(ref));
 		this.capabilityMatrix = new CapabilityMatrix(this.app);
+		// INF-01: one cleanup path - Component.register runs dispose on unload, which
+		// terminates the worker, revokes its Blob URL and rejects pending requests.
+		this.workerHost = new WorkerHost({ source: ANALYSIS_WORKER_SOURCE });
+		this.register(() => this.workerHost.dispose());
 		this.addSettingTab(new SemanticGraphHealerSettingTab(this.app, this, this.keychain));
 		for (const cmd of buildCommands(this.capabilityMatrix)) {
 			this.addCommand(cmd);
