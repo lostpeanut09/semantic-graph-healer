@@ -43,11 +43,11 @@ export function routeGraphRunner(
 export const MAX_BATCH_SIZE = 500;
 
 /**
- * Notes per batch for a vault of `noteCount` notes.
- * Placeholder: not yet scaled by node count - always returns the cap, so the
- * RED run fails on the planned floor assertions.
+ * Notes per batch for a vault of `noteCount` notes: one per 200 notes, floored
+ * at 50 and capped by `maxBatchSize`. Non-finite and negative counts clamp to
+ * the floor, so the function is total for any number.
  */
 export function batchSizeFor(noteCount: number, maxBatchSize = MAX_BATCH_SIZE): number {
-	void noteCount;
-	return maxBatchSize;
+	const scaled = Number.isFinite(noteCount) ? Math.ceil(noteCount / 200) : 50;
+	return Math.min(maxBatchSize, Math.max(50, scaled));
 }
