@@ -1,7 +1,8 @@
 /**
  * The `{id, kind, payload}` protocol between the host and the analysis worker.
- * The host validates both directions with zod/mini before anything crosses the
- * boundary (T-04-05); the worker bundle itself never imports zod (A4).
+ * The host validates worker responses with zod/mini before consuming them
+ * (T-04-05); requests are built by the host itself, so the worker trusts what it
+ * receives, and the worker bundle never imports zod (A4).
  */
 import * as z from 'zod/mini';
 import { err, ok, type GraphError, type Result } from '../model/errors';
