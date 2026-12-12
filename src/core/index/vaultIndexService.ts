@@ -70,8 +70,8 @@ export class VaultIndexService extends EventTarget {
 	private pendingRows: NoteIndexRow[] = [];
 	/** Paths deleted from the graph, persisted in the same debounced write as the upserts. */
 	private pendingDeletes: string[] = [];
-	private persistTimer: ReturnType<typeof setTimeout> | null = null;
-	private invalidateTimer: ReturnType<typeof setTimeout> | null = null;
+	private persistTimer: number | null = null;
+	private invalidateTimer: number | null = null;
 	private readonly invalidated = new Set<string>();
 	private readonly now: () => number;
 	private readonly progressEvery: number;
@@ -284,8 +284,8 @@ export class VaultIndexService extends EventTarget {
 	invalidate(path: string): void {
 		if (this.disposed) return;
 		this.invalidated.add(path);
-		if (this.invalidateTimer !== null) clearTimeout(this.invalidateTimer);
-		this.invalidateTimer = setTimeout(() => {
+		if (this.invalidateTimer !== null) window.clearTimeout(this.invalidateTimer);
+		this.invalidateTimer = window.setTimeout(() => {
 			this.invalidateTimer = null;
 			for (const invalidated of this.invalidated) {
 				this.deps.cache.delete(invalidated);
@@ -311,7 +311,7 @@ export class VaultIndexService extends EventTarget {
 	/** Cancels the pending persist and awaits the queued write. */
 	flush(): Promise<void> {
 		if (this.persistTimer !== null) {
-			clearTimeout(this.persistTimer);
+			window.clearTimeout(this.persistTimer);
 			this.persistTimer = null;
 		}
 		return this.writePending();
@@ -321,11 +321,11 @@ export class VaultIndexService extends EventTarget {
 	dispose(): void {
 		this.disposed = true;
 		if (this.invalidateTimer !== null) {
-			clearTimeout(this.invalidateTimer);
+			window.clearTimeout(this.invalidateTimer);
 			this.invalidateTimer = null;
 		}
 		if (this.persistTimer !== null) {
-			clearTimeout(this.persistTimer);
+			window.clearTimeout(this.persistTimer);
 			this.persistTimer = null;
 		}
 		void this.flush().catch(() => undefined);
@@ -338,8 +338,8 @@ export class VaultIndexService extends EventTarget {
 		}
 		this.pendingRows.push(...rows);
 		this.pendingDeletes.push(...deletes);
-		if (this.persistTimer !== null) clearTimeout(this.persistTimer);
-		this.persistTimer = setTimeout(() => {
+		if (this.persistTimer !== null) window.clearTimeout(this.persistTimer);
+		this.persistTimer = window.setTimeout(() => {
 			this.persistTimer = null;
 			void this.writePending().catch(() => undefined);
 		}, PERSIST_DEBOUNCE_MS);

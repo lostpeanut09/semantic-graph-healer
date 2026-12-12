@@ -267,14 +267,14 @@ export async function openIndexDb(
 		});
 		// A blocked upgrade can leave the open pending forever (another window holds the
 		// old connection): race a timeout and degrade to memory instead of stalling setup.
-		let timer: ReturnType<typeof setTimeout> | undefined;
+		let timer: number | undefined;
 		const timeout = new Promise<null>((resolve) => {
-			timer = setTimeout(() => resolve(null), timeoutMs);
+			timer = window.setTimeout(() => resolve(null), timeoutMs);
 		});
 		try {
 			db = await Promise.race([opening, timeout]);
 		} finally {
-			clearTimeout(timer);
+			window.clearTimeout(timer);
 		}
 		if (db === null) {
 			log?.('IndexedDB open timed out: continuing without persistence');

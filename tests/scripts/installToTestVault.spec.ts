@@ -11,6 +11,7 @@ type InstallResult = { status: 'copied' | 'skipped'; target: string; files: stri
 
 type Deploy = {
 	REPO_ROOT: string;
+	DEFAULT_CONFIG_DIR: string;
 	resolvePluginTargetDir: (options?: {
 		root?: string;
 		pluginId?: string;
@@ -19,7 +20,7 @@ type Deploy = {
 	installToTestVault: (options?: { root?: string; quiet?: boolean }) => InstallResult;
 };
 
-const { REPO_ROOT, resolvePluginTargetDir, installToTestVault } = rawDeploy as unknown as Deploy;
+const { REPO_ROOT, DEFAULT_CONFIG_DIR, resolvePluginTargetDir, installToTestVault } = rawDeploy as unknown as Deploy;
 
 const REPO_ROOT_FROM_TEST = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -41,20 +42,20 @@ type FixtureOptions = { main?: boolean; styles?: boolean; id?: string };
 function pluginFixture({ main = true, styles = true, id = 'semantic-graph-healer' }: FixtureOptions = {}) {
 	const root = tempDir();
 	const vault = join(root, 'test-vault');
-	mkdirSync(join(vault, '.obsidian', 'plugins'), { recursive: true });
+	mkdirSync(join(vault, DEFAULT_CONFIG_DIR, 'plugins'), { recursive: true });
 	writeFileSync(
 		join(root, 'manifest.json'),
 		JSON.stringify({ id, name: 'Semantic Graph Healer', version: '1.0.0' }),
 	);
 	if (main) writeFileSync(join(root, 'main.js'), '/* bundle */');
 	if (styles) writeFileSync(join(root, 'styles.css'), '/* styles */');
-	return { root, vault, target: join(vault, '.obsidian', 'plugins', id) };
+	return { root, vault, target: join(vault, DEFAULT_CONFIG_DIR, 'plugins', id) };
 }
 
 describe('resolvePluginTargetDir', () => {
-	it('joins the plugin id under test-vault/.obsidian/plugins by default', () => {
+	it('joins the plugin id under the test vault plugins folder by default', () => {
 		expect(resolvePluginTargetDir({ root: 'C:\\dev\\repo', pluginId: 'semantic-graph-healer', env: {} })).toBe(
-			join('C:\\dev\\repo', 'test-vault', '.obsidian', 'plugins', 'semantic-graph-healer'),
+			join('C:\\dev\\repo', 'test-vault', DEFAULT_CONFIG_DIR, 'plugins', 'semantic-graph-healer'),
 		);
 	});
 
@@ -64,7 +65,7 @@ describe('resolvePluginTargetDir', () => {
 			pluginId: 'semantic-graph-healer',
 			env: {},
 		});
-		expect(target.endsWith(join('test-vault', '.obsidian', 'plugins', 'semantic-graph-healer'))).toBe(true);
+		expect(target.endsWith(join('test-vault', DEFAULT_CONFIG_DIR, 'plugins', 'semantic-graph-healer'))).toBe(true);
 		expect(target).not.toContain('//');
 	});
 
@@ -105,7 +106,7 @@ describe('installToTestVault', () => {
 		writeFileSync(join(root, 'main.js'), '/* bundle */');
 		expect(installToTestVault({ root, quiet: true })).toEqual({
 			status: 'skipped',
-			target: join(root, 'test-vault', '.obsidian', 'plugins', 'semantic-graph-healer'),
+			target: join(root, 'test-vault', DEFAULT_CONFIG_DIR, 'plugins', 'semantic-graph-healer'),
 			files: [],
 		});
 	});
@@ -173,7 +174,7 @@ describe('worktree safety', () => {
 		expect(result.status).toBe(0);
 		const printed = result.stdout.trim();
 		expect(printed).toBe(
-			join(REPO_ROOT_FROM_TEST, 'test-vault', '.obsidian', 'plugins', 'semantic-graph-healer'),
+			join(REPO_ROOT_FROM_TEST, 'test-vault', DEFAULT_CONFIG_DIR, 'plugins', 'semantic-graph-healer'),
 		);
 		expect(printed.startsWith(cwd)).toBe(false);
 	});

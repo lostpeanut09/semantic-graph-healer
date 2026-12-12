@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+// @ts-expect-error -- untyped ESM build script, intentionally outside the TS project
+import { DEFAULT_CONFIG_DIR } from '../scripts/install-to-test-vault.mjs';
 
 const root = process.cwd();
 const readme = join(root, 'README.md');
@@ -39,7 +41,7 @@ describe('README.md compliance', () => {
 		const c = readFileSync(readme, 'utf8');
 		expect(c).toMatch(/hot.?reload/i);
 		expect(c).toContain('npm run deploy');
-		expect(c).toContain('test-vault/.obsidian/plugins/semantic-graph-healer');
+		expect(c).toContain(`test-vault/${DEFAULT_CONFIG_DIR}/plugins/semantic-graph-healer`);
 		expect(c).toContain('TEST_VAULT_PLUGIN_DIR');
 	});
 

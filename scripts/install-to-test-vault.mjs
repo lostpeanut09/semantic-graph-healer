@@ -13,6 +13,12 @@ export const REPO_ROOT = path.resolve(SCRIPT_DIR, '..');
 /** The artifacts Obsidian needs at the plugin root. */
 const ARTIFACTS = ['main.js', 'manifest.json', 'styles.css'];
 
+/**
+ * Obsidian's default configuration folder name. `Vault#configDir` is authoritative at runtime
+ * (the user can override it), so this is only the default the deploy layout assumes.
+ */
+export const DEFAULT_CONFIG_DIR = '.obsidian';
+
 export class DeployError extends Error {
 	constructor(message) {
 		super(message);
@@ -46,7 +52,7 @@ function assertPluginId(pluginId) {
 export function resolvePluginTargetDir({ root = REPO_ROOT, pluginId, env = process.env } = {}) {
 	assertPluginId(pluginId);
 	if (env.TEST_VAULT_PLUGIN_DIR) return env.TEST_VAULT_PLUGIN_DIR;
-	return path.join(root, 'test-vault', '.obsidian', 'plugins', pluginId);
+	return path.join(root, 'test-vault', DEFAULT_CONFIG_DIR, 'plugins', pluginId);
 }
 
 function readManifest(root) {

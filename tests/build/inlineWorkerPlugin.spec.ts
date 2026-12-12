@@ -9,9 +9,9 @@ import { join } from 'node:path';
 // asserts at import time. Align both globals with Node's realm first.
 const nodeUint8ArrayProto: unknown = Object.getPrototypeOf(Object.getPrototypeOf(Buffer.from('')));
 const NodeUint8Array = (nodeUint8ArrayProto as { constructor: Uint8ArrayConstructor }).constructor;
-globalThis.TextEncoder = NodeTextEncoder;
-globalThis.TextDecoder = NodeTextDecoder;
-globalThis.Uint8Array = NodeUint8Array;
+window.TextEncoder = NodeTextEncoder;
+window.TextDecoder = NodeTextDecoder;
+window.Uint8Array = NodeUint8Array;
 const { build } = await import('esbuild');
 const { inlineWorkerPlugin } = await import('../../scripts/inlineWorkerPlugin.mjs');
 

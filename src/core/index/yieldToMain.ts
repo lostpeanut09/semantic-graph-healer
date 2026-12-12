@@ -21,15 +21,15 @@ export interface ChunkOptions {
  * the portable fallback.
  */
 export function yieldToMain(): Promise<void> {
-	const scheduler = (globalThis as { scheduler?: { yield?: () => Promise<void> } }).scheduler;
+	const scheduler = (window as unknown as { scheduler?: { yield?: () => Promise<void> } }).scheduler;
 	if (scheduler?.yield) return scheduler.yield();
-	const immediate = (globalThis as { setImmediate?: (callback: () => void) => unknown }).setImmediate;
+	const immediate = (window as unknown as { setImmediate?: (callback: () => void) => unknown }).setImmediate;
 	if (immediate) {
 		return new Promise((resolve) => {
 			immediate(resolve);
 		});
 	}
-	return new Promise((resolve) => setTimeout(resolve, 0));
+	return new Promise((resolve) => window.setTimeout(resolve, 0));
 }
 
 /**
