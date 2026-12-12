@@ -216,6 +216,21 @@ describe('IndexedDbIndex recovery and failure modes', () => {
 		expect(index.status).toBe('disabled');
 	});
 
+	it('propagates a transaction commit rejection instead of swallowing it', async () => {
+		const quota = new DOMException('full at commit', 'QuotaExceededError');
+		const stubDb = {
+			transaction: () => ({
+				store: { put: () => Promise.resolve('ok') },
+				// Every write resolves, but the transaction itself aborts at commit.
+				done: Promise.reject(quota),
+			}),
+		} as unknown as IDBPDatabase<HealerDb>;
+		const index = new IndexedDbIndex(stubDb);
+
+		await expect(index.putBatch([row('a.md', 1)])).rejects.toBe(quota);
+		expect(index.status).toBe('disabled');
+	});
+
 	it('never references a vault adapter and imports nothing from obsidian', () => {
 		const source = readFileSync('src/infra/indexedDbIndex.ts', 'utf8');
 		expect(source).not.toMatch(/vault\.adapter/);

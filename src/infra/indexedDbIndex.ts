@@ -113,6 +113,10 @@ export class IndexedDbIndex implements IndexStore {
 		const rows: NoteIndexRow[] = [];
 		const dropped: string[] = [];
 		const transaction = this.db.transaction('notes', 'readwrite');
+		// Observe `done` from the start: when a cursor request rejects first, `done`
+		// rejects with the abort reason too - an unhandled rejection without this.
+		const done = transaction.done;
+		done.catch(() => undefined);
 		let cursor = await transaction.store.openCursor();
 		while (cursor) {
 			const parsed = noteIndexRowSchema.safeParse(cursor.value);
@@ -127,7 +131,7 @@ export class IndexedDbIndex implements IndexStore {
 			}
 			cursor = await cursor.continue();
 		}
-		await transaction.done;
+		await done;
 		return { rows, dropped };
 	}
 
@@ -138,8 +142,12 @@ export class IndexedDbIndex implements IndexStore {
 			// Fire every request synchronously inside the transaction, then await the batch:
 			// awaiting a non-IDB promise mid-transaction would let it auto-commit (Pitfall 4).
 			const writes = rows.map((row) => transaction.store.put(row));
+			// `done` rejects with the abort reason when a write rejects first; keep it
+			// observed so that rejection is never unhandled, while still awaiting it.
+			const done = transaction.done;
+			done.catch(() => undefined);
 			await Promise.all(writes);
-			await transaction.done;
+			await done;
 		} catch (error) {
 			// Quota exhaustion must stay visible (T-04-09): disable persistence, then rethrow.
 			if (isQuotaError(error)) {
@@ -154,8 +162,10 @@ export class IndexedDbIndex implements IndexStore {
 		if (paths.length === 0) return;
 		const transaction = this.db.transaction('notes', 'readwrite');
 		const deletes = paths.map((path) => transaction.store.delete(path));
+		const done = transaction.done;
+		done.catch(() => undefined);
 		await Promise.all(deletes);
-		await transaction.done;
+		await done;
 	}
 
 	async readMeta(): Promise<IndexMeta | null> {
@@ -177,8 +187,10 @@ export class IndexedDbIndex implements IndexStore {
 			transaction.store.put(parsed.schemaVersion, 'schemaVersion'),
 			transaction.store.put(parsed.analyzedAt, 'analyzedAt'),
 		];
+		const done = transaction.done;
+		done.catch(() => undefined);
 		await Promise.all(writes);
-		await transaction.done;
+		await done;
 	}
 
 	async clear(): Promise<void> {
@@ -187,8 +199,10 @@ export class IndexedDbIndex implements IndexStore {
 			transaction.objectStore('meta').clear(),
 			transaction.objectStore('notes').clear(),
 		];
+		const done = transaction.done;
+		done.catch(() => undefined);
 		await Promise.all(clears);
-		await transaction.done;
+		await done;
 	}
 
 	close(): void {
