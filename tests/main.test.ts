@@ -87,6 +87,27 @@ describe('SemanticGraphHealerPlugin', () => {
 				expect(plugin.settings.ai.apiKeySecretId).toBe(AI_PROVIDER_KEY_ID);
 			});
 
+			it('persists an encrypted fallback record when the credential store is unavailable', async () => {
+				const { app, plugin } = setup({ ai: { apiKey: 'sk-fallback' } });
+				const setSecret = vi.spyOn(app.secretStorage, 'setSecret').mockImplementation(() => {
+					throw new Error('Secure storage is not available.');
+				});
+				try {
+					await plugin.onload();
+				} finally {
+					setSecret.mockRestore();
+				}
+
+				const persisted = (plugin as unknown as DataPlugin).data__ as {
+					ai: { apiKey?: string; fallbackKeys: Record<string, string>; fallbackSeed: string | null };
+				};
+				// T-04-31: the plaintext key is gone and the device-local record carries it.
+				expect(persisted.ai.apiKey).toBeUndefined();
+				expect(persisted.ai.fallbackKeys[AI_PROVIDER_KEY_ID]).toMatch(/^sghk1:/);
+				expect(persisted.ai.fallbackSeed).not.toBeNull();
+				expect(JSON.stringify(persisted)).not.toContain('sk-fallback');
+			});
+
 			it('writes nothing for an empty reference', async () => {
 				const { plugin } = setup({ ai: {} });
 				const save = vi.spyOn(plugin, 'saveData');
@@ -291,6 +312,23 @@ describe('SemanticGraphHealerPlugin', () => {
 			});
 
 			expect(() => plugin.onunload()).not.toThrow();
+		});
+
+		it('still closes the index database when the flush rejects', async () => {
+			const dbName = vaultDbName('/mock-vault', Platform.isWin);
+			await deleteDb(dbName);
+			const { app, plugin } = setup();
+			const close = vi.spyOn(IndexedDbIndex.prototype, 'close');
+
+			plugin.load();
+			app.workspace.setLayoutReady__();
+			await vi.waitFor(() => expect(plugin.indexService?.getIndexState().analyzedAt).not.toBeNull());
+
+			vi.spyOn(VaultIndexService.prototype, 'flush').mockRejectedValue(new Error('storage gone'));
+
+			// T-04-32: the rejection is observed by the registered catch chain, never unhandled.
+			expect(() => plugin.unload()).not.toThrow();
+			await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1));
 		});
 
 		it('logs a failing index pass instead of leaving an unhandled rejection', async () => {
