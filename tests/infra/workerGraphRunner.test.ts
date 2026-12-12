@@ -43,4 +43,22 @@ describe('WorkerGraphRunner', () => {
 			error: { kind: 'vault', message: 'worker disposed' },
 		});
 	});
+
+	it('delegates dispose to the host once and stays terminal', async () => {
+		const { runner, fake } = makeRunner();
+		// A request first: the host creates the worker lazily, so dispose has something to terminate.
+		const inFlight = runner.stats();
+		runner.dispose();
+		expect(fake.terminated).toBe(1);
+		await expect(inFlight).resolves.toEqual({
+			ok: false,
+			error: { kind: 'vault', message: 'worker disposed' },
+		});
+		await expect(runner.stats()).resolves.toEqual({
+			ok: false,
+			error: { kind: 'vault', message: 'worker disposed' },
+		});
+		runner.dispose();
+		expect(fake.terminated).toBe(1);
+	});
 });
