@@ -2,6 +2,7 @@
  * The visible index state: one shape the index service publishes and the UI reads,
  * plus the pure derivations over it (worker mode, one-time notice, status text).
  */
+import { shouldUseWorker } from './thresholds';
 
 /**
  * How the persisted index is doing this session; mirrors `PersistenceStatus` from the
@@ -50,8 +51,7 @@ export function initialIndexState(): IndexState {
 
 /** The worker mode for a vault of `noteCount` notes at the given threshold. */
 export function workerModeFor(noteCount: number, workerThreshold?: number): WorkerMode {
-	// Placeholder: strict comparison until the routing is wired.
-	return noteCount > (workerThreshold ?? 2000) ? 'worker' : 'inline';
+	return shouldUseWorker(noteCount, workerThreshold) ? 'worker' : 'inline';
 }
 
 /** Whether the one-time worker-mode Notice should fire for this state. */
@@ -61,7 +61,12 @@ export function shouldNotifyWorkerMode(state: IndexState, alreadyNotified: boole
 
 /** Human-readable status line: "analyzed at HH:MM, N changes since" or the never-analyzed form. */
 export function formatIndexStatus(state: IndexState): string {
-	return state.analyzedAt === null
-		? 'Index not analyzed yet'
-		: `analyzed at ${new Date(state.analyzedAt).toLocaleTimeString()}, ${state.changesSince} changes since`;
+	// T-04-16: never invent a timestamp - analyzedAt is null until a pass completed.
+	if (state.analyzedAt === null) return 'Index not analyzed yet';
+	const time = new Date(state.analyzedAt);
+	const hh = String(time.getHours()).padStart(2, '0');
+	const mm = String(time.getMinutes()).padStart(2, '0');
+	const pruned = state.prunedCount > 0 ? `, ${state.prunedCount} pruned` : '';
+	const persistence = state.persistence === 'active' ? '' : ' (persistence disabled)';
+	return `analyzed at ${hh}:${mm}, ${state.changesSince} changes since${pruned}${persistence}`;
 }
