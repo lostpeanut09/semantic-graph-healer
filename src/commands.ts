@@ -28,3 +28,13 @@ export function buildCommands(
 		},
 	];
 }
+
+/** RED stub: the command exists, but it neither runs the pass nor notifies anyone yet. */
+export function buildDetectionCommand(
+	run: () => Promise<string>,
+	notify: (message: string) => void = (message) => new Notice(message),
+): Command {
+	void run;
+	void notify;
+	return { id: 'sgh-detection', name: 'Detection', callback: () => undefined };
+}

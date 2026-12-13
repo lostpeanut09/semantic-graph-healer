@@ -1,6 +1,6 @@
 import { App, Notice } from 'obsidian';
 import { describe, expect, it, vi } from 'vitest';
-import { buildCommands } from '../src/commands';
+import { buildCommands, buildDetectionCommand } from '../src/commands';
 import { CapabilityMatrix } from '../src/services/capabilityMatrix';
 import { createConfiguredApp } from './conftest';
 
@@ -86,6 +86,49 @@ describe('buildCommands', () => {
 			expect(message.startsWith('Semantic Graph Healer: ')).toBe(true);
 			expect(message).toContain('diagnostics failed (vault)');
 			expect(message).toContain('boom');
+		});
+	});
+
+	describe('detection command', () => {
+		it('registers the detection command with its documented id and name', () => {
+			const command = buildDetectionCommand(async () => 'done', vi.fn());
+
+			expect(command.id).toBe('sgh-run-detection');
+			expect(command.name).toBe('Run detection (full pass)');
+		});
+
+		it('notifies the summary a successful run returns', async () => {
+			const notify = vi.fn();
+			const command = buildDetectionCommand(async () => 'Detection: 3 findings across 5 notes', notify);
+
+			command.callback?.();
+
+			await vi.waitFor(() =>
+				expect(notify).toHaveBeenCalledWith('Detection: 3 findings across 5 notes'),
+			);
+		});
+
+		it('notifies a failure line instead of throwing when the run rejects', async () => {
+			const notify = vi.fn();
+			const command = buildDetectionCommand(async () => {
+				throw new Error('worker died');
+			}, notify);
+
+			expect(() => command.callback?.()).not.toThrow();
+
+			await vi.waitFor(() => expect(notify).toHaveBeenCalledTimes(1));
+			const message = notify.mock.calls[0]?.[0] as string;
+			expect(message).toContain('detection failed');
+			expect(message).toContain('worker died');
+		});
+
+		it('surfaces the not-ready message when the pipeline has not started', async () => {
+			const notify = vi.fn();
+			const command = buildDetectionCommand(async () => 'Detection is not ready yet', notify);
+
+			command.callback?.();
+
+			await vi.waitFor(() => expect(notify).toHaveBeenCalledWith('Detection is not ready yet'));
 		});
 	});
 });
