@@ -1,11 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import {
+	detectionOptionsSchema,
+	detectionReportSchema,
 	graphDeltaSchema,
 	graphStatsSchema,
+	noteFactsSchema,
 	parseWorkerRequest,
 	parseWorkerResponse,
 	WORKER_PROTOCOL_VERSION,
 } from '../../src/workers/workerProtocol';
+import type { DetectionReport } from '../../src/core/detection/types';
+import type { NoteFacts } from '../../src/model/noteFacts';
 import type { TypedEdge } from '../../src/model/graph';
 
 const edge: TypedEdge = {
@@ -20,9 +25,48 @@ const edge: TypedEdge = {
 
 const delta = { upserts: [{ path: 'a.md', edges: [edge] }], deletes: [] };
 
+const facts: NoteFacts = {
+	path: 'a.md',
+	name: 'a',
+	folder: '',
+	tags: ['topic'],
+	frontmatter: { multiValueKeys: [{ key: 'aliases', values: ['A'] }], scalars: { title: 'A' } },
+	mtime: 42,
+};
+
+const report: DetectionReport = {
+	findings: [
+		{
+			id: 'orphan:a.md',
+			kind: 'orphan',
+			confidence: 0.9,
+			notes: ['a.md'],
+			explanation: 'This note has no resolved links to or from another note.',
+			suggestion: { kind: 'reconnect-orphan', payload: { note: 'a.md' } },
+		},
+	],
+	health: { connectivity: 0.5, linkIntegrity: 1, structure: 0.75, freshness: 1, densityBand: 'sparse' },
+	metrics: [{ path: 'a.md', inDegree: 0, outDegree: 0, degree: 0, community: null }],
+	summary: {
+		notes: 1,
+		edges: 0,
+		unresolved: 0,
+		maxInDegree: 0,
+		maxOutDegree: 0,
+		communityCount: 0,
+		density: 0,
+		densityBand: 'sparse',
+	},
+	canvas: { canvases: 0, parsed: 0, skipped: [], danglingEdges: 0, findings: [] },
+	generatedAt: 1234,
+	graph: { nodes: 1, edges: 0, unresolved: 0 },
+	factCoverage: { notesWithFacts: 1, totalNotes: 1 },
+	detectorErrors: [],
+};
+
 describe('worker protocol schemas', () => {
 	it('exports a versioned protocol', () => {
-		expect(WORKER_PROTOCOL_VERSION).toBe(1);
+		expect(WORKER_PROTOCOL_VERSION).toBe(2);
 	});
 
 	it('accepts a well-formed graph delta', () => {
@@ -31,6 +75,42 @@ describe('worker protocol schemas', () => {
 
 	it('accepts well-formed graph stats', () => {
 		expect(graphStatsSchema.safeParse({ nodes: 1, edges: 1, unresolved: 0 }).success).toBe(true);
+	});
+
+	it('accepts well-formed note facts', () => {
+		expect(noteFactsSchema.safeParse(facts).success).toBe(true);
+	});
+
+	it('rejects a note fact without a path', () => {
+		const pathless = {
+			name: 'a',
+			folder: '',
+			tags: [],
+			frontmatter: { multiValueKeys: [], scalars: {} },
+			mtime: 1,
+		};
+		expect(noteFactsSchema.safeParse(pathless).success).toBe(false);
+	});
+
+	it('accepts a detection options object with every field optional', () => {
+		expect(detectionOptionsSchema.safeParse({}).success).toBe(true);
+		expect(detectionOptionsSchema.safeParse({ cycleScope: 'folder', now: 5 }).success).toBe(true);
+	});
+
+	it('rejects an unknown detection option value', () => {
+		expect(detectionOptionsSchema.safeParse({ cycleScope: 'galaxy' }).success).toBe(false);
+	});
+
+	it('accepts a complete detection report', () => {
+		expect(detectionReportSchema.safeParse(report).success).toBe(true);
+	});
+
+	it('rejects a detection report whose finding is malformed', () => {
+		const broken = {
+			...report,
+			findings: [{ ...report.findings[0], confidence: 'high' }],
+		};
+		expect(detectionReportSchema.safeParse(broken).success).toBe(false);
 	});
 });
 
@@ -55,6 +135,61 @@ describe('parseWorkerRequest', () => {
 		}
 		expect(result.value.payload.upserts).toHaveLength(1);
 		expect(result.value.payload.upserts[0]?.path).toBe('a.md');
+	});
+
+	it('still parses a v1-shaped apply request (the v2 union is additive)', () => {
+		const result = parseWorkerRequest({ id: 3, kind: 'apply', payload: delta });
+		expect(result.ok).toBe(true);
+	});
+
+	it('parses a facts request carrying valid facts', () => {
+		const result = parseWorkerRequest({ id: 5, kind: 'facts', payload: { notes: [facts] } });
+		expect(result.ok).toBe(true);
+		if (!result.ok || result.value.kind !== 'facts') {
+			throw new Error('expected a parsed facts request');
+		}
+		expect(result.value.payload.notes).toHaveLength(1);
+		expect(result.value.payload.notes[0]?.path).toBe('a.md');
+	});
+
+	it('rejects a facts request whose note is missing its path', () => {
+		const result = parseWorkerRequest({
+			id: 5,
+			kind: 'facts',
+			payload: { notes: [{ tags: [], mtime: 1 }] },
+		});
+		expect(result.ok).toBe(false);
+		if (result.ok) return;
+		expect(result.error.kind).toBe('parse');
+	});
+
+	it('parses a detect request with an empty options object', () => {
+		const result = parseWorkerRequest({ id: 6, kind: 'detect', payload: { options: {} } });
+		expect(result.ok).toBe(true);
+		if (!result.ok || result.value.kind !== 'detect') {
+			throw new Error('expected a parsed detect request');
+		}
+		expect(result.value.payload.options).toEqual({});
+	});
+
+	it('parses a detect request carrying options values', () => {
+		const result = parseWorkerRequest({
+			id: 6,
+			kind: 'detect',
+			payload: { options: { cycleScope: 'folder', now: 9 } },
+		});
+		expect(result.ok).toBe(true);
+		if (!result.ok || result.value.kind !== 'detect') {
+			throw new Error('expected a parsed detect request');
+		}
+		expect(result.value.payload.options).toEqual({ cycleScope: 'folder', now: 9 });
+	});
+
+	it('rejects a detect request with a non-object payload', () => {
+		const result = parseWorkerRequest({ id: 6, kind: 'detect', payload: 'now' });
+		expect(result.ok).toBe(false);
+		if (result.ok) return;
+		expect(result.error.kind).toBe('parse');
 	});
 
 	it('rejects a non-number id', () => {
@@ -85,6 +220,13 @@ describe('parseWorkerRequest', () => {
 		if (result.ok) return;
 		expect(result.error.kind).toBe('parse');
 	});
+
+	it('rejects a malformed request envelope', () => {
+		const result = parseWorkerRequest({ kind: 'stats', payload: null });
+		expect(result.ok).toBe(false);
+		if (result.ok) return;
+		expect(result.error.kind).toBe('parse');
+	});
 });
 
 describe('parseWorkerResponse', () => {
@@ -99,6 +241,33 @@ describe('parseWorkerResponse', () => {
 	it('rejects an ok response without stats', () => {
 		const result = parseWorkerResponse({ id: 3, kind: 'ok' });
 		expect(result.ok).toBe(false);
+	});
+
+	it('parses a detected response carrying a complete report', () => {
+		expect(parseWorkerResponse({ id: 9, kind: 'detected', report })).toEqual({
+			ok: true,
+			value: { id: 9, kind: 'detected', report },
+		});
+	});
+
+	it('rejects a detected response without a report', () => {
+		const result = parseWorkerResponse({ id: 9, kind: 'detected' });
+		expect(result.ok).toBe(false);
+		if (result.ok) return;
+		expect(result.error.kind).toBe('parse');
+		if (result.error.kind !== 'parse') return;
+		expect(result.error.issues).toContain('detected response requires report');
+	});
+
+	it('rejects a detected response whose report is malformed', () => {
+		const result = parseWorkerResponse({
+			id: 9,
+			kind: 'detected',
+			report: { ...report, graph: 'many' },
+		});
+		expect(result.ok).toBe(false);
+		if (result.ok) return;
+		expect(result.error.kind).toBe('parse');
 	});
 
 	it('parses an error response carrying a message', () => {

@@ -28,6 +28,18 @@ export const graphStatsSchema = z.object({
 	unresolved: z.number(),
 });
 
+// RED stubs (05-08 Task 1): deliberately wrong-value schemas so the new tests
+// import and fail on their planned assertions instead of a module load error.
+// The GREEN commit replaces every one of them with the real v2 schema.
+/** RED stub: the real note-facts schema is written in GREEN. */
+export const noteFactsSchema = z.object({ path: z.string() });
+
+/** RED stub: accepts anything until GREEN narrows it to the option fields. */
+export const detectionOptionsSchema = z.unknown();
+
+/** RED stub: accepts anything until GREEN validates the report shape. */
+export const detectionReportSchema = z.unknown();
+
 /** The request envelope; `payload` is validated per kind below. */
 export const workerRequestSchema = z.object({
 	id: z.number(),
