@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
 	applyDelta,
+	applyFactsToState,
 	createAnalysisState,
 	graphStats,
 	handleRequest,
 } from '../../src/workers/analysisCore';
+import type { NoteFacts } from '../../src/model/noteFacts';
 import type { TypedEdge } from '../../src/model/graph';
 
 const edge = (over: Partial<TypedEdge> = {}): TypedEdge => ({
@@ -15,6 +17,16 @@ const edge = (over: Partial<TypedEdge> = {}): TypedEdge => ({
 	linktext: 'b',
 	provenance: 'body',
 	resolved: true,
+	...over,
+});
+
+const facts = (path: string, over: Partial<NoteFacts> = {}): NoteFacts => ({
+	path,
+	name: path.replace(/\.md$/, ''),
+	folder: '',
+	tags: [],
+	frontmatter: { multiValueKeys: [], scalars: {} },
+	mtime: 1,
 	...over,
 });
 
@@ -97,5 +109,73 @@ describe('analysis core', () => {
 			payload: { upserts: [{ path: 'a.md', edges: [edge()] }], deletes: [] },
 		});
 		expect(response).toEqual({ id: 9, kind: 'ok', stats: { nodes: 1, edges: 1, unresolved: 0 } });
+	});
+});
+
+describe('analysis core facts and detection', () => {
+	it('applies facts beside the adjacency maps without moving the counters', () => {
+		const state = createAnalysisState();
+		applyDelta(state, { upserts: [{ path: 'a.md', edges: [edge()] }], deletes: [] });
+		const before = graphStats(state);
+
+		expect(applyFactsToState(state, [facts('a.md')])).toEqual(before);
+		expect(state.noteFacts.size).toBe(1);
+	});
+
+	it('re-applying the same facts is idempotent and last write wins', () => {
+		const state = createAnalysisState();
+		applyFactsToState(state, [facts('a.md'), facts('a.md', { tags: ['moc'] })]);
+		applyFactsToState(state, [facts('a.md', { tags: ['moc'] })]);
+
+		expect(state.noteFacts.size).toBe(1);
+		expect(state.noteFacts.get('a.md')?.tags).toEqual(['moc']);
+	});
+
+	it('handleRequest applies a facts batch and reports unchanged stats', () => {
+		const state = createAnalysisState();
+		applyDelta(state, { upserts: [{ path: 'a.md', edges: [edge()] }], deletes: [] });
+		const response = handleRequest(state, {
+			id: 10,
+			kind: 'facts',
+			payload: { notes: [facts('a.md', { tags: ['topic'] })] },
+		});
+
+		expect(response).toEqual({ id: 10, kind: 'ok', stats: { nodes: 1, edges: 1, unresolved: 0 } });
+		expect(state.noteFacts.get('a.md')?.tags).toEqual(['topic']);
+	});
+
+	it('answers a detect request with an orphan report over the indexed graph', () => {
+		const state = createAnalysisState();
+		applyDelta(state, { upserts: [{ path: 'lonely.md', edges: [] }], deletes: [] });
+
+		const response = handleRequest(state, { id: 3, kind: 'detect', payload: { options: {} } });
+		expect(response.kind).toBe('detected');
+		if (response.kind !== 'detected') return;
+		expect(response.report.findings.map((finding) => finding.kind)).toContain('orphan');
+		expect(response.report.graph).toEqual(graphStats(state));
+		expect(response.report.detectorErrors).toEqual([]);
+	});
+
+	it('keeps facts in the state so a detect sees them', () => {
+		const state = createAnalysisState();
+		applyDelta(state, {
+			upserts: [
+				{ path: 'moc.md', edges: [edge({ source: 'moc.md', target: 'child.md' })] },
+				{ path: 'child.md', edges: [] },
+			],
+			deletes: [],
+		});
+		applyFactsToState(state, [facts('moc.md', { tags: ['moc'] })]);
+
+		const response = handleRequest(state, {
+			id: 4,
+			kind: 'detect',
+			payload: { options: { now: 5 } },
+		});
+		if (response.kind !== 'detected') throw new Error('expected a detected response');
+		expect(response.report.factCoverage).toEqual({ notesWithFacts: 1, totalNotes: 2 });
+		// An injected clock stamp wins over the wall clock, keeping reports reproducible.
+		expect(response.report.generatedAt).toBe(5);
+		expect(state.noteFacts.has('moc.md')).toBe(true);
 	});
 });
