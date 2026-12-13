@@ -98,6 +98,34 @@ describe('sanitizeFrontmatter', () => {
 		});
 	});
 
+	it('redacts secret-shaped keys in both scalar and list form', () => {
+		const facts = sanitizeFrontmatter({
+			apiKey: ['sk-array-secret', 'sk-second'],
+			tokens: ['t1'],
+			aliases: ['a'],
+		});
+		expect(facts.multiValueKeys).toEqual([
+			{ key: 'aliases', values: ['a'] },
+			{ key: 'apiKey', values: ['[redacted]'] },
+			{ key: 'tokens', values: ['[redacted]'] },
+		]);
+		expect(JSON.stringify(facts)).not.toContain('sk-array-secret');
+		expect(JSON.stringify(facts)).not.toContain('t1');
+	});
+
+	it('truncates key names so a huge key cannot cross the boundary', () => {
+		const facts = sanitizeFrontmatter({ ['k'.repeat(5000)]: 'v' });
+		const keys = Object.keys(facts.scalars);
+		expect(keys).toHaveLength(1);
+		expect(keys[0]).toHaveLength(FACT_LIMITS.maxStringLength);
+	});
+
+	it('dedupes entries whose truncated keys collide', () => {
+		const shared = 'z'.repeat(FACT_LIMITS.maxStringLength);
+		const facts = sanitizeFrontmatter({ [`${shared}-a`]: '1', [`${shared}-b`]: '2' });
+		expect(Object.keys(facts.scalars)).toEqual([shared]);
+	});
+
 	it('returns a prototype-free scalar record', () => {
 		const facts = sanitizeFrontmatter({ a: 'x' });
 		expect(Object.getPrototypeOf(facts.scalars)).toBeNull();

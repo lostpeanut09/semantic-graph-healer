@@ -54,6 +54,9 @@ const isPrimitive = (value: unknown): value is string | number | boolean =>
  * Turns untrusted frontmatter into at most {@link FACT_LIMITS.maxKeys} allow-listed
  * entries: primitive scalars become strings, primitive arrays become multi-value
  * entries, and everything else (nested objects, arrays of objects, null) is dropped.
+ * Keys are truncated to {@link FACT_LIMITS.maxStringLength}; keys matching the
+ * secret pattern have both their scalar and their list values replaced by
+ * `[redacted]` so no raw value ever crosses the worker boundary.
  * Dangerous keys are skipped before they are read; the scalar record has no prototype.
  */
 export function sanitizeFrontmatter(raw: unknown): FrontmatterFacts {
@@ -64,24 +67,33 @@ export function sanitizeFrontmatter(raw: unknown): FrontmatterFacts {
 	}
 	const record = raw as Record<string, unknown>;
 	let kept = 0;
-	for (const key of Object.keys(record).sort(compareCodeUnits)) {
+	const seen = new Set<string>();
+	for (const rawKey of Object.keys(record).sort(compareCodeUnits)) {
 		if (kept >= FACT_LIMITS.maxKeys) break;
 		// Checked before the read: a dangerous key is never even looked up.
-		if (DANGEROUS_KEYS.has(key) || key === 'position') continue;
-		const value = record[key];
+		if (DANGEROUS_KEYS.has(rawKey) || rawKey === 'position') continue;
+		// The key crosses the worker boundary too: bound it first, then dedupe on the
+		// bounded form so two long keys sharing a prefix cannot produce duplicate entries.
+		const key = rawKey.slice(0, FACT_LIMITS.maxStringLength);
+		if (seen.has(key)) continue;
+		// Tested on the bounded key only: the pattern is linear but must stay O(200).
+		const secretShaped = SECRET_KEY_PATTERN.test(key);
+		const value = record[rawKey];
 		if (Array.isArray(value)) {
-			const values = value
-				.slice(0, FACT_LIMITS.maxValuesPerKey)
-				.filter(isPrimitive)
-				.map((item) => String(item).slice(0, FACT_LIMITS.maxStringLength));
+			const values = secretShaped
+				? ['[redacted]']
+				: value
+						.slice(0, FACT_LIMITS.maxValuesPerKey)
+						.filter(isPrimitive)
+						.map((item) => String(item).slice(0, FACT_LIMITS.maxStringLength));
 			if (values.length > 0) {
+				seen.add(key);
 				multiValueKeys.push({ key, values });
 				kept += 1;
 			}
 		} else if (isPrimitive(value)) {
-			scalars[key] = SECRET_KEY_PATTERN.test(key)
-				? '[redacted]'
-				: String(value).slice(0, FACT_LIMITS.maxStringLength);
+			seen.add(key);
+			scalars[key] = secretShaped ? '[redacted]' : String(value).slice(0, FACT_LIMITS.maxStringLength);
 			kept += 1;
 		}
 	}
