@@ -1,6 +1,6 @@
 import { Notice } from 'obsidian';
 import type { Command } from 'obsidian';
-import { withErrorBoundary } from './model/errors';
+import { toGraphError, withErrorBoundary } from './model/errors';
 import type { CapabilityMatrix } from './services/capabilityMatrix';
 
 /**
@@ -29,12 +29,27 @@ export function buildCommands(
 	];
 }
 
-/** RED stub: the command exists, but it neither runs the pass nor notifies anyone yet. */
+/**
+ * The full detection pass as a command. The notifier is injectable so tests assert the
+ * text without the DOM, and the async run is bounded: a rejection notifies a failure line
+ * instead of escaping as an unhandled rejection into Obsidian's dispatcher (T-05-19).
+ */
 export function buildDetectionCommand(
 	run: () => Promise<string>,
 	notify: (message: string) => void = (message) => new Notice(message),
 ): Command {
-	void run;
-	void notify;
-	return { id: 'sgh-detection', name: 'Detection', callback: () => undefined };
+	return {
+		id: 'sgh-run-detection',
+		name: 'Run detection (full pass)',
+		callback: () => {
+			void run().then(
+				(message) => notify(message),
+				(cause: unknown) => {
+					const error = toGraphError(cause);
+					const detail = error.kind === 'vault' ? `: ${error.message}` : '';
+					notify(`Semantic Graph Healer: detection failed (${error.kind})${detail}`);
+				},
+			);
+		},
+	};
 }

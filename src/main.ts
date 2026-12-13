@@ -1,6 +1,7 @@
 import { FileSystemAdapter, Notice, Platform, Plugin } from 'obsidian';
+import { NativeCanvasSource } from './adapters/nativeCanvasSource';
 import { NativeMetadataSource } from './adapters/nativeMetadataSource';
-import { buildCommands } from './commands';
+import { buildCommands, buildDetectionCommand } from './commands';
 import {
 	INDEX_PROGRESS_EVENT,
 	INDEX_STATE_EVENT,
@@ -11,13 +12,16 @@ import {
 import { InlineGraphRunner } from './core/index/inlineGraphRunner';
 import { routeGraphRunner } from './core/index/thresholds';
 import { VaultIndexService } from './core/index/vaultIndexService';
+import type { DetectionReport } from './core/detection/types';
 import { openIndexDb, vaultDbName, type IndexStore } from './infra/indexedDbIndex';
 import { LruCache } from './infra/lruCache';
 import { SerialQueue } from './infra/serialQueue';
 import { WorkerGraphRunner } from './infra/workerGraphRunner';
 import { WorkerHost } from './infra/workerHost';
 import type { TypedEdge } from './model/graph';
+import type { GraphRunner } from './ports/graphEngine';
 import { CapabilityMatrix } from './services/capabilityMatrix';
+import { DETECTION_REPORT_EVENT, DetectionService } from './services/detectionService';
 import { KeychainService, migrateApiKeyToKeychain, sanitizeApiKeySecretId } from './services/keychainService';
 import { createPluginLogger, type HealerLogger } from './services/logger';
 import { SemanticGraphHealerSettingTab } from './settings';
@@ -44,6 +48,11 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 	workerHost!: WorkerHost;
 	// Public so the lifecycle guard can observe the pipeline the plugin owns.
 	indexService!: VaultIndexService;
+	// The routed runner shared by the index pass and detection: one graph, one route.
+	private graphRunner!: GraphRunner;
+	private canvasSource!: NativeCanvasSource;
+	// Null until layout ready builds the pipeline; the command reports that state.
+	private detectionService: DetectionService | null = null;
 	private indexCache!: LruCache<string, TypedEdge[]>;
 	private indexQueue!: SerialQueue;
 	// Kept so onunload can close the connection after the last write settles.
@@ -90,6 +99,15 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 		for (const cmd of buildCommands(this.capabilityMatrix)) {
 			this.addCommand(cmd);
 		}
+		this.addCommand(
+			buildDetectionCommand(async () => {
+				if (!this.detectionService) return 'Detection is not ready yet';
+				const result = await this.detectionService.run();
+				return result.ok
+					? `Detection: ${result.value.findings.length} findings across ${result.value.graph.nodes} notes`
+					: `Detection failed (${result.error.kind})`;
+			}),
+		);
 		this.app.workspace.onLayoutReady(() => {
 			this.metadataSource.start();
 			this.capabilityMatrix.evaluate();
@@ -132,7 +150,7 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 		this.indexStore = store;
 		const fileCount = this.app.vault.getMarkdownFiles().length;
 		this.workerModeNoteCount = fileCount;
-		const runner = routeGraphRunner(
+		this.graphRunner = routeGraphRunner(
 			fileCount,
 			{
 				createInline: () => new InlineGraphRunner(),
@@ -149,7 +167,7 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 				})),
 			source: this.metadataSource,
 			store,
-			runner,
+			runner: this.graphRunner,
 			cache: this.indexCache,
 			queue: this.indexQueue,
 			thresholds: this.settings.thresholds,
@@ -159,6 +177,19 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 		);
 		this.indexService.addEventListener(INDEX_PROGRESS_EVENT, (event) => {
 			this.app.workspace.trigger(INDEX_PROGRESS_EVENT, (event as CustomEvent<IndexProgress>).detail);
+		});
+		// Detection reuses the same routed runner and index service; the service waits for
+		// the index to idle and publishes its report app-wide for later phases to consume.
+		this.canvasSource = new NativeCanvasSource(this.app);
+		this.detectionService = new DetectionService({
+			runner: this.graphRunner,
+			source: this.metadataSource,
+			canvas: this.canvasSource,
+			index: this.indexService,
+			files: () => this.app.vault.getMarkdownFiles().map((file) => file.path),
+		});
+		this.detectionService.addEventListener(DETECTION_REPORT_EVENT, (event) => {
+			this.app.workspace.trigger(DETECTION_REPORT_EVENT, (event as CustomEvent<DetectionReport>).detail);
 		});
 		// Vault events mark dirty; the service invalidates the cache after the 500 ms debounce.
 		const vault = this.app.vault;

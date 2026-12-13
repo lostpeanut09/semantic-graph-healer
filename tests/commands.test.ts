@@ -114,7 +114,9 @@ describe('buildCommands', () => {
 				throw new Error('worker died');
 			}, notify);
 
-			expect(() => command.callback?.()).not.toThrow();
+			expect(() => {
+				command.callback?.();
+			}).not.toThrow();
 
 			await vi.waitFor(() => expect(notify).toHaveBeenCalledTimes(1));
 			const message = notify.mock.calls[0]?.[0] as string;
