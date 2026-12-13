@@ -1,6 +1,6 @@
 import type { App } from 'obsidian';
 import * as z from 'zod/mini';
-import { EMPTY_CANVAS_FILE, type CanvasFileInput } from '../core/detection/canvas';
+import { EMPTY_CANVAS_FILE, type CanvasFileInput, type JsonCanvas } from '../core/detection/canvas';
 import { DEFAULT_CONSTANTS } from '../core/detection/constants';
 import { compareCodeUnits } from '../core/detection/id';
 import { parseJsonSafe } from '../model/schemas';
@@ -8,12 +8,14 @@ import type { CanvasReadResult, CanvasSkip, CanvasSource } from '../ports/canvas
 
 /**
  * One JSON Canvas document as the vault stores it. Both arrays are optional in
- * the spec, so each catches to [] (05-RESEARCH Pitfall 14); plain `z.object`
- * strips unknown keys, and node `file`/`url` remain inert data - they are never
- * resolved or opened (T-05-18).
+ * the spec, so they stay optional and are defaulted after the parse: a
+ * structurally invalid array fails the whole document and the canvas is
+ * skipped as malformed, instead of being silently emptied with its edges kept
+ * (WR-06). Plain `z.object` strips unknown keys, and node `file`/`url` remain
+ * inert data - they are never resolved or opened (T-05-18).
  */
 export const jsonCanvasSchema = z.object({
-	nodes: z.catch(
+	nodes: z.optional(
 		z.array(
 			z.object({
 				id: z.string(),
@@ -23,9 +25,8 @@ export const jsonCanvasSchema = z.object({
 				label: z.optional(z.string()),
 			}),
 		),
-		[],
 	),
-	edges: z.catch(
+	edges: z.optional(
 		z.array(
 			z.object({
 				id: z.string(),
@@ -33,7 +34,6 @@ export const jsonCanvasSchema = z.object({
 				toNode: z.string(),
 			}),
 		),
-		[],
 	),
 });
 
@@ -62,7 +62,7 @@ export class NativeCanvasSource implements CanvasSource {
 				continue;
 			}
 			let malformed = false;
-			const canvas = parseJsonSafe(
+			const parsed = parseJsonSafe(
 				await this.app.vault.cachedRead(file),
 				jsonCanvasSchema,
 				EMPTY_CANVAS_FILE,
@@ -74,6 +74,8 @@ export class NativeCanvasSource implements CanvasSource {
 				skipped.push({ path: file.path, reason: 'malformed' });
 				continue;
 			}
+			// Both arrays are optional in the spec: absent means empty.
+			const canvas: JsonCanvas = { nodes: parsed.nodes ?? [], edges: parsed.edges ?? [] };
 			canvases.push({ path: file.path, canvas });
 		}
 		return { canvases, skipped };

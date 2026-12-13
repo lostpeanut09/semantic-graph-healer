@@ -19,6 +19,11 @@ const CANVAS_FILES: Record<string, string> = {
 	}),
 	'boards/empty.canvas': '{}',
 	'boards/malformed.canvas': '{"nodes": [',
+	// One invalid node poisons the array: the document is skipped, not emptied (WR-06).
+	'boards/bad-nodes.canvas': JSON.stringify({
+		nodes: [{ id: 'ok', type: 'text' }, { type: 'text' }],
+		edges: [{ id: 'e1', fromNode: 'ok', toNode: 'ok' }],
+	}),
 	'notes/plain.md': '# x',
 };
 
@@ -33,14 +38,22 @@ describe('NativeCanvasSource', () => {
 			'boards/empty.canvas',
 			'boards/valid.canvas',
 		]);
-		expect(result.skipped).toEqual([{ path: 'boards/malformed.canvas', reason: 'malformed' }]);
+		expect(result.skipped).toEqual([
+			{ path: 'boards/bad-nodes.canvas', reason: 'malformed' },
+			{ path: 'boards/malformed.canvas', reason: 'malformed' },
+		]);
 		// An empty document parses to the two defaulted arrays.
 		expect(result.canvases.find((entry) => entry.path === 'boards/empty.canvas')?.canvas).toEqual({
 			nodes: [],
 			edges: [],
 		});
 		const readPaths = cachedRead.mock.calls.map(([file]) => file.path);
-		expect(readPaths).toEqual(['boards/empty.canvas', 'boards/malformed.canvas', 'boards/valid.canvas']);
+		expect(readPaths).toEqual([
+			'boards/bad-nodes.canvas',
+			'boards/empty.canvas',
+			'boards/malformed.canvas',
+			'boards/valid.canvas',
+		]);
 		expect(readPaths).not.toContain('notes/plain.md');
 		cachedRead.mockRestore();
 	});
@@ -53,6 +66,7 @@ describe('NativeCanvasSource', () => {
 
 		expect(result.canvases).toEqual([]);
 		expect(result.skipped).toEqual([
+			{ path: 'boards/bad-nodes.canvas', reason: 'too-large' },
 			{ path: 'boards/empty.canvas', reason: 'too-large' },
 			{ path: 'boards/malformed.canvas', reason: 'too-large' },
 			{ path: 'boards/valid.canvas', reason: 'too-large' },
