@@ -808,13 +808,13 @@ describe('VaultIndexService progress cadence', () => {
 });
 
 describe('VaultIndexService whenIdle', () => {
-	/** True once the promise settles: five microtask flushes expose an already-resolved promise. */
+	/** True once the promise settles: a zero-time timer flush drains every pending microtask. */
 	async function settled(promise: Promise<void>): Promise<boolean> {
 		let done = false;
 		void promise.then(() => {
 			done = true;
 		});
-		for (let index = 0; index < 5; index += 1) await Promise.resolve();
+		await vi.advanceTimersByTimeAsync(0);
 		return done;
 	}
 

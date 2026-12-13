@@ -79,6 +79,8 @@ export class VaultIndexService extends EventTarget {
 	private disposed = false;
 	/** True while a pass runs; invalidation never starts a second, overlapping pass. */
 	private passRunning = false;
+	/** The pass currently running, so whenIdle can await it (and its rerun) instead of polling. */
+	private currentPass: Promise<PassResult> | null = null;
 	/** A pass was requested while one was running: run once more when it ends. */
 	private rerunRequested = false;
 
@@ -178,9 +180,11 @@ export class VaultIndexService extends EventTarget {
 	/** Runs one pass over the drained dirty set; a pass requested meanwhile runs right after. */
 	async runPass(): Promise<PassResult> {
 		this.passRunning = true;
+		this.currentPass = this.runPassOnce();
 		try {
-			return await this.runPassOnce();
+			return await this.currentPass;
 		} finally {
+			this.currentPass = null;
 			this.passRunning = false;
 			if (this.rerunRequested) {
 				this.rerunRequested = false;
@@ -189,9 +193,18 @@ export class VaultIndexService extends EventTarget {
 		}
 	}
 
-	/** RED stub: resolves immediately instead of waiting for the running pass and its rerun. */
+	/**
+	 * Resolves once no pass is running and no rerun is queued - detection calls
+	 * this before running so a report never describes a half-indexed graph
+	 * (05-RESEARCH Pitfall 11). It never starts a pass and never rejects: a
+	 * failed pass still lets the caller proceed.
+	 */
 	async whenIdle(): Promise<void> {
-		return;
+		while (this.passRunning) {
+			const pass = this.currentPass;
+			if (!pass) break;
+			await pass.catch(() => undefined);
+		}
 	}
 
 	private async runPassOnce(): Promise<PassResult> {
@@ -288,6 +301,8 @@ export class VaultIndexService extends EventTarget {
 	/** Drops a path from the cache and re-queues it, 500 ms debounced. */
 	invalidate(path: string): void {
 		if (this.disposed) return;
+		// Freshness axis: a vault/metadata event was observed now (DET-16).
+		this.state.lastMetadataEventAt = this.now();
 		this.invalidated.add(path);
 		if (this.invalidateTimer !== null) window.clearTimeout(this.invalidateTimer);
 		this.invalidateTimer = window.setTimeout(() => {
