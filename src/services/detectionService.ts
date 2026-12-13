@@ -1,7 +1,7 @@
 /**
- * Main-thread detection orchestration: awaits a settled index, backfills the
- * worker's note facts once in bounded batches, runs the detect pass, merges the
- * canvas findings and publishes the canonical report.
+ * Main-thread detection orchestration: awaits a settled index, keeps the
+ * worker's note facts current in bounded batches, runs the detect pass, merges
+ * the canvas findings and publishes the canonical report.
  *
  * It only reads the vault and the index state and never writes to either
  * (T-05-19); the published report carries sanitized facts and file paths, never
