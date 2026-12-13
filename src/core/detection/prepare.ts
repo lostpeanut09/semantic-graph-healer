@@ -84,32 +84,116 @@ export function stronglyConnected(
 
 /**
  * Undirected connected components over `neighbors`, members sorted, the result
- * ordered by size descending then first member.
- *
- * RED STUB: deliberately wrong values (one group per note); GREEN replaces the body.
+ * ordered by size descending then first member (largest first: index 0 is the
+ * vault's main body).
  */
 export function connectedComponents(
 	nodes: readonly string[],
 	neighbors: (node: string) => readonly string[],
 ): string[][] {
+	const visited = new Set<string>();
 	const components: string[][] = [];
-	for (const node of nodes) components.push([node, ...neighbors(node)]);
-	return components;
+	for (const start of nodes) {
+		if (visited.has(start)) continue;
+		const members: string[] = [];
+		const pending: string[] = [start];
+		visited.add(start);
+		while (pending.length > 0) {
+			const node = pending.pop()!;
+			members.push(node);
+			for (const next of neighbors(node)) {
+				if (visited.has(next)) continue;
+				visited.add(next);
+				pending.push(next);
+			}
+		}
+		components.push(members.sort(compareCodeUnits));
+	}
+	return components.sort(
+		(a, b) => b.length - a.length || compareCodeUnits(a[0] ?? '', b[0] ?? ''),
+	);
+}
+
+/** One explicit DFS frame for the articulation traversal. */
+interface ArticulationFrame {
+	readonly node: string;
+	readonly neighbors: readonly string[];
+	i: number;
+	readonly parent: string | null;
+	children: number;
 }
 
 /**
  * Articulation points of the undirected projection, each mapped to the size of
  * the largest component its removal separates.
  *
- * RED STUB: deliberately wrong values (every note reported with its degree);
- * GREEN replaces the body.
+ * Iterative Tarjan low-link with a subtree-size array: a 100k-note chain must
+ * not overflow the stack (05-RESEARCH Pitfall 3). Root rule: a root is an
+ * articulation point only with two or more children; non-root: low[child] >=
+ * index[node]. The separated parts are each qualifying child's subtree plus the
+ * parent side (component size - subtree[node]).
  */
 export function articulationPoints(
 	nodes: readonly string[],
 	neighbors: (node: string) => readonly string[],
 ): Map<string, number> {
+	const index = new Map<string, number>();
+	const low = new Map<string, number>();
+	const subtree = new Map<string, number>();
+	const separated = new Map<string, number>();
+	const articulation = new Set<string>();
 	const result = new Map<string, number>();
-	for (const node of nodes) result.set(node, neighbors(node).length);
+	let counter = 0;
+
+	for (const start of nodes) {
+		if (index.has(start)) continue;
+		const component: string[] = [];
+		const work: ArticulationFrame[] = [];
+		const push = (node: string, parent: string | null): void => {
+			index.set(node, counter);
+			low.set(node, counter);
+			counter++;
+			subtree.set(node, 1);
+			component.push(node);
+			work.push({ node, neighbors: [...new Set(neighbors(node))], i: 0, parent, children: 0 });
+		};
+		push(start, null);
+		while (work.length > 0) {
+			const frame = work[work.length - 1]!;
+			if (frame.i < frame.neighbors.length) {
+				const next = frame.neighbors[frame.i++]!;
+				if (next === frame.parent) continue;
+				if (!index.has(next)) {
+					frame.children += 1;
+					push(next, frame.node);
+				} else {
+					low.set(frame.node, Math.min(low.get(frame.node)!, index.get(next)!));
+				}
+			} else {
+				work.pop();
+				const parent = work[work.length - 1];
+				if (parent) {
+					low.set(parent.node, Math.min(low.get(parent.node)!, low.get(frame.node)!));
+					subtree.set(parent.node, subtree.get(parent.node)! + subtree.get(frame.node)!);
+					if (low.get(frame.node)! >= index.get(parent.node)!) {
+						articulation.add(parent.node);
+						separated.set(
+							parent.node,
+							Math.max(separated.get(parent.node) ?? 0, subtree.get(frame.node)!),
+						);
+					}
+				} else if (frame.children < 2) {
+					// Root rule: one child is not an articulation point.
+					articulation.delete(frame.node);
+				}
+			}
+		}
+		const size = component.length;
+		for (const node of component) {
+			if (!articulation.has(node)) continue;
+			result.set(node, Math.max(separated.get(node) ?? 0, size - subtree.get(node)!));
+		}
+	}
 	return result;
 }
 
