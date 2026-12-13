@@ -44,6 +44,15 @@ const DANGEROUS_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor',
 /** Fixed linear pattern (no nested quantifiers) tested against truncated keys only (Pitfall 8). */
 const SECRET_KEY_PATTERN = /api[-_]?key|token|secret|password/i;
 
+/**
+ * Whether a frontmatter key names a secret. The one policy shared by the
+ * sanitizer and by detectors that re-check sanitized keys, so the two cannot
+ * drift (WR-07).
+ */
+export function isSecretShapedKey(key: string): boolean {
+	return SECRET_KEY_PATTERN.test(key);
+}
+
 /** Locale-independent ordering, matching the detection core's comparator. */
 const compareCodeUnits = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
@@ -77,7 +86,7 @@ export function sanitizeFrontmatter(raw: unknown): FrontmatterFacts {
 		const key = rawKey.slice(0, FACT_LIMITS.maxStringLength);
 		if (seen.has(key)) continue;
 		// Tested on the bounded key only: the pattern is linear but must stay O(200).
-		const secretShaped = SECRET_KEY_PATTERN.test(key);
+		const secretShaped = isSecretShapedKey(key);
 		const value = record[rawKey];
 		if (Array.isArray(value)) {
 			const values = secretShaped

@@ -5,11 +5,12 @@
  * noisy heuristic is filtering the array, never editing the detector.
  *
  * Frontmatter is untrusted (Pitfall 7): R1 reads only sanitized NoteFacts and
- * re-checks the secret-shaped key pattern, because the sanitizer redacts scalar
- * secrets but not list values (T-05-14). No rule mutates the context.
+ * re-checks secret-shaped keys through the sanitizer's own predicate, so the
+ * two policies can never drift (T-05-14, WR-07). No rule mutates the context.
  */
 import { compareCodeUnits, findingId } from '../id';
 import type { DetectionContext, Detector, Finding } from '../types';
+import { isSecretShapedKey } from '../../../model/noteFacts';
 import { isMoc } from './mocSaturation';
 import { levelOf } from './taxonomicSkips';
 
@@ -31,9 +32,6 @@ function defineRule(
 ): IncongruenceRule {
 	return { id, confidence, evaluate };
 }
-
-/** Fixed linear pattern (no nested quantifiers) tested against bounded keys only (Pitfall 8). */
-const SECRET_KEY_PATTERN = /api[-_]?key|token|secret|password/i;
 
 /** Up-direction hierarchy keys: both mean "points at my parent". */
 const UP_KEYS: ReadonlySet<string> = new Set(['up', 'parent']);
@@ -68,7 +66,7 @@ export const R1_MULTI_VALUE: IncongruenceRule = defineRule('R1', 0.4, (context) 
 		);
 		for (const entry of entries) {
 			if (allow.has(entry.key)) continue;
-			const secretShaped = SECRET_KEY_PATTERN.test(entry.key);
+			const secretShaped = isSecretShapedKey(entry.key);
 			const key = entry.key.slice(0, MAX_VALUE_LENGTH);
 			const values = secretShaped ? ['[redacted]'] : capValues(entry.values);
 			findings.push({

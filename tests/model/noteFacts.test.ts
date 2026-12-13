@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_CONSTANTS } from '../../src/core/detection/constants';
-import { FACT_LIMITS, normalizeTags, sanitizeFrontmatter } from '../../src/model/noteFacts';
+import {
+	FACT_LIMITS,
+	isSecretShapedKey,
+	normalizeTags,
+	sanitizeFrontmatter,
+} from '../../src/model/noteFacts';
 
 /**
  * The sanitizer is a security boundary: frontmatter is arbitrary user YAML, so these
@@ -148,6 +153,16 @@ describe('sanitizeFrontmatter', () => {
 
 	it('mirrors the detection constants so the two can never drift', () => {
 		expect(FACT_LIMITS).toEqual(DEFAULT_CONSTANTS.factLimits);
+	});
+});
+
+describe('isSecretShapedKey', () => {
+	it('matches the same shapes the sanitizer redacts', () => {
+		expect(isSecretShapedKey('apiKey')).toBe(true);
+		expect(isSecretShapedKey('api_key')).toBe(true);
+		expect(isSecretShapedKey('github_token')).toBe(true);
+		expect(isSecretShapedKey('password')).toBe(true);
+		expect(isSecretShapedKey('aliases')).toBe(false);
 	});
 });
 
