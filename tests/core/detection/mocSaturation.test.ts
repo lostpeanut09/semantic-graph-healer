@@ -134,8 +134,8 @@ describe('DET-07 moc saturation detector', () => {
 	});
 
 	it('reads the threshold from the options', () => {
-		expect(detectMoc(mocState(3))).toHaveLength(0);
-		expect(detectMoc(mocState(3), { mocSaturationMaxChildren: 3 })).toHaveLength(1);
+		expect(detectMoc(mocState(4))).toHaveLength(0);
+		expect(detectMoc(mocState(4), { mocSaturationMaxChildren: 3 })).toHaveLength(1);
 	});
 
 	it('matches the mock-vault scenarios', () => {
