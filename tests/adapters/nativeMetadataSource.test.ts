@@ -201,6 +201,16 @@ describe('NativeMetadataSource', () => {
 			expect(result.value.tags).toEqual(['fm-zone', 'second', 'shared']);
 		});
 
+		it('returns an empty folder for a vault-root note (WR-02)', () => {
+			const app = appFor();
+			app.vault.createSync__('root-note.md', '');
+			const result = new NativeMetadataSource(app).factsForPath('root-note.md');
+			if (!result.ok) throw new Error('expected facts');
+			// The root folder's path is '/', not '': the adapter normalizes it so
+			// levelOf sees depth 0 rather than 2.
+			expect(result.value.folder).toBe('');
+		});
+
 		it('returns not_found for a path with no file', () => {
 			expect(sourceFor().factsForPath('notes/does-not-exist.md')).toEqual({
 				ok: false,

@@ -70,10 +70,13 @@ export class NativeMetadataSource implements IMetadataSource {
 			return err({ kind: 'not_found', path });
 		}
 		const cache = this.app.metadataCache.getFileCache(file);
+		// The vault root folder's path is '/', but NoteFacts documents '' at the root:
+		// levelOf counts path segments, so '/' would count as two levels (WR-02).
+		const parentPath = file.parent?.path ?? '';
 		return ok({
 			path: file.path,
 			name: file.basename,
-			folder: file.parent?.path ?? '',
+			folder: parentPath === '/' ? '' : parentPath,
 			tags: cache === null ? [] : normalizeTags(this.allTagsFor(cache)),
 			// cache.frontmatter is untyped user YAML: it only ever leaves through the sanitizer.
 			frontmatter: sanitizeFrontmatter(cache === null ? undefined : cache.frontmatter),

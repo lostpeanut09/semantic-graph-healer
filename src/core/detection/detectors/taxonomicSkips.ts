@@ -14,7 +14,8 @@ import type { DetectionContext, Detector, Finding } from '../types';
 
 /** Folder depth as the one taxonomic level model: root is 0, one segment is 1. */
 export function levelOf(facts: NoteFacts): number {
-	return facts.folder === '' ? 0 : facts.folder.split('/').length;
+	// Empty segments are ignored so a stray leading/trailing slash never adds a level.
+	return facts.folder.split('/').filter(Boolean).length;
 }
 
 /** One pending finding plus the tuple keys it must be sorted by. */
