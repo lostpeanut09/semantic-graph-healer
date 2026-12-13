@@ -6,7 +6,10 @@
  */
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import * as z from 'zod/mini';
+import { fnv1aHex } from '../model/hash';
 import { typedEdgeSchema } from '../model/schemas';
+
+export { fnv1aHex };
 
 /** Namespace of every index database name: one database per vault. */
 export const INDEX_DB_PREFIX = 'sgh-index::';
@@ -44,19 +47,6 @@ export interface HealerDb extends DBSchema {
 		value: NoteIndexRow;
 		indexes: { 'by-updatedAt': number };
 	};
-}
-
-/**
- * 32-bit FNV-1a over each UTF-16 code unit, as 8 lowercase hex characters.
- * A non-cryptographic hash is enough: the database name only separates vaults on one origin.
- */
-export function fnv1aHex(input: string): string {
-	let hash = 0x811c9dc5;
-	for (let position = 0; position < input.length; position += 1) {
-		hash ^= input.charCodeAt(position);
-		hash = Math.imul(hash, 0x01000193);
-	}
-	return (hash >>> 0).toString(16).padStart(8, '0');
 }
 
 /**
