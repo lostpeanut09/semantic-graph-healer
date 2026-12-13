@@ -73,15 +73,17 @@ export class VaultIndexService extends EventTarget {
 	private persistTimer: number | null = null;
 	private invalidateTimer: number | null = null;
 	private readonly invalidated = new Set<string>();
+	/** Paths invalidated since detection last drained them: their facts re-read (WR-01). */
+	private readonly changedPaths = new Set<string>();
 	private readonly now: () => number;
 	private readonly progressEvery: number;
 	/** Terminal after {@link dispose}: an in-flight pass stops between batches, timers never rearm. */
 	private disposed = false;
-	/** True while a pass runs; invalidation never starts a second, overlapping pass. */
-	private passRunning = false;
-	/** The pass currently running, so whenIdle can await it (and its rerun) instead of polling. */
-	private currentPass: Promise<PassResult> | null = null;
-	/** A pass was requested while one was running: run once more when it ends. */
+	/** Tail of the serialized work chain: passes and exclusive sections run one at a time. */
+	private workTail: Promise<void> = Promise.resolve();
+	/** Work items queued or running on the chain: invalidation queues one rerun, never more. */
+	private queued = 0;
+	/** A pass was requested while the chain was busy: run once more when it drains. */
 	private rerunRequested = false;
 
 	constructor(private readonly deps: VaultIndexDeps) {
@@ -95,8 +97,17 @@ export class VaultIndexService extends EventTarget {
 		return { ...this.state, progress: { ...this.state.progress } };
 	}
 
-	/** Reconciles persisted rows with the current vault, then runs one pass. */
-	async start(): Promise<PassResult> {
+	/**
+	 * Reconciles persisted rows with the current vault, then runs one pass.
+	 *
+	 * Queued on the same chain as the passes: a vault event's debounced pass can
+	 * never overlap the reconciliation, and whenIdle covers the whole sequence (WR-04).
+	 */
+	start(): Promise<PassResult> {
+		return this.enqueueWork(() => this.reconcileAndRun());
+	}
+
+	private async reconcileAndRun(): Promise<PassResult> {
 		const files = this.deps.files();
 		this.state.workerMode = workerModeFor(files.length, this.deps.thresholds.workerThreshold);
 		this.state.persistence = this.deps.store ? this.deps.store.status : 'disabled';
@@ -147,7 +158,7 @@ export class VaultIndexService extends EventTarget {
 			this.state.persistence = store.status;
 		}
 
-		const result = await this.runPass();
+		const result = await this.runPassOnce();
 		return { ...result, pruned };
 	}
 
@@ -177,34 +188,62 @@ export class VaultIndexService extends EventTarget {
 		}
 	}
 
-	/** Runs one pass over the drained dirty set; a pass requested meanwhile runs right after. */
-	async runPass(): Promise<PassResult> {
-		this.passRunning = true;
-		this.currentPass = this.runPassOnce();
-		try {
-			return await this.currentPass;
-		} finally {
-			this.currentPass = null;
-			this.passRunning = false;
-			if (this.rerunRequested) {
-				this.rerunRequested = false;
-				this.requestPass();
-			}
+	/**
+	 * Runs one pass over the drained dirty set; a pass requested meanwhile runs
+	 * right after. Passes are serialized, so two callers can never overlap.
+	 */
+	runPass(): Promise<PassResult> {
+		return this.enqueueWork(() => this.runPassOnce());
+	}
+
+	/**
+	 * Runs `work` with index passes paused: it queues on the pass chain, so a
+	 * detection never reads a half-applied delta and a pass never runs during it
+	 * (WR-05).
+	 */
+	runExclusive<T>(work: () => Promise<T>): Promise<T> {
+		return this.enqueueWork(work);
+	}
+
+	/**
+	 * Resolves once the chain has no running or queued work - detection calls
+	 * this before running so a report never describes a half-indexed graph
+	 * (05-RESEARCH Pitfall 11). It never starts a pass and never rejects: a
+	 * failed pass still lets the caller proceed, and a rerun queued by the
+	 * finishing work is waited for too.
+	 */
+	async whenIdle(): Promise<void> {
+		for (;;) {
+			const tail = this.workTail;
+			await tail;
+			if (tail === this.workTail) return;
 		}
 	}
 
 	/**
-	 * Resolves once no pass is running and no rerun is queued - detection calls
-	 * this before running so a report never describes a half-indexed graph
-	 * (05-RESEARCH Pitfall 11). It never starts a pass and never rejects: a
-	 * failed pass still lets the caller proceed.
+	 * Queues `work` behind every pass or exclusive section already on the chain
+	 * and resolves with its result. The chain itself never rejects: a failed
+	 * item still releases the next one (WR-04).
 	 */
-	async whenIdle(): Promise<void> {
-		while (this.passRunning) {
-			const pass = this.currentPass;
-			if (!pass) break;
-			await pass.catch(() => undefined);
-		}
+	private enqueueWork<T>(work: () => Promise<T>): Promise<T> {
+		const previous = this.workTail;
+		let release!: () => void;
+		this.workTail = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		this.queued += 1;
+		return previous.then(async () => {
+			try {
+				return await work();
+			} finally {
+				this.queued -= 1;
+				release();
+				if (this.rerunRequested) {
+					this.rerunRequested = false;
+					this.requestPass();
+				}
+			}
+		});
 	}
 
 	private async runPassOnce(): Promise<PassResult> {
@@ -304,6 +343,7 @@ export class VaultIndexService extends EventTarget {
 		// Freshness axis: a vault/metadata event was observed now (DET-16).
 		this.state.lastMetadataEventAt = this.now();
 		this.invalidated.add(path);
+		this.changedPaths.add(path);
 		if (this.invalidateTimer !== null) window.clearTimeout(this.invalidateTimer);
 		this.invalidateTimer = window.setTimeout(() => {
 			this.invalidateTimer = null;
@@ -318,10 +358,21 @@ export class VaultIndexService extends EventTarget {
 		}, INVALIDATE_DEBOUNCE_MS);
 	}
 
-	/** Starts a pass unless one is running, in which case exactly one more runs after it. */
+	/**
+	 * Hands detection the paths invalidated since the last drain, clearing them:
+	 * their facts are re-read so an edit, rename or create reaches the detectors
+	 * without re-cloning the vault (WR-01).
+	 */
+	drainChangedPaths(): string[] {
+		const paths = [...this.changedPaths];
+		this.changedPaths.clear();
+		return paths;
+	}
+
+	/** Starts a pass unless the chain is busy, in which case exactly one more runs after it. */
 	private requestPass(): void {
 		if (this.disposed) return;
-		if (this.passRunning) {
+		if (this.queued > 0) {
 			this.rerunRequested = true;
 			return;
 		}

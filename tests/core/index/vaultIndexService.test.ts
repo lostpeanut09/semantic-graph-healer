@@ -526,6 +526,50 @@ describe('VaultIndexService invalidation and persistence', () => {
 		}
 	});
 
+	it('serializes exclusive work with passes', async () => {
+		const events: string[] = [];
+		const inline = new InlineGraphRunner();
+		const runner: GraphRunner = {
+			async applyDelta(delta: GraphDelta): Promise<Result<GraphStats>> {
+				events.push('pass:start');
+				await Promise.resolve();
+				events.push('pass:end');
+				return inline.applyDelta(delta);
+			},
+			stats: () => inline.stats(),
+			applyFacts: (notes) => inline.applyFacts(notes),
+			detect: (options) => inline.detect(options),
+			dispose: () => inline.dispose(),
+		};
+		const { service, source } = createService({ paths: ['a.md'], runner });
+		source.dirty.add('a.md');
+
+		const pass = service.runPass();
+		// Queued behind the pass: without serialization it would land between
+		// pass:start and pass:end, where the runner awaits.
+		const exclusive = service.runExclusive(async () => {
+			events.push('exclusive');
+		});
+		await Promise.all([pass, exclusive]);
+
+		expect(events).toEqual(['pass:start', 'pass:end', 'exclusive']);
+	});
+
+	it('hands detection each invalidated path exactly once', () => {
+		vi.useFakeTimers();
+		try {
+			const { service } = createService();
+			service.invalidate('a.md');
+			service.invalidate('b.md');
+			service.invalidate('a.md');
+
+			expect(service.drainChangedPaths()).toEqual(['a.md', 'b.md']);
+			expect(service.drainChangedPaths()).toEqual([]);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it('writes rows 2 s after the pass and not before', async () => {
 		vi.useFakeTimers();
 		try {
@@ -874,6 +918,31 @@ describe('VaultIndexService whenIdle', () => {
 			expect(await settled(service.whenIdle())).toBe(false);
 
 			gates[1]?.();
+			await started;
+			expect(await settled(service.whenIdle())).toBe(true);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('does not resolve during start reconciliation (WR-04)', async () => {
+		vi.useFakeTimers();
+		try {
+			const store = new MemoryStore();
+			let releaseLoad: (() => void) | undefined;
+			store.loadAll = () =>
+				new Promise((resolve) => {
+					releaseLoad = () => resolve({ rows: [], dropped: [] });
+				});
+			const { service } = createService({ store });
+
+			const started = service.start();
+			await vi.waitFor(() => expect(releaseLoad).toBeDefined());
+
+			// Reconciliation belongs to the pass sequence: idle must stay false.
+			expect(await settled(service.whenIdle())).toBe(false);
+
+			releaseLoad?.();
 			await started;
 			expect(await settled(service.whenIdle())).toBe(true);
 		} finally {
