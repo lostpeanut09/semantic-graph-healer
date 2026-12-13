@@ -1,25 +1,10 @@
 /**
  * Compact, sanitized note metadata detectors read beyond the edge index.
  *
- * Pure types only: the frontmatter sanitizer that produces these values lands
- * with the metadata adapter (05-07), so this module imports nothing.
+ * Frontmatter is arbitrary user YAML, so {@link sanitizeFrontmatter} is a security
+ * boundary, not a formatting helper: it yields a bounded, prototype-free,
+ * secret-redacted record that is safe to clone across the worker boundary.
  */
-
-// RED stubs: wrong-value bodies so the planned assertions fail instead of a load error.
-// The GREEN commit replaces them with the real sanitizer and tag normalizer.
-
-/** Caps for the sanitizer; mirrors DEFAULT_CONSTANTS.factLimits (src/core/detection/constants.ts). */
-export const FACT_LIMITS = Object.freeze({ maxKeys: 0, maxValuesPerKey: 0, maxStringLength: 0 });
-
-/** Turns untrusted frontmatter into a bounded, prototype-free record. */
-export function sanitizeFrontmatter(_raw: unknown): FrontmatterFacts {
-	return { multiValueKeys: [], scalars: Object.create(null) as Record<string, string> };
-}
-
-/** Strips '#', drops empties, dedupes and sorts tags. */
-export function normalizeTags(raw: readonly string[]): string[] {
-	return [...raw];
-}
 
 /** Allow-listed frontmatter summary: multi-value keys plus scalar values. */
 export interface FrontmatterFacts {
@@ -40,4 +25,75 @@ export interface NoteFacts {
 	readonly frontmatter: FrontmatterFacts;
 	/** TFile.stat.mtime. */
 	readonly mtime: number;
+}
+
+/**
+ * Caps enforced by {@link sanitizeFrontmatter}. Mirrors `DEFAULT_CONSTANTS.factLimits`
+ * (`src/core/detection/constants.ts` owns the canonical values); a test asserts the two
+ * are deep-equal so they cannot drift.
+ */
+export const FACT_LIMITS = Object.freeze({
+	maxKeys: 100,
+	maxValuesPerKey: 20,
+	maxStringLength: 200,
+});
+
+/** Keys that would tamper with an object's prototype if they were ever assigned. */
+const DANGEROUS_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
+
+/** Fixed linear pattern (no nested quantifiers) tested against truncated keys only (Pitfall 8). */
+const SECRET_KEY_PATTERN = /api[-_]?key|token|secret|password/i;
+
+/** Locale-independent ordering, matching the detection core's comparator. */
+const compareCodeUnits = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
+const isPrimitive = (value: unknown): value is string | number | boolean =>
+	typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';
+
+/**
+ * Turns untrusted frontmatter into at most {@link FACT_LIMITS.maxKeys} allow-listed
+ * entries: primitive scalars become strings, primitive arrays become multi-value
+ * entries, and everything else (nested objects, arrays of objects, null) is dropped.
+ * Dangerous keys are skipped before they are read; the scalar record has no prototype.
+ */
+export function sanitizeFrontmatter(raw: unknown): FrontmatterFacts {
+	const scalars: Record<string, string> = Object.create(null);
+	const multiValueKeys: { key: string; values: string[] }[] = [];
+	if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+		return { scalars, multiValueKeys };
+	}
+	const record = raw as Record<string, unknown>;
+	let kept = 0;
+	for (const key of Object.keys(record).sort(compareCodeUnits)) {
+		if (kept >= FACT_LIMITS.maxKeys) break;
+		// Checked before the read: a dangerous key is never even looked up.
+		if (DANGEROUS_KEYS.has(key) || key === 'position') continue;
+		const value = record[key];
+		if (Array.isArray(value)) {
+			const values = value
+				.slice(0, FACT_LIMITS.maxValuesPerKey)
+				.filter(isPrimitive)
+				.map((item) => String(item).slice(0, FACT_LIMITS.maxStringLength));
+			if (values.length > 0) {
+				multiValueKeys.push({ key, values });
+				kept += 1;
+			}
+		} else if (isPrimitive(value)) {
+			scalars[key] = SECRET_KEY_PATTERN.test(key)
+				? '[redacted]'
+				: String(value).slice(0, FACT_LIMITS.maxStringLength);
+			kept += 1;
+		}
+	}
+	return { scalars, multiValueKeys };
+}
+
+/** Strips leading '#', drops empties, dedupes case-sensitively and sorts by code unit. */
+export function normalizeTags(raw: readonly string[]): string[] {
+	const tags = new Set<string>();
+	for (const tag of raw) {
+		const stripped = tag.trim().replace(/^#+/, '');
+		if (stripped.length > 0) tags.add(stripped);
+	}
+	return [...tags].sort(compareCodeUnits);
 }

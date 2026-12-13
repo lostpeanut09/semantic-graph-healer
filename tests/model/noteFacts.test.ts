@@ -54,8 +54,9 @@ describe('sanitizeFrontmatter', () => {
 		// The literal cap (not FACT_LIMITS) so this pins the behavior independently of the constant.
 		expect(Object.keys(facts.scalars)).toHaveLength(100);
 		// Sorted code-unit order: the kept keys are the first 100, not an arbitrary subset.
-		expect(Object.keys(facts.scalars)[0]).toBe('k000');
-		expect(Object.keys(facts.scalars).at(-1)).toBe('k099');
+		const keys = Object.keys(facts.scalars);
+		expect(keys[0]).toBe('k000');
+		expect(keys[keys.length - 1]).toBe('k099');
 	});
 
 	it('caps array values and string length', () => {
