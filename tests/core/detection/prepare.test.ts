@@ -130,6 +130,93 @@ describe('articulation points (DET-11)', () => {
 		const { articulation } = prepareEdges([edge('a.md', 'b.md')]);
 		expect(articulation.size).toBe(0);
 	});
+
+	it('counts a child subtree that reconnects to the parent side (CR-01)', () => {
+		// Removing n05 leaves {n03} (1) and {n00,n01,n02,n04,n06} (5): n06's subtree
+		// reconnects to the parent side through n00-n06, so it belongs to the 5.
+		const pairs: [string, string][] = [
+			['n00.md', 'n01.md'],
+			['n00.md', 'n06.md'],
+			['n01.md', 'n02.md'],
+			['n01.md', 'n04.md'],
+			['n02.md', 'n05.md'],
+			['n03.md', 'n05.md'],
+			['n04.md', 'n06.md'],
+			['n05.md', 'n06.md'],
+		];
+		const { articulation } = prepare(pairs.map(([from, to]) => [from, [edge(from, to)]]));
+		expect(articulation.get('n05.md')).toBe(5);
+	});
+
+	it('matches a brute-force removal reference on random graphs', () => {
+		// Same check the review used: remove each node and take the largest piece of
+		// its component. Deterministic LCG so a failure is reproducible.
+		let seed = 42;
+		const random = (): number => {
+			seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
+			return seed / 2_147_483_648;
+		};
+		const componentsOf = (
+			paths: readonly string[],
+			adjacency: ReadonlyMap<string, string[]>,
+			excluded: string | null,
+		): string[][] => {
+			const seen = new Set<string>(excluded === null ? [] : [excluded]);
+			const components: string[][] = [];
+			for (const start of paths) {
+				if (seen.has(start)) continue;
+				const members: string[] = [];
+				const pending = [start];
+				seen.add(start);
+				while (pending.length > 0) {
+					const node = pending.pop()!;
+					members.push(node);
+					for (const next of adjacency.get(node) ?? []) {
+						if (seen.has(next)) continue;
+						seen.add(next);
+						pending.push(next);
+					}
+				}
+				components.push(members);
+			}
+			return components;
+		};
+		const bruteForce = (paths: readonly string[], adjacency: ReadonlyMap<string, string[]>) => {
+			const componentOf = new Map<string, number>();
+			componentsOf(paths, adjacency, null).forEach((members, position) => {
+				for (const member of members) componentOf.set(member, position);
+			});
+			const result: Record<string, number> = {};
+			for (const removed of paths) {
+				const home = componentOf.get(removed);
+				// Only the removed node's own component can split: count its pieces after.
+				const pieces = componentsOf(paths, adjacency, removed).filter((members) =>
+					members.some((member) => componentOf.get(member) === home),
+				);
+				if (pieces.length > 1) {
+					result[removed] = Math.max(...pieces.map((members) => members.length));
+				}
+			}
+			return result;
+		};
+		for (let trial = 0; trial < 40; trial += 1) {
+			const paths = Array.from({ length: 8 }, (_, position) => `n${position}.md`);
+			const adjacency = new Map<string, string[]>(paths.map((path) => [path, []]));
+			const bySource = new Map<string, TypedEdge[]>(paths.map((path) => [path, []]));
+			for (let a = 0; a < paths.length; a += 1) {
+				for (let b = a + 1; b < paths.length; b += 1) {
+					if (random() >= 0.3) continue;
+					const from = paths[a]!;
+					const to = paths[b]!;
+					adjacency.get(from)?.push(to);
+					adjacency.get(to)?.push(from);
+					bySource.get(from)?.push(edge(from, to));
+				}
+			}
+			const { articulation } = prepare([...bySource]);
+			expect(Object.fromEntries(articulation)).toEqual(bruteForce(paths, adjacency));
+		}
+	});
 });
 
 describe('prepared topology integration', () => {

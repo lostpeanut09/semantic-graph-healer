@@ -130,8 +130,11 @@ interface ArticulationFrame {
  * Iterative Tarjan low-link with a subtree-size array: a 100k-note chain must
  * not overflow the stack (05-RESEARCH Pitfall 3). Root rule: a root is an
  * articulation point only with two or more children; non-root: low[child] >=
- * index[node]. The separated parts are each qualifying child's subtree plus the
- * parent side (component size - subtree[node]).
+ * index[node]. Removing an articulation point separates each qualifying child's
+ * subtree, while the parent side and every child subtree that reconnects to it
+ * (low[child] < index[node]) stay one merged component: largest of the two
+ * counts is the answer. Treating the parent side as `component size -
+ * subtree[node]` alone would drop the reconnecting subtrees from the count.
  */
 export function articulationPoints(
 	nodes: readonly string[],
@@ -141,6 +144,7 @@ export function articulationPoints(
 	const low = new Map<string, number>();
 	const subtree = new Map<string, number>();
 	const separated = new Map<string, number>();
+	const separatedSum = new Map<string, number>();
 	const articulation = new Set<string>();
 	const result = new Map<string, number>();
 	let counter = 0;
@@ -181,6 +185,10 @@ export function articulationPoints(
 							parent.node,
 							Math.max(separated.get(parent.node) ?? 0, subtree.get(frame.node)!),
 						);
+						separatedSum.set(
+							parent.node,
+							(separatedSum.get(parent.node) ?? 0) + subtree.get(frame.node)!,
+						);
 					}
 				} else if (frame.children < 2) {
 					// Root rule: one child is not an articulation point.
@@ -191,7 +199,9 @@ export function articulationPoints(
 		const size = component.length;
 		for (const node of component) {
 			if (!articulation.has(node)) continue;
-			result.set(node, Math.max(separated.get(node) ?? 0, size - subtree.get(node)!));
+			// Parent side plus every reconnecting child subtree is ONE component.
+			const merged = size - 1 - (separatedSum.get(node) ?? 0);
+			result.set(node, Math.max(separated.get(node) ?? 0, merged));
 		}
 	}
 	return result;
