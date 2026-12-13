@@ -11,7 +11,8 @@ import { detectCanvasBlackHoles } from '../core/detection/canvas';
 import { canonicalFindings } from '../core/detection/report';
 import type { DetectionOptions, DetectionReport } from '../core/detection/types';
 import type { IndexState } from '../core/index/indexState';
-import { ok, type Result } from '../model/errors';
+import { err, ok, toGraphError, type Result } from '../model/errors';
+import type { NoteFacts } from '../model/noteFacts';
 import type { CanvasSource } from '../ports/canvasSource';
 import type { GraphRunner } from '../ports/graphEngine';
 import type { IMetadataSource } from '../ports/metadataSource';
@@ -27,7 +28,14 @@ export interface DetectionServiceDeps {
 	runner: GraphRunner;
 	source: IMetadataSource;
 	canvas: CanvasSource;
-	index: { whenIdle(): Promise<void>; getIndexState(): IndexState };
+	index: {
+		whenIdle(): Promise<void>;
+		getIndexState(): IndexState;
+		/** Holds index passes for `work` when the service can; simple fakes omit it (WR-05). */
+		runExclusive?<T>(work: () => Promise<T>): Promise<T>;
+		/** Paths invalidated since the last drain; simple fakes omit it (WR-01). */
+		drainChangedPaths?(): string[];
+	};
 	files: () => readonly string[];
 	batchSize?: number;
 	now?: () => number;
@@ -35,12 +43,14 @@ export interface DetectionServiceDeps {
 
 /**
  * Runs one detection pass end-to-end and keeps the last report for pull
- * consumers. Facts are backfilled once per lifetime: repeated runs reuse them
- * instead of re-cloning the vault into the worker (T-05-21).
+ * consumers. Facts are sent once per path and re-sent only when the index
+ * invalidated it, so an edit, rename or create reaches the detectors without
+ * re-cloning the vault into the worker (T-05-21, WR-01).
  */
 export class DetectionService extends EventTarget {
 	private lastReport: DetectionReport | null = null;
-	private factsLoaded = false;
+	/** Paths whose facts the worker already holds: only missing or changed ones are sent. */
+	private readonly factsLoaded = new Set<string>();
 
 	constructor(private readonly deps: DetectionServiceDeps) {
 		super();
@@ -52,39 +62,41 @@ export class DetectionService extends EventTarget {
 	}
 
 	/**
-	 * Index idles -> facts (once, batched) -> detect with the index stamps ->
-	 * canvas merge -> canonical findings -> publish. Every failure returns the
-	 * runner's typed error instead of throwing.
+	 * Index idles -> facts (missing or invalidated, batched) -> detect with the
+	 * index stamps -> canvas merge -> canonical findings -> publish. Every
+	 * failure returns the runner's typed error instead of throwing.
 	 */
 	async run(options?: DetectionOptions): Promise<Result<DetectionReport>> {
 		// Never describe a half-indexed graph (Pitfall 11).
 		await this.deps.index.whenIdle();
-		if (!this.factsLoaded) {
-			const files = this.deps.files();
-			const batchSize = this.deps.batchSize ?? DEFAULT_FACTS_BATCH_SIZE;
-			for (let start = 0; start < files.length; start += batchSize) {
-				const facts = [];
-				for (const path of files.slice(start, start + batchSize)) {
-					const result = this.deps.source.factsForPath(path);
-					if (result.ok) facts.push(result.value);
-				}
-				const applied = await this.deps.runner.applyFacts(facts);
-				// A failed batch leaves the facts unloaded, so the next run retries the backfill.
-				if (!applied.ok) return applied;
-			}
-			this.factsLoaded = true;
-		}
+		const backfilled = await this.backfillFacts();
+		if (!backfilled.ok) return backfilled;
 		// The index stamps make the freshness axis measure real index recency (DET-16).
 		const indexState = this.deps.index.getIndexState();
-		const detected = await this.deps.runner.detect({
-			...options,
-			now: this.deps.now?.() ?? Date.now(),
-			analyzedAt: indexState.analyzedAt,
-			lastMetadataEventAt: indexState.lastMetadataEventAt,
-		});
+		const detect = () =>
+			this.deps.runner.detect({
+				...options,
+				now: this.deps.now?.() ?? Date.now(),
+				analyzedAt: indexState.analyzedAt,
+				lastMetadataEventAt: indexState.lastMetadataEventAt,
+			});
+		// Re-check right before detecting, and hold the index chain when the service
+		// can: a pass starting during the facts backfill would otherwise be read
+		// half-applied (WR-05).
+		await this.deps.index.whenIdle();
+		const detected = this.deps.index.runExclusive
+			? await this.deps.index.runExclusive(detect)
+			: await detect();
 		if (!detected.ok) return detected;
-		const canvasRead = await this.deps.canvas.readAll();
-		const canvasResult = detectCanvasBlackHoles(canvasRead.canvases);
+		let canvasRead: Awaited<ReturnType<CanvasSource['readAll']>>;
+		let canvasResult: ReturnType<typeof detectCanvasBlackHoles>;
+		try {
+			canvasRead = await this.deps.canvas.readAll();
+			canvasResult = detectCanvasBlackHoles(canvasRead.canvases);
+		} catch (cause) {
+			// A canvas read is vault I/O and can reject: it still leaves as a typed error.
+			return err(toGraphError(cause));
+		}
 		const finalReport: DetectionReport = {
 			...detected.value,
 			findings: canonicalFindings([...detected.value.findings, ...canvasResult.findings]),
@@ -99,5 +111,31 @@ export class DetectionService extends EventTarget {
 		this.lastReport = finalReport;
 		this.dispatchEvent(new CustomEvent(DETECTION_REPORT_EVENT, { detail: finalReport }));
 		return ok(finalReport);
+	}
+
+	/**
+	 * Sends facts for paths the worker does not hold yet and for paths the index
+	 * invalidated since the last run, in bounded batches (Pitfall 12). A failed
+	 * batch leaves its paths unloaded, so the next run retries them.
+	 */
+	private async backfillFacts(): Promise<Result<void>> {
+		const files = this.deps.files();
+		for (const path of this.deps.index.drainChangedPaths?.() ?? []) {
+			this.factsLoaded.delete(path);
+		}
+		const toLoad = files.filter((path) => !this.factsLoaded.has(path));
+		const batchSize = this.deps.batchSize ?? DEFAULT_FACTS_BATCH_SIZE;
+		for (let start = 0; start < toLoad.length; start += batchSize) {
+			const loaded: { path: string; facts: NoteFacts }[] = [];
+			for (const path of toLoad.slice(start, start + batchSize)) {
+				const result = this.deps.source.factsForPath(path);
+				if (result.ok) loaded.push({ path, facts: result.value });
+			}
+			if (loaded.length === 0) continue;
+			const applied = await this.deps.runner.applyFacts(loaded.map((entry) => entry.facts));
+			if (!applied.ok) return applied;
+			for (const entry of loaded) this.factsLoaded.add(entry.path);
+		}
+		return ok(undefined);
 	}
 }

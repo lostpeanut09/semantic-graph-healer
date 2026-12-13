@@ -27,11 +27,12 @@ const CANVAS = JSON.stringify({
 });
 
 /** The whole pipeline over a mock vault: real adapters, inline runner, stub index state. */
-function createPipeline() {
+function createPipeline(changed: string[] = []) {
 	const app = createConfiguredApp({ ...MOCK_VAULT_FILES, 'boards/b.canvas': CANVAS });
 	const source = new NativeMetadataSource(app);
 	const runner = new InlineGraphRunner();
 	const markdown = () => app.vault.getMarkdownFiles().map((file) => file.path);
+	const exclusiveCalls: string[] = [];
 	const service = new DetectionService({
 		runner,
 		source,
@@ -42,11 +43,17 @@ function createPipeline() {
 				...initialIndexState(),
 				analyzedAt: NOW - 45 * DAY_MS,
 			}),
+			// The real service drains invalidated paths; the test feeds them directly.
+			drainChangedPaths: () => changed.splice(0),
+			runExclusive: <T>(work: () => Promise<T>): Promise<T> => {
+				exclusiveCalls.push('detect');
+				return work();
+			},
 		},
 		files: markdown,
 		now: () => NOW,
 	});
-	return { app, source, runner, service, markdown };
+	return { app, source, runner, service, markdown, exclusiveCalls };
 }
 
 /** Feeds every markdown note's typed edges into the runner, exactly as the index pass would. */
@@ -98,5 +105,28 @@ describe('DetectionService end-to-end', () => {
 		await service.run();
 
 		expect(factsSpy.mock.calls.length).toBe(afterFirstRun);
+	});
+
+	it('re-reads facts only for a path the index invalidated (WR-01)', async () => {
+		const changed: string[] = [];
+		const { source, service } = createPipeline(changed);
+		const factsSpy = vi.spyOn(source, 'factsForPath');
+		await service.run();
+		factsSpy.mockClear();
+
+		changed.push('notes/alpha.md');
+		await service.run();
+
+		expect(factsSpy.mock.calls.map(([path]) => path)).toEqual(['notes/alpha.md']);
+	});
+
+	it('runs the detect pass exclusively so no index pass can interleave (WR-05)', async () => {
+		const { source, runner, service, markdown, exclusiveCalls } = createPipeline();
+		await indexVault(source, runner, markdown());
+
+		const result = await service.run();
+
+		expect(result.ok).toBe(true);
+		expect(exclusiveCalls).toEqual(['detect']);
 	});
 });
