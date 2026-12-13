@@ -806,3 +806,98 @@ describe('VaultIndexService progress cadence', () => {
 		expect(progress.map((event) => event.processed)).toEqual([0, 100, 200, 250]);
 	});
 });
+
+describe('VaultIndexService whenIdle', () => {
+	/** True once the promise settles: five microtask flushes expose an already-resolved promise. */
+	async function settled(promise: Promise<void>): Promise<boolean> {
+		let done = false;
+		void promise.then(() => {
+			done = true;
+		});
+		for (let index = 0; index < 5; index += 1) await Promise.resolve();
+		return done;
+	}
+
+	/** A runner whose applyDelta waits on one gate per call, so a test controls pass progress. */
+	function gatedRunner() {
+		const inline = new InlineGraphRunner();
+		const gates: Array<() => void> = [];
+		const runner: GraphRunner = {
+			async applyDelta(delta: GraphDelta): Promise<Result<GraphStats>> {
+				await new Promise<void>((resolve) => gates.push(resolve));
+				return inline.applyDelta(delta);
+			},
+			stats: () => inline.stats(),
+			applyFacts: (notes) => inline.applyFacts(notes),
+			detect: (options) => inline.detect(options),
+			dispose: () => inline.dispose(),
+		};
+		return { runner, gates };
+	}
+
+	it('does not resolve while a pass is pending and resolves after it finishes', async () => {
+		vi.useFakeTimers();
+		try {
+			const { runner, gates } = gatedRunner();
+			const { service, source } = createService({ paths: ['a.md'], runner });
+			source.dirty.add('a.md');
+
+			const started = service.start();
+			await vi.waitFor(() => expect(gates.length).toBe(1));
+
+			expect(await settled(service.whenIdle())).toBe(false);
+
+			gates[0]?.();
+			await started;
+			expect(await settled(service.whenIdle())).toBe(true);
+			expect(service.getIndexState().analyzedAt).toBe(42);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('keeps waiting for a rerun queued by the finishing pass', async () => {
+		vi.useFakeTimers();
+		try {
+			const { runner, gates } = gatedRunner();
+			const { service, source } = createService({ paths: ['a.md'], runner });
+			source.dirty.add('a.md');
+
+			const started = service.start();
+			await vi.waitFor(() => expect(gates.length).toBe(1));
+			service.invalidate('a.md');
+			await vi.advanceTimersByTimeAsync(500);
+			gates[0]?.();
+
+			// The rerun requested by the first pass starts and is gated again.
+			await vi.waitFor(() => expect(gates.length).toBe(2));
+			expect(await settled(service.whenIdle())).toBe(false);
+
+			gates[1]?.();
+			await started;
+			expect(await settled(service.whenIdle())).toBe(true);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('resolves immediately when no pass is running', async () => {
+		const { service } = createService();
+
+		await expect(service.whenIdle()).resolves.toBeUndefined();
+	});
+
+	it('stamps lastMetadataEventAt when a vault event invalidates a path', () => {
+		vi.useFakeTimers();
+		try {
+			const { service } = createService();
+			expect(service.getIndexState().lastMetadataEventAt).toBeNull();
+
+			service.invalidate('a.md');
+
+			expect(service.getIndexState().lastMetadataEventAt).toBe(42);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+});

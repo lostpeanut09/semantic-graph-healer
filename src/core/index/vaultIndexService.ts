@@ -189,6 +189,11 @@ export class VaultIndexService extends EventTarget {
 		}
 	}
 
+	/** RED stub: resolves immediately instead of waiting for the running pass and its rerun. */
+	async whenIdle(): Promise<void> {
+		return;
+	}
+
 	private async runPassOnce(): Promise<PassResult> {
 		const paths = new Set(this.pending);
 		this.pending.clear();
