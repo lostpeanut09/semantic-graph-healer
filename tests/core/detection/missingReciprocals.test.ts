@@ -44,7 +44,8 @@ function stateWith(edges: readonly TypedEdge[]): AnalysisState {
 	};
 	for (const record of edges) {
 		register(record.source);
-		if (record.target !== null) register(record.target);
+		// Notes are markdown files; an attachment target stays a non-note on purpose.
+		if (record.target !== null && record.target.endsWith('.md')) register(record.target);
 		bySource.get(record.source)?.push(record);
 	}
 	const state = createAnalysisState();
@@ -150,7 +151,7 @@ describe('DET-04 missing reciprocal detector', () => {
 
 	it('sorts findings by source, target then key', () => {
 		const findings = detect([
-			hierarchy('b.md', 'a.md', 'up'),
+			hierarchy('b.md', 'd.md', 'up'),
 			hierarchy('a.md', 'c.md', 'next'),
 			hierarchy('a.md', 'b.md', 'up'),
 			hierarchy('a.md', 'b.md', 'prev'),
@@ -161,7 +162,7 @@ describe('DET-04 missing reciprocal detector', () => {
 			['a.md', 'b.md', findingId('missing-reciprocal', 'prev', ['a.md', 'b.md'])],
 			['a.md', 'b.md', findingId('missing-reciprocal', 'up', ['a.md', 'b.md'])],
 			['a.md', 'c.md', findingId('missing-reciprocal', 'next', ['a.md', 'c.md'])],
-			['b.md', 'a.md', findingId('missing-reciprocal', 'up', ['b.md', 'a.md'])],
+			['b.md', 'd.md', findingId('missing-reciprocal', 'up', ['b.md', 'd.md'])],
 		]);
 	});
 
