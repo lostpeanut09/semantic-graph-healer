@@ -133,6 +133,8 @@ describe('diffReports', () => {
 	});
 
 	it('diffs by id: untouched findings stay unchanged, the changed note moves', () => {
+		// Pinned to the orphan detector: this test specifies diffReports, so it must not
+		// depend on which detectors the full registry currently contains.
 		const before = runDetection(
 			contextFor(
 				stateWith([
@@ -142,6 +144,7 @@ describe('diffReports', () => {
 					['d.md', []],
 				]),
 			),
+			[orphans],
 		);
 		const after = runDetection(
 			contextFor(
@@ -152,6 +155,7 @@ describe('diffReports', () => {
 					['d.md', []],
 				]),
 			),
+			[orphans],
 		);
 		const diff = diffReports(before, after);
 		expect(diff.added).toEqual([]);
