@@ -57,7 +57,7 @@ const isPrimitive = (value: unknown): value is string | number | boolean =>
  * Dangerous keys are skipped before they are read; the scalar record has no prototype.
  */
 export function sanitizeFrontmatter(raw: unknown): FrontmatterFacts {
-	const scalars: Record<string, string> = Object.create(null);
+	const scalars = Object.create(null) as Record<string, string>;
 	const multiValueKeys: { key: string; values: string[] }[] = [];
 	if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
 		return { scalars, multiValueKeys };
