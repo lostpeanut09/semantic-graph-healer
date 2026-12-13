@@ -178,4 +178,12 @@ describe('normalizeTags', () => {
 	it('returns an empty list for no tags', () => {
 		expect(normalizeTags([])).toEqual([]);
 	});
+
+	it('caps the tag count and each tag length (IN-07)', () => {
+		const many = Array.from({ length: 500 }, (_, position) => `t${String(position).padStart(3, '0')}`);
+		const normalized = normalizeTags(many);
+		expect(normalized).toHaveLength(FACT_LIMITS.maxTags);
+		expect(normalized[0]).toBe('t000');
+		expect(normalizeTags(['x'.repeat(1000)])[0]).toHaveLength(FACT_LIMITS.maxStringLength);
+	});
 });

@@ -80,17 +80,18 @@ export const edgeCandidateSchema = z.object({
 const cachedReferenceShape = z.object({ link: z.string(), original: z.string() });
 
 /**
- * WR-07/D-04b: the raw `CachedMetadata` shape the adapter maps from, validated BEFORE mapping so
- * a corrupt cache (a truthy non-array link list, a null element) becomes a parse Result at the
- * port instead of a `TypeError`. All three arrays are optional (03-RESEARCH P6): an empty cache
- * `{}` and a cache without embeds/frontmatter links are normal. Plain `z.object` strips unknown
- * keys; required string leaves keep junk candidates out (the `edgeCandidateSchema` parse stays as
- * a second gate).
+ * WR-07/D-04b/IN-06: the raw `CachedMetadata` shape the adapter maps from, validated BEFORE
+ * mapping so a corrupt cache (a truthy non-array link list, a null element, a malformed tags
+ * entry) becomes a parse Result at the port instead of a `TypeError`. All arrays are optional
+ * (03-RESEARCH P6): an empty cache `{}` and a cache without embeds/frontmatter links/tags are
+ * normal. Plain `z.object` strips unknown keys; required string leaves keep junk candidates out
+ * (the `edgeCandidateSchema` parse stays as a second gate).
  */
 export const cachedMetadataShapeSchema = z.object({
 	links: z.optional(z.array(cachedReferenceShape)),
 	embeds: z.optional(z.array(cachedReferenceShape)),
 	frontmatterLinks: z.optional(z.array(z.extend(cachedReferenceShape, { key: z.string() }))),
+	tags: z.optional(z.array(z.object({ tag: z.string() }))),
 });
 
 /** D-01/REP-17: confidence is bounded at the boundary rather than by convention. */

@@ -5,7 +5,7 @@
  */
 import type { GraphStats } from '../../ports/graphEngine';
 import type { GraphView } from './graphView';
-import { densityBandFor, densityOf } from './health';
+import { densityBandFor, densityOf, densityRatioOf } from './health';
 import type { TopologicalMetricRecord } from './types';
 
 /** Report-level rollup of the metric records plus graph counters. */
@@ -64,6 +64,7 @@ export function summarizeMetrics(
 		maxOutDegree,
 		communityCount: communities.size,
 		density,
-		densityBand: densityBandFor(density).id,
+		// Exact ratio for the band; the rounded one above is only for display (IN-04).
+		densityBand: densityBandFor(densityRatioOf(stats.nodes, graph.logicalEdgeCount)).id,
 	};
 }

@@ -15,8 +15,6 @@ export interface DensityBand {
 /** Every tunable number the detection engine reads; injected through the context. */
 export interface DetectionConstants {
 	readonly confidences: Readonly<Record<DetectorId, number>>;
-	readonly blackHoleMinInDegree: number;
-	readonly mocSaturationMaxChildren: number;
 	readonly structuralGapHubGuard: number;
 	readonly structuralGapMaxMiddles: number;
 	readonly bridgeCap: number;
@@ -31,6 +29,7 @@ export interface DetectionConstants {
 		readonly maxKeys: number;
 		readonly maxValuesPerKey: number;
 		readonly maxStringLength: number;
+		readonly maxTags: number;
 	};
 }
 
@@ -55,8 +54,6 @@ export const DEFAULT_CONSTANTS: DetectionConstants = Object.freeze({
 		'structural-deviation': 0.7,
 		'canvas-black-hole': 0.8,
 	}),
-	blackHoleMinInDegree: 10,
-	mocSaturationMaxChildren: 25,
 	structuralGapHubGuard: 50,
 	structuralGapMaxMiddles: 10,
 	bridgeCap: 100,
@@ -95,7 +92,7 @@ export const DEFAULT_CONSTANTS: DetectionConstants = Object.freeze({
 	allowMultiValue: Object.freeze(['aliases', 'tags', 'cssclasses']),
 	freshnessHorizonDays: 90,
 	maxCanvasBytes: 5 * 1024 * 1024,
-	factLimits: Object.freeze({ maxKeys: 100, maxValuesPerKey: 20, maxStringLength: 200 }),
+	factLimits: Object.freeze({ maxKeys: 100, maxValuesPerKey: 20, maxStringLength: 200, maxTags: 100 }),
 });
 
 /** Clamps a number into 0..1. */

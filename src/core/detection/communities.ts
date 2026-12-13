@@ -98,11 +98,9 @@ export function detectCommunities(graph: GraphView): Map<string, number> {
 				const state = communities.get(candidate);
 				if (state === undefined) continue;
 				const score = (weights.get(candidate) ?? 0) * twoM - noteDegree * state.sumDegree;
-				const winsTie =
-					score === bestScore &&
-					best !== own &&
-					compareCodeUnits(state.smallest, communities.get(best)?.smallest ?? best) < 0;
-				if (score > bestScore || winsTie) {
+				// Candidates are visited smallest-first, so a strict comparison keeps the
+				// earlier (smaller) community on a tie by construction.
+				if (score > bestScore) {
 					best = candidate;
 					bestScore = score;
 				}

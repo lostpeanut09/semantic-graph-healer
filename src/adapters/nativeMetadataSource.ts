@@ -1,4 +1,4 @@
-import type { App, CachedMetadata, EventRef, TAbstractFile } from 'obsidian';
+import type { App, EventRef, TAbstractFile } from 'obsidian';
 import { TFile } from 'obsidian';
 import * as z from 'zod/mini';
 import { err, ok, type Result } from '../model/errors';
@@ -73,11 +73,21 @@ export class NativeMetadataSource implements IMetadataSource {
 		// The vault root folder's path is '/', but NoteFacts documents '' at the root:
 		// levelOf counts path segments, so '/' would count as two levels (WR-02).
 		const parentPath = file.parent?.path ?? '';
+		let tags: string[] = [];
+		if (cache !== null) {
+			// The same boundary validation edgesForPath does: a malformed cache shape is a
+			// vault-side failure converted to Result::Err, never a TypeError (IN-06).
+			const shape = cachedMetadataShapeSchema.safeParse(cache);
+			if (!shape.success) {
+				return err({ kind: 'parse', path, issues: shape.error.issues.map((issue) => issue.message) });
+			}
+			tags = this.allTagsFor(shape.data.tags, cache.frontmatter);
+		}
 		return ok({
 			path: file.path,
 			name: file.basename,
 			folder: parentPath === '/' ? '' : parentPath,
-			tags: cache === null ? [] : normalizeTags(this.allTagsFor(cache)),
+			tags: normalizeTags(tags),
 			// cache.frontmatter is untyped user YAML: it only ever leaves through the sanitizer.
 			frontmatter: sanitizeFrontmatter(cache === null ? undefined : cache.frontmatter),
 			mtime: file.stat.mtime,
@@ -85,8 +95,11 @@ export class NativeMetadataSource implements IMetadataSource {
 	}
 
 	/** Inline tags plus frontmatter tags, mirroring `getAllTags` (the mock has no such export). */
-	private allTagsFor(cache: CachedMetadata): string[] {
-		return [...(cache.tags ?? []).map((tag) => tag.tag), ...tagsFromFrontmatter(cache.frontmatter)];
+	private allTagsFor(
+		tags: readonly { tag: string }[] | undefined,
+		frontmatter: unknown,
+	): string[] {
+		return [...(tags ?? []).map((tag) => tag.tag), ...tagsFromFrontmatter(frontmatter)];
 	}
 
 	get dirtyPaths(): DirtySet {

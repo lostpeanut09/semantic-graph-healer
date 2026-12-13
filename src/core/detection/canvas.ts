@@ -8,6 +8,7 @@
  * Node `file`/`url` references are data here: they are never resolved or
  * opened (T-05-18).
  */
+import { DEFAULT_CONSTANTS } from './constants';
 import { compareCodeUnits, findingId } from './id';
 import type { Finding } from './types';
 
@@ -81,8 +82,13 @@ export function canvasDegrees(canvas: JsonCanvas): CanvasDegrees {
  * One finding per black-hole node, ordered by (canvas path, node id) so the
  * output is independent of vault listing and edge insertion order. `parsed`
  * counts the canvases consumed: every input is already parsed JSON.
+ * `confidence` defaults to the shipped constant so tuning it moves canvas
+ * findings too (IN-01).
  */
-export function detectCanvasBlackHoles(canvases: readonly CanvasFileInput[]): CanvasSummary {
+export function detectCanvasBlackHoles(
+	canvases: readonly CanvasFileInput[],
+	confidence: number = DEFAULT_CONSTANTS.confidences['canvas-black-hole'],
+): CanvasSummary {
 	const findings: Finding[] = [];
 	let danglingEdges = 0;
 	const ordered = [...canvases].sort((a, b) => compareCodeUnits(a.path, b.path));
@@ -97,7 +103,7 @@ export function detectCanvasBlackHoles(canvases: readonly CanvasFileInput[]): Ca
 			findings.push({
 				id: findingId('canvas-black-hole', `node:${nodeId}`, [path]),
 				kind: 'canvas-black-hole',
-				confidence: 0.8,
+				confidence,
 				notes: [path],
 				explanation: `Canvas node ${nodeId} has ${outDegree} outgoing and ${inDegree} incoming edges.`,
 				suggestion: { kind: 'add-canvas-edge', payload: { canvas: path, node: nodeId } },

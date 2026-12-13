@@ -28,10 +28,15 @@ export interface HealthInput {
 
 const DAY_MS = 86_400_000;
 
+/** Directed density before rounding: band selection compares the exact value. */
+export function densityRatioOf(notes: number, logicalEdges: number): number {
+	if (notes <= 1) return 0;
+	return logicalEdges / (notes * (notes - 1));
+}
+
 /** Directed density: logical edges over the V·(V−1) possible ordered pairs, rounded to 3 decimals. */
 export function densityOf(notes: number, logicalEdges: number): number {
-	if (notes <= 1) return 0;
-	return round3(logicalEdges / (notes * (notes - 1)));
+	return round3(densityRatioOf(notes, logicalEdges));
 }
 
 /** The first band whose upper bound exceeds the density; the last band above every threshold. */
@@ -67,12 +72,16 @@ export function computeHealth(
 	);
 	const ageDays = Number.isFinite(stamp) ? (input.now - stamp) / DAY_MS : 0;
 	const freshness = round3(clamp01(1 - ageDays / constants.freshnessHorizonDays));
-	const density = densityOf(input.notes, input.logicalEdges);
+	// The band comes from the exact ratio: rounding first can push a value over a
+	// band boundary it never crossed (IN-04).
 	return {
 		connectivity,
 		linkIntegrity,
 		structure,
 		freshness,
-		densityBand: densityBandFor(density, constants.densityBands).id,
+		densityBand: densityBandFor(
+			densityRatioOf(input.notes, input.logicalEdges),
+			constants.densityBands,
+		).id,
 	};
 }

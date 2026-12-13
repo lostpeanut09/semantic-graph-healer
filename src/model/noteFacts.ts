@@ -28,14 +28,15 @@ export interface NoteFacts {
 }
 
 /**
- * Caps enforced by {@link sanitizeFrontmatter}. Mirrors `DEFAULT_CONSTANTS.factLimits`
- * (`src/core/detection/constants.ts` owns the canonical values); a test asserts the two
- * are deep-equal so they cannot drift.
+ * Caps enforced by {@link sanitizeFrontmatter} and {@link normalizeTags}. Mirrors
+ * `DEFAULT_CONSTANTS.factLimits` (`src/core/detection/constants.ts` owns the canonical
+ * values); a test asserts the two are deep-equal so they cannot drift.
  */
 export const FACT_LIMITS = Object.freeze({
 	maxKeys: 100,
 	maxValuesPerKey: 20,
 	maxStringLength: 200,
+	maxTags: 100,
 });
 
 /** Keys that would tamper with an object's prototype if they were ever assigned. */
@@ -109,12 +110,16 @@ export function sanitizeFrontmatter(raw: unknown): FrontmatterFacts {
 	return { scalars, multiValueKeys };
 }
 
-/** Strips leading '#', drops empties, dedupes case-sensitively and sorts by code unit. */
+/**
+ * Strips leading '#', drops empties, dedupes case-sensitively, sorts by code unit and
+ * enforces the tag caps: a pathological tag list never crosses the worker boundary
+ * unbounded (IN-07).
+ */
 export function normalizeTags(raw: readonly string[]): string[] {
 	const tags = new Set<string>();
 	for (const tag of raw) {
-		const stripped = tag.trim().replace(/^#+/, '');
+		const stripped = tag.trim().replace(/^#+/, '').slice(0, FACT_LIMITS.maxStringLength);
 		if (stripped.length > 0) tags.add(stripped);
 	}
-	return [...tags].sort(compareCodeUnits);
+	return [...tags].sort(compareCodeUnits).slice(0, FACT_LIMITS.maxTags);
 }

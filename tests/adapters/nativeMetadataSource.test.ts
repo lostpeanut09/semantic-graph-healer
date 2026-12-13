@@ -211,6 +211,15 @@ describe('NativeMetadataSource', () => {
 			expect(result.value.folder).toBe('');
 		});
 
+		it('returns a parse Result for a malformed tags entry (IN-06)', () => {
+			const app = appFor();
+			seedCache(app, 'notes/alpha.md', { tags: [null] });
+			const result = new NativeMetadataSource(app).factsForPath('notes/alpha.md');
+			expect(result.ok).toBe(false);
+			if (result.ok) return;
+			expect(result.error.kind).toBe('parse');
+		});
+
 		it('returns not_found for a path with no file', () => {
 			expect(sourceFor().factsForPath('notes/does-not-exist.md')).toEqual({
 				ok: false,
