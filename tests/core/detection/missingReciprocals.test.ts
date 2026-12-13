@@ -192,7 +192,10 @@ describe('DET-04 missing reciprocal detector', () => {
 				return view.out(path);
 			},
 		};
-		missingReciprocals.detect(createDetectionContext({ graph: counting, now: 1 }));
+		const context = createDetectionContext({ graph: counting, now: 1 });
+		// Only the detector's own lookups: shared preparation traverses the view too.
+		outCalls.clear();
+		missingReciprocals.detect(context);
 		expect(outCalls.get('hub.md')).toBe(1);
 	});
 

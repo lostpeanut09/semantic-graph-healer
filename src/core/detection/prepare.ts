@@ -213,7 +213,7 @@ export function prepareDerived(graph: GraphView): DerivedIndexes {
 		sortedNotes: graph.sortedNotes,
 		outDegree,
 		inDegree,
-		stronglyConnected: stronglyConnected(graph.sortedNotes, graph.out),
+		stronglyConnected: stronglyConnected(graph.sortedNotes, (node) => graph.out(node)),
 		components: connectedComponents(graph.sortedNotes, neighbors),
 		articulation: articulationPoints(graph.sortedNotes, neighbors),
 	};
