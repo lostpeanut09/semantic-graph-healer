@@ -186,15 +186,20 @@ describe('DET-11 bridge-note detector', () => {
 	});
 
 	it('breaks equal separated sizes by path', () => {
-		// Six-note chain: b and e separate 4, c and d separate 3.
+		// Six-note chain: n001 and n004 separate 4, n002 and n003 separate 3.
 		const findings = detect(chainEdges(6));
-		expect(findings.map((finding) => finding.notes[0])).toEqual(['b.md', 'e.md', 'c.md', 'd.md']);
+		expect(findings.map((finding) => finding.notes[0])).toEqual([
+			'n001.md',
+			'n004.md',
+			'n002.md',
+			'n003.md',
+		]);
 	});
 
 	it('rounds confidence to three decimals', () => {
-		// Seven-note chain: b separates 5, so 0.5 + 0.4 * 5 / 7 = 0.785714... -> 0.786.
+		// Seven-note chain: n001 separates 5, so 0.5 + 0.4 * 5 / 7 = 0.785714... -> 0.786.
 		const findings = detect(chainEdges(7));
-		expect(findings[0]?.notes[0]).toBe('b.md');
+		expect(findings[0]?.notes[0]).toBe('n001.md');
 		expect(findings[0]?.confidence).toBe(0.786);
 	});
 
