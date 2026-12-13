@@ -39,6 +39,9 @@ export class WorkerGraphRunner implements GraphRunner {
 		} catch (cause) {
 			return err(toWorkerError(cause));
 		}
-		return response.kind === 'ok' ? ok(response.stats) : err(response.error);
+		if (response.kind === 'ok') return ok(response.stats);
+		if (response.kind === 'error') return err(response.error);
+		// Unreachable for a stats/apply request; the detected response is mapped in detect().
+		return err({ kind: 'vault', message: 'unexpected detected response' });
 	}
 }
