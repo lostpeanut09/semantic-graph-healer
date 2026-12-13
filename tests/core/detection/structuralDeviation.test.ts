@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { detectCommunities } from '../../../src/core/detection/communities';
 import { DEFAULT_CONSTANTS } from '../../../src/core/detection/constants';
-import { createDetectionContext, type DetectionContext } from '../../../src/core/detection/context';
+import { createDetectionContext } from '../../../src/core/detection/context';
 import { structuralDeviation } from '../../../src/core/detection/detectors/structuralDeviation';
 import { createGraphView, type GraphView } from '../../../src/core/detection/graphView';
 import { findingId } from '../../../src/core/detection/id';
-import type { Finding } from '../../../src/core/detection/types';
+import type { DetectionContext, Finding } from '../../../src/core/detection/types';
 import type { NoteFacts } from '../../../src/model/noteFacts';
 import type { TypedEdge } from '../../../src/model/graph';
 import { applyDelta, createAnalysisState, type AnalysisState } from '../../../src/workers/analysisCore';
@@ -109,9 +109,7 @@ function stateFromScenario(scenario: DetectionScenario): AnalysisState {
 /** Runs the detector over one named mock-vault scenario through the default partition. */
 function detectScenario(name: ScenarioName): readonly Finding[] {
 	const scenario = buildScenario(name);
-	const notes = new Map<string, NoteFacts>(
-		[...scenario.facts].map(([path, entry]) => [path, entry as NoteFacts]),
-	);
+	const notes = new Map<string, NoteFacts>([...scenario.facts]);
 	return structuralDeviation.detect(
 		createDetectionContext({ graph: createGraphView(stateFromScenario(scenario)), notes, now: 1 }),
 	);
@@ -270,10 +268,12 @@ describe('DET-15 structural-deviation detector', () => {
 			[
 				['m.md', 'x'],
 				['n.md', 'y'],
+				['o.md', 'z'],
 			],
 			[
 				['a.md', 'x'],
 				['b.md', 'y'],
+				['c.md', 'z'],
 			],
 		);
 		expect(findings.map((finding) => finding.notes[0])).toEqual(['a.md', 'm.md']);

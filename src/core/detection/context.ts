@@ -3,6 +3,7 @@
  * the inline runner and hand-built tests provide identical inputs.
  */
 import type { NoteFacts } from '../../model/noteFacts';
+import { detectCommunities } from './communities';
 import { DEFAULT_CONSTANTS, type DetectionConstants } from './constants';
 import { prepareDerived } from './prepare';
 import type { GraphView } from './graphView';
@@ -21,7 +22,6 @@ export interface DetectionContextInput {
 }
 
 const EMPTY_NOTES: ReadonlyMap<string, NoteFacts> = new Map();
-const EMPTY_COMMUNITIES: ReadonlyMap<string, number> = new Map();
 
 /**
  * Builds the immutable context every detector reads.
@@ -35,7 +35,9 @@ export function createDetectionContext(input: DetectionContextInput): DetectionC
 	return {
 		graph: input.graph,
 		notes: input.notes ?? EMPTY_NOTES,
-		communities: input.communities ?? EMPTY_COMMUNITIES,
+		// The partition is a provider seam: an injected one wins verbatim, so
+		// Phase 6 can swap Louvain in without touching a detector.
+		communities: input.communities ?? detectCommunities(input.graph),
 		derived: prepareDerived(input.graph),
 		constants: input.constants ?? DEFAULT_CONSTANTS,
 		options,
