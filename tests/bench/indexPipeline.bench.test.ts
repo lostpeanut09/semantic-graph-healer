@@ -90,6 +90,10 @@ function createSyntheticSource(edges: Map<string, TypedEdge[]>): IMetadataSource
 			const value = edges.get(path);
 			return value ? ok(value) : err({ kind: 'not_found', path });
 		},
+		factsForPath(path) {
+			// This bench never reads facts: the same typed error a vanished file produces.
+			return err({ kind: 'not_found', path });
+		},
 		drainDirtyPaths() {
 			const drained = [...dirty];
 			dirty.clear();

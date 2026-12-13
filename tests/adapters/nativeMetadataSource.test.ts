@@ -165,6 +165,64 @@ describe('NativeMetadataSource', () => {
 		});
 	});
 
+	describe('factsForPath', () => {
+		/** `cache__` is mock-only: seed the raw cache so the adapter sees exactly these facts. */
+		const seedCache = (app: App, path: string, cache: Record<string, unknown>) => {
+			const mockCache = app.metadataCache as unknown as { cache__: Map<string, unknown> };
+			mockCache.cache__.set(path, cache);
+		};
+
+		it('returns name, folder, mtime and sanitized facts for an indexed file', () => {
+			const app = appFor();
+			seedCache(app, 'notes/alpha.md', {
+				tags: [{ tag: '#inline/b' }, { tag: '#inline/a' }, { tag: '#inline/a' }],
+				frontmatter: { aliases: ['a', 'b'], apiKey: 'sk-test', title: 'Alpha' },
+			});
+			const result = new NativeMetadataSource(app).factsForPath('notes/alpha.md');
+			expect(result.ok).toBe(true);
+			if (!result.ok) return;
+			expect(result.value).toMatchObject({ path: 'notes/alpha.md', name: 'alpha', folder: 'notes' });
+			expect(typeof result.value.mtime).toBe('number');
+			expect(result.value.tags).toEqual(['inline/a', 'inline/b']);
+			expect(result.value.frontmatter.multiValueKeys).toEqual([{ key: 'aliases', values: ['a', 'b'] }]);
+			expect(result.value.frontmatter.scalars).toMatchObject({ apiKey: '[redacted]', title: 'Alpha' });
+			// T-05-10: the raw secret never leaves the adapter.
+			expect(JSON.stringify(result.value)).not.toContain('sk-test');
+		});
+
+		it('merges frontmatter tags with inline tags', () => {
+			const app = appFor();
+			seedCache(app, 'notes/beta.md', {
+				tags: [{ tag: '#shared' }],
+				frontmatter: { tags: ['#fm-zone', 'shared', '#second'] },
+			});
+			const result = new NativeMetadataSource(app).factsForPath('notes/beta.md');
+			if (!result.ok) throw new Error('expected facts');
+			expect(result.value.tags).toEqual(['fm-zone', 'second', 'shared']);
+		});
+
+		it('returns not_found for a path with no file', () => {
+			expect(sourceFor().factsForPath('notes/does-not-exist.md')).toEqual({
+				ok: false,
+				error: { kind: 'not_found', path: 'notes/does-not-exist.md' },
+			});
+		});
+
+		it('returns empty facts for a file with no metadata cache', () => {
+			const result = sourceFor().factsForPath('data/plain.txt');
+			if (!result.ok) throw new Error('expected facts');
+			expect(result.value).toMatchObject({
+				path: 'data/plain.txt',
+				name: 'plain',
+				folder: 'data',
+				tags: [],
+			});
+			expect(result.value.frontmatter.multiValueKeys).toEqual([]);
+			expect(Object.keys(result.value.frontmatter.scalars)).toEqual([]);
+			expect(typeof result.value.mtime).toBe('number');
+		});
+	});
+
 	describe('dirty set', () => {
 		const started = () => {
 			const app = appFor();

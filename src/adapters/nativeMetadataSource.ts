@@ -1,13 +1,27 @@
-import type { App, EventRef, TAbstractFile } from 'obsidian';
+import type { App, CachedMetadata, EventRef, TAbstractFile } from 'obsidian';
 import { TFile } from 'obsidian';
 import * as z from 'zod/mini';
 import { err, ok, type Result } from '../model/errors';
 import { classifyUnresolved, type TypedEdge } from '../model/graph';
+import { normalizeTags, sanitizeFrontmatter, type NoteFacts } from '../model/noteFacts';
 import { cachedMetadataShapeSchema, edgeCandidateSchema } from '../model/schemas';
 import type { DirtySet, IMetadataSource } from '../ports/metadataSource';
 import { linktextPath, resolveLinkpath } from './linkPaths';
 
 type EdgeCandidate = z.infer<typeof edgeCandidateSchema>;
+
+/**
+ * Frontmatter tags the way `getAllTags` reads them: a comma/space separated string
+ * or a list of strings. The test mock provides no `getAllTags`, so the adapter
+ * collects the same inputs itself.
+ */
+const tagsFromFrontmatter = (frontmatter: unknown): string[] => {
+	if (typeof frontmatter !== 'object' || frontmatter === null) return [];
+	const tags = (frontmatter as Record<string, unknown>)['tags'];
+	if (typeof tags === 'string') return tags.split(/[,\s]+/);
+	if (Array.isArray(tags)) return tags.filter((tag): tag is string => typeof tag === 'string');
+	return [];
+};
 
 /** The only graph module allowed to touch Obsidian's API. */
 export class NativeMetadataSource implements IMetadataSource {
@@ -44,6 +58,32 @@ export class NativeMetadataSource implements IMetadataSource {
 			return err({ kind: 'parse', path, issues: parsed.error.issues.map((issue) => issue.message) });
 		}
 		return ok(parsed.data.map((candidate) => this.resolveEdge(file, candidate)));
+	}
+
+	/**
+	 * Sanitized metadata beyond the edge index. A missing file is a typed error; an
+	 * unindexed file is not — its cache-less facts still carry name, folder and mtime.
+	 */
+	factsForPath(path: string): Result<NoteFacts> {
+		const file = this.app.vault.getAbstractFileByPath(path);
+		if (!(file instanceof TFile)) {
+			return err({ kind: 'not_found', path });
+		}
+		const cache = this.app.metadataCache.getFileCache(file);
+		return ok({
+			path: file.path,
+			name: file.basename,
+			folder: file.parent?.path ?? '',
+			tags: cache === null ? [] : normalizeTags(this.allTagsFor(cache)),
+			// cache.frontmatter is untyped user YAML: it only ever leaves through the sanitizer.
+			frontmatter: sanitizeFrontmatter(cache === null ? undefined : cache.frontmatter),
+			mtime: file.stat.mtime,
+		});
+	}
+
+	/** Inline tags plus frontmatter tags, mirroring `getAllTags` (the mock has no such export). */
+	private allTagsFor(cache: CachedMetadata): string[] {
+		return [...(cache.tags ?? []).map((tag) => tag.tag), ...tagsFromFrontmatter(cache.frontmatter)];
 	}
 
 	get dirtyPaths(): DirtySet {
