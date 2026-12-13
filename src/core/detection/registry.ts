@@ -3,7 +3,19 @@
  * the per-detector failure isolation boundary (05-RESEARCH Pattern 8).
  */
 import { withErrorBoundary, type GraphError } from '../../model/errors';
+import { blackHoles } from './detectors/blackHoles';
+import { branchingViolations } from './detectors/branchingViolations';
+import { bridgeNotes } from './detectors/bridgeNotes';
+import { brokenLinks } from './detectors/brokenLinks';
+import { cycles } from './detectors/cycles';
+import { isolatedClusters } from './detectors/isolatedClusters';
+import { missingReciprocals } from './detectors/missingReciprocals';
+import { mocSaturation } from './detectors/mocSaturation';
 import { orphans } from './detectors/orphans';
+import { semanticIncongruences } from './detectors/semanticIncongruences';
+import { structuralDeviation } from './detectors/structuralDeviation';
+import { structuralGaps } from './detectors/structuralGaps';
+import { taxonomicSkips } from './detectors/taxonomicSkips';
 import { buildReport } from './report';
 import type { DetectionContext, DetectionReport, Detector, DetectorError, Finding } from './types';
 
@@ -13,8 +25,27 @@ export interface DetectorRunResult {
 	readonly detectorErrors: readonly DetectorError[];
 }
 
-/** Fixed registration order; detectors are pure and stateless (05-13 completes the list). */
-export const DETECTOR_REGISTRY: readonly Detector[] = [orphans];
+/**
+ * The fixed registration order: every registry detector, exactly once. The
+ * fourteenth DetectorId, canvas-black-hole, is emitted by the canvas adapter,
+ * never here. Detectors are pure and stateless, so the order only fixes the
+ * concatenation sequence; the report re-sorts canonically anyway.
+ */
+export const DETECTOR_REGISTRY: readonly Detector[] = [
+	orphans,
+	brokenLinks,
+	structuralGaps,
+	missingReciprocals,
+	cycles,
+	blackHoles,
+	mocSaturation,
+	taxonomicSkips,
+	branchingViolations,
+	semanticIncongruences,
+	bridgeNotes,
+	isolatedClusters,
+	structuralDeviation,
+];
 
 /** A human-readable message for any boundary error without leaking an exception shape. */
 function messageOf(error: GraphError): string {

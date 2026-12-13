@@ -20,6 +20,7 @@ describe('initialIndexState', () => {
 	it('starts never-analyzed with zeroed counters and no progress', () => {
 		expect(initialIndexState()).toEqual({
 			analyzedAt: null,
+			lastMetadataEventAt: null,
 			changesSince: 0,
 			prunedCount: 0,
 			persistence: 'active',
@@ -32,6 +33,7 @@ describe('initialIndexState', () => {
 		expect(Object.keys(initialIndexState()).sort()).toEqual([
 			'analyzedAt',
 			'changesSince',
+			'lastMetadataEventAt',
 			'persistence',
 			'progress',
 			'prunedCount',

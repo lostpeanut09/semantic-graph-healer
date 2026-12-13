@@ -23,6 +23,8 @@ export interface IndexProgress {
 export interface IndexState {
 	/** Completion time of the last finished pass, or null when none ever completed. */
 	analyzedAt: number | null;
+	/** Time of the last observed metadata/vault event, or null when none arrived yet. */
+	lastMetadataEventAt: number | null;
 	/** Notes changed since the last pass. */
 	changesSince: number;
 	/** Notes dropped because their files disappeared. */
@@ -41,6 +43,7 @@ export const INDEX_PROGRESS_EVENT = 'sgh:index-progress';
 export function initialIndexState(): IndexState {
 	return {
 		analyzedAt: null,
+		lastMetadataEventAt: null,
 		changesSince: 0,
 		prunedCount: 0,
 		persistence: 'active',
