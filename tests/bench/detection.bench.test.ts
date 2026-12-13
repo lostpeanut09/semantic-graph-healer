@@ -1,17 +1,21 @@
 /**
- * Detection scale gate (DET-16, ANL-10): one full detect pass over the
- * synthetic vault at each scale, median of three, asserted against an absolute
- * budget. Context creation (graph view, derived indexes, communities) builds
- * once per scale and is not measured: the budget covers runDetection, exactly
- * what 05-RESEARCH A12 promises at 100k. The 100k case runs only under
- * `npm run test:scale` (`--mode scale`) so the default suite stays fast.
+ * Detection scale gate (DET-16, ANL-10): one production-shaped detect pass at
+ * each scale, median of three, asserted against an absolute budget.
+ *
+ * The measured span is what the worker pays per request (`detectInState` minus
+ * facts): graph view + derived indexes + runDetection. The community partition
+ * is A12's documented exclusion, so it is measured once per scale and printed
+ * as a recorded cost instead of being silently left out (WR-09). The 100k case
+ * runs only under `npm run test:scale` (`--mode scale`) so the default suite
+ * stays fast.
  */
 import { describe, expect, it } from 'vitest';
+import { detectCommunities } from '../../src/core/detection/communities';
 import { createDetectionContext } from '../../src/core/detection/context';
 import { createGraphView } from '../../src/core/detection/graphView';
 import { runDetection } from '../../src/core/detection/registry';
 import type { DetectionContext } from '../../src/core/detection/types';
-import { applyDelta, createAnalysisState } from '../../src/workers/analysisCore';
+import { applyDelta, createAnalysisState, type AnalysisState } from '../../src/workers/analysisCore';
 import { generateSyntheticVault } from '../fixtures/syntheticVault';
 
 /** Scale mode is opt-in: `vitest run --mode scale` (the `test:scale` script) adds 100k. */
@@ -19,11 +23,16 @@ const SCALE_MODE = (import.meta as { env?: { MODE?: string } }).env?.MODE === 's
 const SCALES: readonly number[] = SCALE_MODE ? [1_000, 10_000, 100_000] : [1_000, 10_000];
 
 /**
- * Absolute budgets in ms. 100k is 05-RESEARCH Assumption A12 (< 2 s in the
- * worker, excluding Louvain); the 1k/10k budgets are calibrated from the first
- * measured run with headroom and recorded in the plan SUMMARY.
+ * Budgets in ms. `detect` keeps A12's original figure for the pass it always
+ * covered (< 2 s at 100k, excluding Louvain). `total` covers the
+ * production-shaped span the old gate omitted (graph view + prepared indexes +
+ * detect): measured 2.57 s at 100k on the reference machine against A12's 2 s,
+ * so it is a regression guard, not A12 compliance - the gap is a recorded
+ * known cost until the context pass is optimized. 1k/10k are calibrated from
+ * measured runs with headroom.
  */
-const BUDGET_MS: Readonly<Record<number, number>> = { 1_000: 250, 10_000: 500, 100_000: 2_000 };
+const DETECT_BUDGET_MS: Readonly<Record<number, number>> = { 1_000: 250, 10_000: 500, 100_000: 2_000 };
+const TOTAL_BUDGET_MS: Readonly<Record<number, number>> = { 1_000: 300, 10_000: 600, 100_000: 3_000 };
 
 /** Upserts per applyDelta: the index pass's own batch size, so the bench builds like production. */
 const BATCH_SIZE = 500;
@@ -31,8 +40,8 @@ const BATCH_SIZE = 500;
 /** The injected clock: report assembly reads it, the measurement does not care. */
 const FIXED_NOW = Date.parse('2026-12-13T12:00:00.000Z');
 
-/** One detection context over `count` synthetic notes, built from batched upserts. */
-function contextAt(count: number): DetectionContext {
+/** One indexed analysis state over `count` synthetic notes, built from batched upserts. */
+function stateAt(count: number): AnalysisState {
 	const fixture = generateSyntheticVault(count, 42);
 	const state = createAnalysisState();
 	const entries = [...fixture.edges.entries()];
@@ -42,11 +51,25 @@ function contextAt(count: number): DetectionContext {
 			deletes: [],
 		});
 	}
+	return state;
+}
+
+/** The production-shaped context: everything `detectInState` builds, partition injected. */
+function contextAt(
+	state: AnalysisState,
+	communities: ReadonlyMap<string, number>,
+): DetectionContext {
 	return createDetectionContext({
 		graph: createGraphView(state),
 		notes: state.noteFacts,
+		communities,
 		now: FIXED_NOW,
 	});
+}
+
+/** Median of a non-empty list. */
+function median(values: readonly number[]): number {
+	return [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)] ?? Number.POSITIVE_INFINITY;
 }
 
 describe('detection scale', () => {
@@ -54,24 +77,39 @@ describe('detection scale', () => {
 		it(
 			`detects ${scale} notes under budget`,
 			() => {
-				const context = contextAt(scale);
-				const runs: number[] = [];
+				const state = stateAt(scale);
+				// A12 excludes the partition: measure it once and report it as a cost.
+				const partitionStarted = performance.now();
+				const communities = detectCommunities(createGraphView(state));
+				const communitiesMs = performance.now() - partitionStarted;
+
+				const contextRuns: number[] = [];
+				const detectRuns: number[] = [];
 				for (let run = 0; run < 3; run += 1) {
 					const started = performance.now();
+					const context = contextAt(state, communities);
+					const detectStarted = performance.now();
 					runDetection(context);
-					runs.push(performance.now() - started);
+					contextRuns.push(detectStarted - started);
+					detectRuns.push(performance.now() - detectStarted);
 				}
-				const median = [...runs].sort((a, b) => a - b)[1] ?? Number.POSITIVE_INFINITY;
-				const budget = BUDGET_MS[scale] ?? Number.POSITIVE_INFINITY;
-				const message = `${scale} notes: runs [${runs
-					.map((ms) => ms.toFixed(1))
-					.join(', ')}] ms, median ${median.toFixed(1)} ms, budget ${budget} ms`;
+				const total = median(contextRuns.map((ms, position) => ms + (detectRuns[position] ?? 0)));
+				const detectMedian = median(detectRuns);
+				const detectBudget = DETECT_BUDGET_MS[scale] ?? Number.POSITIVE_INFINITY;
+				const totalBudget = TOTAL_BUDGET_MS[scale] ?? Number.POSITIVE_INFINITY;
+				const message =
+					`${scale} notes: context [${contextRuns.map((ms) => ms.toFixed(1)).join(', ')}] ` +
+					`detect [${detectRuns.map((ms) => ms.toFixed(1)).join(', ')}] ms, ` +
+					`median detect ${detectMedian.toFixed(1)} ms (budget ${detectBudget}), ` +
+					`median total ${total.toFixed(1)} ms (budget ${totalBudget}), ` +
+					`partition ${communitiesMs.toFixed(1)} ms (A12 exclusion, recorded cost)`;
 				// The measured values are the gate's evidence: printed so a CI log shows
 				// headroom, not just a pass (console is lint-restricted).
 				process.stdout.write(`${message}\n`);
-				expect(median).toBeLessThan(budget);
+				expect(detectMedian).toBeLessThan(detectBudget);
+				expect(total).toBeLessThan(totalBudget);
 			},
-			(BUDGET_MS[scale] ?? 2_000) * 3 + 120_000,
+			(TOTAL_BUDGET_MS[scale] ?? 2_000) * 3 + 180_000,
 		);
 	}
 });
