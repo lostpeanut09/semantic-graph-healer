@@ -104,11 +104,15 @@ function addNote(
 /**
  * Applies a delta incrementally: a re-upserted note loses its old contribution
  * first, so applying the same delta twice is idempotent; deletes are processed
- * before upserts, so a path in both ends up indexed.
+ * before upserts, so a path in both ends up indexed. A deleted note's facts go
+ * with its edges: nothing may keep reporting a path the vault no longer has.
  */
 export function applyDelta(state: AnalysisState, delta: GraphDelta): GraphStats {
 	const counters = countersOf(state);
-	for (const path of delta.deletes) removeNote(state, counters, path);
+	for (const path of delta.deletes) {
+		removeNote(state, counters, path);
+		state.noteFacts.delete(path);
+	}
 	for (const upsert of delta.upserts) {
 		removeNote(state, counters, upsert.path);
 		addNote(state, counters, upsert.path, upsert.edges);

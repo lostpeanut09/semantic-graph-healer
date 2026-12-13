@@ -131,6 +131,16 @@ describe('analysis core facts and detection', () => {
 		expect(state.noteFacts.get('a.md')?.tags).toEqual(['moc']);
 	});
 
+	it('drops a deleted note facts with its edges (WR-03)', () => {
+		const state = createAnalysisState();
+		applyDelta(state, { upserts: [{ path: 'a.md', edges: [edge()] }], deletes: [] });
+		applyFactsToState(state, [facts('a.md')]);
+
+		applyDelta(state, { upserts: [], deletes: ['a.md'] });
+
+		expect(state.noteFacts.has('a.md')).toBe(false);
+	});
+
 	it('handleRequest applies a facts batch and reports unchanged stats', () => {
 		const state = createAnalysisState();
 		applyDelta(state, { upserts: [{ path: 'a.md', edges: [edge()] }], deletes: [] });

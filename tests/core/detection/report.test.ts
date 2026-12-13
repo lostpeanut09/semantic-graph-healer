@@ -110,6 +110,25 @@ describe('canonical report', () => {
 		expect(report.canvas).toBe(EMPTY_CANVAS);
 	});
 
+	it('counts only facts for indexed notes (WR-03)', () => {
+		const factsFor = (path: string) => ({
+			path,
+			name: path.replace(/\.md$/, ''),
+			folder: '',
+			tags: [],
+			frontmatter: { multiValueKeys: [], scalars: {} },
+			mtime: 1,
+		});
+		const context = contextFor(stateWith([['a.md', []]]), {
+			notes: new Map([
+				['a.md', factsFor('a.md')],
+				// A leftover facts entry for a path the graph no longer has must not count.
+				['ghost.md', factsFor('ghost.md')],
+			]),
+		});
+		expect(runDetection(context).factCoverage).toEqual({ notesWithFacts: 1, totalNotes: 1 });
+	});
+
 	it('isolates a throwing detector and still reports the surviving findings', () => {
 		const throwing: Detector = {
 			id: 'cycle',

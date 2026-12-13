@@ -58,7 +58,9 @@ function capValues(values: readonly string[]): string[] {
 export const R1_MULTI_VALUE: IncongruenceRule = defineRule('R1', 0.4, (context) => {
 	const allow = new Set(context.constants.allowMultiValue);
 	const findings: Finding[] = [];
-	for (const path of [...context.notes.keys()].sort(compareCodeUnits)) {
+	// Iterate the indexed notes, never the raw facts map: a stale facts entry for a
+	// deleted path must not surface as a finding (WR-03).
+	for (const path of context.graph.sortedNotes) {
 		const noteFacts = context.notes.get(path);
 		if (noteFacts === undefined) continue;
 		const entries = [...noteFacts.frontmatter.multiValueKeys].sort((a, b) =>

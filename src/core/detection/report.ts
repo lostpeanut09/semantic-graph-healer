@@ -80,6 +80,12 @@ export function buildReport(input: BuildReportInput): DetectionReport {
 	);
 	const metrics = computeMetrics(context.graph, context.communities);
 	const summary = summarizeMetrics(context.graph, context.graph.stats, metrics);
+	// Counted against the indexed notes: a leftover facts entry must never make
+	// coverage exceed the graph (WR-03).
+	let notesWithFacts = 0;
+	for (const path of context.graph.sortedNotes) {
+		if (context.notes.has(path)) notesWithFacts += 1;
+	}
 	return {
 		findings,
 		health,
@@ -89,7 +95,7 @@ export function buildReport(input: BuildReportInput): DetectionReport {
 		generatedAt: context.now,
 		graph: context.graph.stats,
 		factCoverage: {
-			notesWithFacts: context.notes.size,
+			notesWithFacts,
 			totalNotes: context.graph.sortedNotes.length,
 		},
 		detectorErrors: [...input.detectorErrors],
