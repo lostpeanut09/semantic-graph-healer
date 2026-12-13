@@ -198,11 +198,14 @@ export function parseWorkerRequest(raw: unknown): Result<ParsedRequest, GraphErr
 		}
 		case 'detect': {
 			// The canonical payload is { options }, but a bare options object is accepted too.
-			const wrapped =
+			// An explicit null is NOT "no options": it must fail validation, not fall back
+			// to the envelope (IN-05).
+			const options =
 				typeof payload === 'object' && payload !== null && !Array.isArray(payload)
-					? ((payload as { options?: unknown }).options ?? payload)
-					: payload;
-			const parsed = detectionOptionsSchema.safeParse(wrapped === undefined ? {} : wrapped);
+					? (payload as { options?: unknown }).options
+					: undefined;
+			const candidate = options === undefined ? payload : options;
+			const parsed = detectionOptionsSchema.safeParse(candidate === undefined ? {} : candidate);
 			if (!parsed.success) {
 				return err({ kind: 'parse', path: 'worker:request', issues: issuesOf(parsed.error) });
 			}

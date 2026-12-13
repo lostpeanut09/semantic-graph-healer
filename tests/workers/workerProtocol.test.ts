@@ -192,6 +192,13 @@ describe('parseWorkerRequest', () => {
 		expect(result.error.kind).toBe('parse');
 	});
 
+	it('rejects a detect request whose options are explicitly null (IN-05)', () => {
+		const result = parseWorkerRequest({ id: 6, kind: 'detect', payload: { options: null } });
+		expect(result.ok).toBe(false);
+		if (result.ok) return;
+		expect(result.error.kind).toBe('parse');
+	});
+
 	it('rejects a non-number id', () => {
 		const result = parseWorkerRequest({ id: '1', kind: 'ping', payload: null });
 		expect(result.ok).toBe(false);
