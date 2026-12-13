@@ -129,4 +129,28 @@ describe('DetectionService end-to-end', () => {
 		expect(result.ok).toBe(true);
 		expect(exclusiveCalls).toEqual(['detect']);
 	});
+
+	it('returns a typed error when the canvas read rejects (WR-08)', async () => {
+		const app = createConfiguredApp(MOCK_VAULT_FILES);
+		const source = new NativeMetadataSource(app);
+		const runner = new InlineGraphRunner();
+		await indexVault(
+			source,
+			runner,
+			app.vault.getMarkdownFiles().map((file) => file.path),
+		);
+		const service = new DetectionService({
+			runner,
+			source,
+			canvas: { readAll: () => Promise.reject(new Error('disk gone')) },
+			index: { whenIdle: async () => undefined, getIndexState: () => initialIndexState() },
+			files: () => [],
+			now: () => NOW,
+		});
+
+		// run() never throws: the rejection leaves as the typed error envelope.
+		const result = await service.run();
+
+		expect(result).toEqual({ ok: false, error: { kind: 'vault', message: 'disk gone' } });
+	});
 });
