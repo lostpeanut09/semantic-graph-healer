@@ -1,0 +1,35 @@
+{
+	"nodes": [
+		{
+			"id": "n1",
+			"type": "text",
+			"text": "Source",
+			"x": 0,
+			"y": 0,
+			"width": 200,
+			"height": 100
+		},
+		{
+			"id": "n2",
+			"type": "text",
+			"text": "Sink A",
+			"x": 300,
+			"y": 0,
+			"width": 200,
+			"height": 100
+		},
+		{
+			"id": "n3",
+			"type": "text",
+			"text": "Sink B",
+			"x": 300,
+			"y": 200,
+			"width": 200,
+			"height": 100
+		}
+	],
+	"edges": [
+		{ "id": "e1", "fromNode": "n1", "toNode": "n2" },
+		{ "id": "e2", "fromNode": "n1", "toNode": "n3" }
+	]
+}
