@@ -1,9 +1,16 @@
 /**
  * Health axes (DET-16): four clamped 0..1 scores plus the density band id.
  *
- * RED stub: the shapes are final; the formulas land in the GREEN step.
+ * Formulas follow 05-RESEARCH DET-16 in the documented order, then clamp and
+ * round at the record boundary so band assertions never see float drift.
  */
-import { DEFAULT_CONSTANTS, type DensityBand } from './constants';
+import {
+	clamp01,
+	DEFAULT_CONSTANTS,
+	round3,
+	type DensityBand,
+	type DetectionConstants,
+} from './constants';
 import type { HealthReport } from './types';
 
 /** Everything the health axes need, already counted from canonical findings. */
@@ -19,29 +26,53 @@ export interface HealthInput {
 	readonly analyzedAt: number | null;
 }
 
-/** Directed density: logical edges over the V·(V−1) possible ordered pairs. */
+const DAY_MS = 86_400_000;
+
+/** Directed density: logical edges over the V·(V−1) possible ordered pairs, rounded to 3 decimals. */
 export function densityOf(notes: number, logicalEdges: number): number {
-	void notes;
-	void logicalEdges;
-	return -1;
+	if (notes <= 1) return 0;
+	return round3(logicalEdges / (notes * (notes - 1)));
 }
 
-/** The first band whose upper bound exceeds the density; the last band above all. */
+/** The first band whose upper bound exceeds the density; the last band above every threshold. */
 export function densityBandFor(
 	density: number,
 	bands: readonly DensityBand[] = DEFAULT_CONSTANTS.densityBands,
 ): DensityBand {
-	void density;
-	void bands;
-	return { id: 'stub', max: -1, interpretation: 'stub' };
+	for (const band of bands) {
+		if (density < band.max) return band;
+	}
+	return bands[bands.length - 1]!;
 }
 
-/** Computes the four axes and the density band. */
+/** Computes the four axes and the density band from pre-counted inputs. */
 export function computeHealth(
 	input: HealthInput,
-	constants: import('./constants').DetectionConstants = DEFAULT_CONSTANTS,
+	constants: DetectionConstants = DEFAULT_CONSTANTS,
 ): HealthReport {
-	void input;
-	void constants;
-	return { connectivity: -1, linkIntegrity: -1, structure: -1, freshness: -1, densityBand: 'stub' };
+	const notes = Math.max(input.notes, 1);
+	const connectivity = round3(clamp01(1 - (2 * input.orphans) / notes));
+	const linkIntegrity = round3(
+		clamp01(1 - (5 * input.brokenLinks) / Math.max(input.logicalEdges + input.brokenLinks, 1)),
+	);
+	const structure = round3(
+		clamp01(
+			0.6 * (input.taggedNotes / notes) +
+				0.4 * (1 - Math.min(1, input.hubIncidentEdges / Math.max(2 * input.logicalEdges, 1))),
+		),
+	);
+	const stamp = Math.max(
+		input.lastMetadataEventAt ?? Number.NEGATIVE_INFINITY,
+		input.analyzedAt ?? Number.NEGATIVE_INFINITY,
+	);
+	const ageDays = Number.isFinite(stamp) ? (input.now - stamp) / DAY_MS : 0;
+	const freshness = round3(clamp01(1 - ageDays / constants.freshnessHorizonDays));
+	const density = densityOf(input.notes, input.logicalEdges);
+	return {
+		connectivity,
+		linkIntegrity,
+		structure,
+		freshness,
+		densityBand: densityBandFor(density, constants.densityBands).id,
+	};
 }

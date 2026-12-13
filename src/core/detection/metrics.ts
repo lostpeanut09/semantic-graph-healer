@@ -1,11 +1,11 @@
 /**
- * Topological metric records and the report-level summary derived from them.
- *
- * RED stub: the record functions return placeholders; the real derivations
- * land in the GREEN step.
+ * Topological metric records (ANL-10) and the report-level summary derived
+ * from them. The two Phase 6 fields are reserved by the type and never
+ * assigned here.
  */
 import type { GraphStats } from '../../ports/graphEngine';
 import type { GraphView } from './graphView';
+import { densityBandFor, densityOf } from './health';
 import type { TopologicalMetricRecord } from './types';
 
 /** Report-level rollup of the metric records plus graph counters. */
@@ -20,33 +20,50 @@ export interface MetricsSummary {
 	readonly densityBand: string;
 }
 
-/** One record per note, sorted by path; the Phase 6 fields stay absent. */
+/**
+ * One record per note in code-unit path order: degree from the view's cached
+ * adjacency and the community from the injected partition (null when absent).
+ */
 export function computeMetrics(
 	graph: GraphView,
 	communities: ReadonlyMap<string, number>,
 ): TopologicalMetricRecord[] {
-	void graph;
-	void communities;
-	return [];
+	return graph.sortedNotes.map((path) => {
+		const inDegree = graph.inDegree(path);
+		const outDegree = graph.outDegree(path);
+		return {
+			path,
+			inDegree,
+			outDegree,
+			degree: inDegree + outDegree,
+			community: communities.get(path) ?? null,
+		};
+	});
 }
 
-/** Report-level rollup of the records plus graph counters. */
+/** Rolls the records up: counters, peak degrees, distinct communities, density and band. */
 export function summarizeMetrics(
 	graph: GraphView,
 	stats: GraphStats,
 	records: readonly TopologicalMetricRecord[],
 ): MetricsSummary {
-	void graph;
-	void stats;
-	void records;
+	let maxInDegree = 0;
+	let maxOutDegree = 0;
+	const communities = new Set<number>();
+	for (const record of records) {
+		if (record.inDegree > maxInDegree) maxInDegree = record.inDegree;
+		if (record.outDegree > maxOutDegree) maxOutDegree = record.outDegree;
+		if (record.community !== null) communities.add(record.community);
+	}
+	const density = densityOf(stats.nodes, graph.logicalEdgeCount);
 	return {
-		notes: -1,
-		edges: -1,
-		unresolved: -1,
-		maxInDegree: -1,
-		maxOutDegree: -1,
-		communityCount: -1,
-		density: -1,
-		densityBand: 'stub',
+		notes: stats.nodes,
+		edges: stats.edges,
+		unresolved: stats.unresolved,
+		maxInDegree,
+		maxOutDegree,
+		communityCount: communities.size,
+		density,
+		densityBand: densityBandFor(density).id,
 	};
 }

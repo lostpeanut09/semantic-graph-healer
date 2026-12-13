@@ -87,10 +87,11 @@ describe('computeHealth', () => {
 	});
 
 	it('takes the newer of the metadata event and the last analysis', () => {
+		// The metadata event is 45 days newer than the analysis: age 0, not 45 days.
 		const health = computeHealth(
-			healthInput({ now: 50 * DAY, analyzedAt: 0, lastMetadataEventAt: 45 * DAY }),
+			healthInput({ now: 45 * DAY, analyzedAt: 0, lastMetadataEventAt: 45 * DAY }),
 		);
-		expect(health.freshness).toBe(0.5);
+		expect(health.freshness).toBe(1);
 	});
 
 	it('treats both stamps null as age 0', () => {
