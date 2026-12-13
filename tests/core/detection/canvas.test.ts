@@ -14,9 +14,10 @@ import {
  * node with outgoing and no incoming edges (CONTEXT: "outgoing but no incoming").
  */
 
-/** Reads one JSON Canvas fixture from tests/fixtures/canvas as parsed JSON. */
+/** Reads one JSON Canvas fixture and normalizes it like the adapter schema: both arrays default to []. */
 function fixture(name: string): JsonCanvas {
-	return JSON.parse(readFileSync(`tests/fixtures/canvas/${name}.canvas`, 'utf8')) as JsonCanvas;
+	const raw = JSON.parse(readFileSync(`tests/fixtures/canvas/${name}.canvas`, 'utf8')) as Partial<JsonCanvas>;
+	return { nodes: raw.nodes ?? [], edges: raw.edges ?? [] };
 }
 
 /** One canvas input for the pure counter. */
