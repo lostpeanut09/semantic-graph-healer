@@ -61,7 +61,6 @@ function detect(edges: readonly TypedEdge[]): readonly Finding[] {
 /** Runs the structural-gap detector over one named mock-vault scenario. */
 function detectScenario(scenario: ScenarioName): readonly Finding[] {
 	const built = buildScenario(scenario);
-	const edges = [...built.edges.values()].flat();
 	const state = createAnalysisState();
 	applyDelta(state, {
 		upserts: [...built.facts.keys()].map((path) => ({
@@ -221,6 +220,7 @@ describe('DET-03 structural gap detector', () => {
 		).toEqual([
 			['a.md', 'c.md', 'b.md'],
 			['a.md', 'c.md', 'd.md'],
+			['a.md', 'd.md', 'b.md'],
 			['b.md', 'c.md', 'd.md'],
 		]);
 	});
