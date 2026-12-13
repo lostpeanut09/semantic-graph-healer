@@ -1,0 +1,137 @@
+import { describe, expect, it } from 'vitest';
+import { DEFAULT_CONSTANTS } from '../../src/core/detection/constants';
+import { FACT_LIMITS, normalizeTags, sanitizeFrontmatter } from '../../src/model/noteFacts';
+
+/**
+ * The sanitizer is a security boundary: frontmatter is arbitrary user YAML, so these
+ * tests assert both the formatting rules and the prototype/secret/cap guarantees.
+ */
+
+/** The null-prototype scalar record copied into a plain object for structural compares. */
+const scalarsOf = (raw: unknown): Record<string, string> => ({ ...sanitizeFrontmatter(raw).scalars });
+
+describe('sanitizeFrontmatter', () => {
+	it('converts primitive scalars to strings and drops null', () => {
+		const facts = sanitizeFrontmatter({ b: true, a: 'x', c: 1, d: null });
+		expect(scalarsOf({ b: true, a: 'x', c: 1, d: null })).toEqual({ a: 'x', b: 'true', c: '1' });
+		expect(facts.multiValueKeys).toEqual([]);
+	});
+
+	it('drops nested objects and arrays of objects', () => {
+		const facts = sanitizeFrontmatter({
+			nested: { x: 1 },
+			list: [{ y: 2 }],
+			mixed: [1, { z: 3 }, 'ok'],
+		});
+		expect(scalarsOf({ nested: { x: 1 }, list: [{ y: 2 }], mixed: [1, { z: 3 }, 'ok'] })).toEqual({});
+		expect(facts.multiValueKeys).toEqual([{ key: 'mixed', values: ['1', 'ok'] }]);
+	});
+
+	it('routes array values to multiValueKeys and never to scalars', () => {
+		const facts = sanitizeFrontmatter({ aliases: ['a', 'b'] });
+		expect(Object.keys(facts.scalars)).toEqual([]);
+		expect(facts.multiValueKeys).toEqual([{ key: 'aliases', values: ['a', 'b'] }]);
+	});
+
+	it('skips dangerous keys and never pollutes the global prototype', () => {
+		const raw: unknown = JSON.parse(
+			'{"__proto__": {"polluted": true}, "constructor": {"x": 1}, "prototype": {"y": 2}, "safe": "ok"}',
+		);
+		const facts = sanitizeFrontmatter(raw);
+		expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+		expect(Object.keys(facts.scalars)).toEqual(['safe']);
+		expect(facts.multiValueKeys).toEqual([]);
+	});
+
+	it('skips the position key Obsidian injects', () => {
+		expect(scalarsOf({ position: { start: 0 }, note: 'x' })).toEqual({ note: 'x' });
+	});
+
+	it('caps the number of keys it keeps', () => {
+		const many: Record<string, number> = {};
+		for (let i = 0; i < 150; i += 1) many[`k${String(i).padStart(3, '0')}`] = i;
+		const facts = sanitizeFrontmatter(many);
+		// The literal cap (not FACT_LIMITS) so this pins the behavior independently of the constant.
+		expect(Object.keys(facts.scalars)).toHaveLength(100);
+		// Sorted code-unit order: the kept keys are the first 100, not an arbitrary subset.
+		expect(Object.keys(facts.scalars)[0]).toBe('k000');
+		expect(Object.keys(facts.scalars).at(-1)).toBe('k099');
+	});
+
+	it('caps array values and string length', () => {
+		const facts = sanitizeFrontmatter({
+			long: 'x'.repeat(1000),
+			many: Array.from({ length: 1000 }, (_, i) => `v${i}`),
+		});
+		expect(facts.scalars.long).toHaveLength(FACT_LIMITS.maxStringLength);
+		expect(facts.multiValueKeys).toEqual([
+			{ key: 'many', values: Array.from({ length: FACT_LIMITS.maxValuesPerKey }, (_, i) => `v${i}`) },
+		]);
+	});
+
+	it('caps a megabyte array to the value limit', () => {
+		const megabyte = 'x'.repeat(1024 * 1024).split('');
+		const facts = sanitizeFrontmatter({ huge: megabyte });
+		expect(facts.multiValueKeys).toHaveLength(1);
+		expect(facts.multiValueKeys[0]?.values).toHaveLength(FACT_LIMITS.maxValuesPerKey);
+		expect(facts.multiValueKeys[0]?.values.every((value) => value.length === 1)).toBe(true);
+	});
+
+	it('redacts secret-shaped keys', () => {
+		expect(
+			scalarsOf({
+				apiKey: 'sk-test',
+				api_key: 'x',
+				token: 't',
+				mySecret: 's',
+				password: 'p',
+				model: 'm',
+			}),
+		).toEqual({
+			apiKey: '[redacted]',
+			api_key: '[redacted]',
+			token: '[redacted]',
+			mySecret: '[redacted]',
+			password: '[redacted]',
+			model: 'm',
+		});
+	});
+
+	it('returns a prototype-free scalar record', () => {
+		const facts = sanitizeFrontmatter({ a: 'x' });
+		expect(Object.getPrototypeOf(facts.scalars)).toBeNull();
+		expect('toString' in facts.scalars).toBe(false);
+	});
+
+	it('processes keys in code-unit order', () => {
+		const facts = sanitizeFrontmatter({ b: 1, a: 2, C: 3, arr: ['z'] });
+		expect(Object.keys(facts.scalars)).toEqual(['C', 'a', 'b']);
+		expect(facts.multiValueKeys.map((entry) => entry.key)).toEqual(['arr']);
+	});
+
+	it('returns empty facts for non-object input', () => {
+		for (const raw of ['not an object', null, undefined, 42, ['a']]) {
+			const facts = sanitizeFrontmatter(raw);
+			expect(Object.keys(facts.scalars)).toEqual([]);
+			expect(facts.multiValueKeys).toEqual([]);
+		}
+	});
+
+	it('mirrors the detection constants so the two can never drift', () => {
+		expect(FACT_LIMITS).toEqual(DEFAULT_CONSTANTS.factLimits);
+	});
+});
+
+describe('normalizeTags', () => {
+	it('strips hashes, dedupes, sorts and drops empties', () => {
+		expect(normalizeTags(['#a/b', 'a/b', '#Moc', ''])).toEqual(['Moc', 'a/b']);
+	});
+
+	it('dedupes case-sensitively', () => {
+		expect(normalizeTags(['#moc', '#Moc', '#moc'])).toEqual(['Moc', 'moc']);
+	});
+
+	it('returns an empty list for no tags', () => {
+		expect(normalizeTags([])).toEqual([]);
+	});
+});

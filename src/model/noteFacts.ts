@@ -5,6 +5,22 @@
  * with the metadata adapter (05-07), so this module imports nothing.
  */
 
+// RED stubs: wrong-value bodies so the planned assertions fail instead of a load error.
+// The GREEN commit replaces them with the real sanitizer and tag normalizer.
+
+/** Caps for the sanitizer; mirrors DEFAULT_CONSTANTS.factLimits (src/core/detection/constants.ts). */
+export const FACT_LIMITS = Object.freeze({ maxKeys: 0, maxValuesPerKey: 0, maxStringLength: 0 });
+
+/** Turns untrusted frontmatter into a bounded, prototype-free record. */
+export function sanitizeFrontmatter(_raw: unknown): FrontmatterFacts {
+	return { multiValueKeys: [], scalars: Object.create(null) as Record<string, string> };
+}
+
+/** Strips '#', drops empties, dedupes and sorts tags. */
+export function normalizeTags(raw: readonly string[]): string[] {
+	return [...raw];
+}
+
 /** Allow-listed frontmatter summary: multi-value keys plus scalar values. */
 export interface FrontmatterFacts {
 	readonly multiValueKeys: readonly { key: string; values: readonly string[] }[];
