@@ -1,6 +1,6 @@
 import type { App } from 'obsidian';
 import * as z from 'zod/mini';
-import { EMPTY_CANVAS_FILE, type CanvasFileInput, type JsonCanvas } from '../core/detection/canvas';
+import type { CanvasFileInput, JsonCanvas } from '../core/detection/canvas';
 import { DEFAULT_CONSTANTS } from '../core/detection/constants';
 import { compareCodeUnits } from '../core/detection/id';
 import { parseJsonSafe } from '../model/schemas';
@@ -65,7 +65,8 @@ export class NativeCanvasSource implements CanvasSource {
 			const parsed = parseJsonSafe(
 				await this.app.vault.cachedRead(file),
 				jsonCanvasSchema,
-				EMPTY_CANVAS_FILE,
+				// Both arrays are optional in the spec: the fallback stays empty and mutable.
+				{ nodes: [], edges: [] },
 				() => {
 					malformed = true;
 				},
