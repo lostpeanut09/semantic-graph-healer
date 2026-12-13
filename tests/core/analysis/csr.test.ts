@@ -62,7 +62,9 @@ describe('buildDirectedCsr', () => {
 		expect(Array.from(csr.outDegree)).toEqual([2, 1, 0, 0]);
 		expect(csr.offsets[csr.offsets.length - 1]).toBe(csr.targets.length);
 		for (let i = 1; i < csr.offsets.length; i++) {
-			expect(csr.offsets[i]!).toBeGreaterThanOrEqual(csr.offsets[i - 1]!);
+			const current = csr.offsets[i]!;
+			const previous = csr.offsets[i - 1]!;
+			expect(current).toBeGreaterThanOrEqual(previous);
 		}
 	});
 
@@ -80,7 +82,7 @@ describe('buildDirectedCsr', () => {
 			viewOf([edge('hub.md', 'z.md'), edge('hub.md', 'a.md'), edge('hub.md', 'm.md')]),
 		);
 		const hub = csr.index.get('hub.md')!;
-		const slice = Array.from(csr.targets.subarray(csr.offsets[hub]!, csr.offsets[hub + 1]!));
+		const slice = Array.from(csr.targets.subarray(csr.offsets[hub], csr.offsets[hub + 1]));
 		expect(slice.map((position) => csr.paths[position])).toEqual(['a.md', 'm.md', 'z.md']);
 	});
 
