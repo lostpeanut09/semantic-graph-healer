@@ -36,6 +36,20 @@ export default tseslint.config(
 		},
 	},
 	{
+		// Detector output must never depend on locale: one code-unit comparator.
+		files: ['src/core/detection/**/*.ts'],
+		rules: {
+			'no-restricted-syntax': [
+				'error',
+				{
+					selector: "CallExpression[callee.property.name='localeCompare']",
+					message:
+						'localeCompare is locale-dependent; use compareCodeUnits (05-RESEARCH Pitfall 2).',
+				},
+			],
+		},
+	},
+	{
 		rules: {
 			'depend/ban-dependencies': 'off',
 		},

@@ -4,7 +4,8 @@
  */
 import { withErrorBoundary, type GraphError } from '../../model/errors';
 import { orphans } from './detectors/orphans';
-import type { DetectionContext, Detector, DetectorError, Finding } from './types';
+import { buildReport } from './report';
+import type { DetectionContext, DetectionReport, Detector, DetectorError, Finding } from './types';
 
 /** Findings plus the per-detector failures a report surfaces instead of hiding. */
 export interface DetectorRunResult {
@@ -46,4 +47,13 @@ export function runDetectors(
 		findings.push(...result.value);
 	}
 	return { findings, detectorErrors };
+}
+
+/** Runs the registry and assembles the canonical report from the same context. */
+export function runDetection(
+	context: DetectionContext,
+	registry: readonly Detector[] = DETECTOR_REGISTRY,
+): DetectionReport {
+	const result = runDetectors(context, registry);
+	return buildReport({ ...result, context });
 }
