@@ -13,8 +13,12 @@ export interface DerivedIndexes {
 	readonly sortedNotes: readonly string[];
 	readonly outDegree: ReadonlyMap<string, number>;
 	readonly inDegree: ReadonlyMap<string, number>;
-	/** Strongly connected components with at least two notes, sorted, largest-first by first member. */
+	/** Strongly connected components with at least two notes, each sorted, ordered by first member. */
 	readonly stronglyConnected: readonly (readonly string[])[];
+	/** Undirected connected components, members sorted, largest component first. */
+	readonly components: readonly (readonly string[])[];
+	/** Articulation point -> size of the largest component its removal separates. */
+	readonly articulation: ReadonlyMap<string, number>;
 }
 
 /**
@@ -79,11 +83,39 @@ export function stronglyConnected(
 }
 
 /**
- * Fills the shared degree maps from the view's cached adjacency in one pass,
- * plus the strongly connected components.
+ * Undirected connected components over `neighbors`, members sorted, the result
+ * ordered by size descending then first member.
  *
- * Connected components and articulation points join this module in 05-06's
- * second task.
+ * RED STUB: deliberately wrong values (one group per note); GREEN replaces the body.
+ */
+export function connectedComponents(
+	nodes: readonly string[],
+	neighbors: (node: string) => readonly string[],
+): string[][] {
+	const components: string[][] = [];
+	for (const node of nodes) components.push([node, ...neighbors(node)]);
+	return components;
+}
+
+/**
+ * Articulation points of the undirected projection, each mapped to the size of
+ * the largest component its removal separates.
+ *
+ * RED STUB: deliberately wrong values (every note reported with its degree);
+ * GREEN replaces the body.
+ */
+export function articulationPoints(
+	nodes: readonly string[],
+	neighbors: (node: string) => readonly string[],
+): Map<string, number> {
+	const result = new Map<string, number>();
+	for (const node of nodes) result.set(node, neighbors(node).length);
+	return result;
+}
+
+/**
+ * Fills the shared degree maps and topology indexes from the view's cached
+ * adjacency in one pass over the notes.
  */
 export function prepareDerived(graph: GraphView): DerivedIndexes {
 	const outDegree = new Map<string, number>();
@@ -92,10 +124,13 @@ export function prepareDerived(graph: GraphView): DerivedIndexes {
 		outDegree.set(path, graph.outDegree(path));
 		inDegree.set(path, graph.inDegree(path));
 	}
+	const neighbors = (node: string): readonly string[] => [...graph.out(node), ...graph.in(node)];
 	return {
 		sortedNotes: graph.sortedNotes,
 		outDegree,
 		inDegree,
 		stronglyConnected: stronglyConnected(graph.sortedNotes, graph.out),
+		components: connectedComponents(graph.sortedNotes, neighbors),
+		articulation: articulationPoints(graph.sortedNotes, neighbors),
 	};
 }
