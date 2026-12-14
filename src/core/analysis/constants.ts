@@ -55,6 +55,10 @@ export interface AnalysisConstants {
 	readonly cocitationPairCap: number;
 	/** Lowest accumulated pair score kept in a record. */
 	readonly cocitationMinScore: number;
+	/** Minimum community size that deserves a MOC suggestion (ANL-03). */
+	readonly mocMinMembers: number;
+	/** Member cap per MOC suggestion, applied after HTR ranking (T-06-21). */
+	readonly mocMemberCap: number;
 }
 
 /** The shipped defaults: PageRank semantics from networkx plus the project's own guards. */
@@ -83,4 +87,6 @@ export const DEFAULT_ANALYSIS_CONSTANTS: AnalysisConstants = Object.freeze({
 	cocitationHubGuard: 50,
 	cocitationPairCap: 50,
 	cocitationMinScore: 1,
+	mocMinMembers: 5,
+	mocMemberCap: 500,
 });
