@@ -19,16 +19,18 @@ import { DEFAULT_ANALYSIS_CONSTANTS, type AnalysisConstants } from './constants'
 import { computeCocitation } from './cocitation';
 import { buildDirectedCsr, buildUndirectedCsr } from './csr';
 import { degreeCentrality, pageRank, topAuthorities } from './pagerank';
+import { blendCandidates } from './prediction';
 import { projectUndirected, type UndirectedProjection } from './projection';
-import { buildRankingLookup } from './ranking';
+import { buildRankingLookup, type RankingLookup } from './ranking';
 import { assembleAnalysisReport } from './report';
-import { jaccardIndex } from './similarity';
+import { adamicAdarIndex, jaccardIndex, resourceAllocationIndex } from './similarity';
 import { clusteringCoefficients, triangleCounts } from './triangles';
 import {
 	resolveAnalysisOptions,
 	type AnalysisOptions,
 	type AnalysisReport,
 	type PageRankMethod,
+	type PredictionRecord,
 	type SimilarityRecord,
 } from './types';
 
@@ -66,6 +68,61 @@ function similarityRecords(
 		if (partners.length > 0) records.push({ path: note, partners });
 	}
 	return records;
+}
+
+/**
+ * The per-note prediction record: one shared candidate pass per note, the
+ * three neighbour-set indices scored only on its bounded output, the blend
+ * normalized within the list and ordered through the one ranking helper, then
+ * capped at `predictionMaxCandidates`. Notes without a candidate have no row,
+ * which - with the cap - is what bounds the list (T-06-17).
+ */
+function predictionRecords(
+	projection: UndirectedProjection,
+	lookup: RankingLookup,
+	constants: AnalysisConstants,
+): PredictionRecord[] {
+	const records: PredictionRecord[] = [];
+	for (const [note, neighbours] of projection.adjacency) {
+		const candidates = expandCandidates(note, neighbours, projection, constants);
+		if (candidates.length === 0) continue;
+		const raw = candidates.map((candidate) => {
+			const other = projection.adjacency.get(candidate.path) ?? [];
+			const common = intersectSorted(neighbours, other);
+			return {
+				path: candidate.path,
+				jaccard: jaccardIndex(neighbours, other),
+				adamicAdar: adamicAdarIndex(common, projection.degree),
+				resourceAllocation: resourceAllocationIndex(common, projection.degree),
+			};
+		});
+		const blended = blendCandidates(raw, lookup, constants.predictionWeights).slice(
+			0,
+			constants.predictionMaxCandidates,
+		);
+		if (blended.length > 0) records.push({ path: note, candidates: blended });
+	}
+	return records;
+}
+
+/** Intersection of two sorted neighbour lists in one linear merge (the projection guarantees order). */
+function intersectSorted(a: readonly string[], b: readonly string[]): string[] {
+	const common: string[] = [];
+	let i = 0;
+	let j = 0;
+	while (i < a.length && j < b.length) {
+		const order = compareCodeUnits(a[i]!, b[j]!);
+		if (order === 0) {
+			common.push(a[i]!);
+			i += 1;
+			j += 1;
+		} else if (order < 0) {
+			i += 1;
+		} else {
+			j += 1;
+		}
+	}
+	return common;
 }
 
 /**
@@ -125,15 +182,16 @@ export function runAnalysis(input: AnalysisInput): AnalysisReport {
 	for (let position = 0; position < csr.paths.length; position++) {
 		rankByPath.set(csr.paths[position]!, rank[position]!);
 	}
-	const cocitation = computeCocitation(
-		graph,
-		buildRankingLookup(input.notes, rankByPath),
-		kernelConstants,
-	);
+	const lookup = buildRankingLookup(input.notes, rankByPath);
+	const cocitation = computeCocitation(graph, lookup, kernelConstants);
 
 	// The similarity record reuses the centrality projection and the one shared
 	// candidate pass: Jaccard is only ever evaluated on bounded candidates (T-06-13).
 	const similarities = similarityRecords(projection, constants);
+
+	// Prediction reuses the same pass and the same lookup: the blend is normalized
+	// within each note's candidates before HTR orders them (ANL-06).
+	const predictions = predictionRecords(projection, lookup, constants);
 
 	return assembleAnalysisReport({
 		graph,
@@ -146,6 +204,7 @@ export function runAnalysis(input: AnalysisInput): AnalysisReport {
 		clustering,
 		cocitation,
 		similarities,
+		predictions,
 		now: input.now ?? resolved.now,
 	});
 }

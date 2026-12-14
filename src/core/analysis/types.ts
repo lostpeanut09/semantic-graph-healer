@@ -11,6 +11,7 @@ import type { TopologicalMetricRecord } from '../detection/types';
 import type { BetweennessMethod } from './betweenness';
 import type { CocitationRecord } from './cocitation';
 import { DEFAULT_ANALYSIS_CONSTANTS, type AnalysisConstants } from './constants';
+import type { PredictionCandidate } from './prediction';
 
 /** How a centrality vector was produced: exact power iteration or the degree fallback. */
 export type PageRankMethod = 'power-iteration' | 'degree-fallback';
@@ -63,6 +64,12 @@ export interface SimilarityRecord {
 	readonly partners: readonly SimilarityPartner[];
 }
 
+/** One note's prediction row: the capped candidates, each with its three components and the blend. */
+export interface PredictionRecord {
+	readonly path: string;
+	readonly candidates: readonly PredictionCandidate[];
+}
+
 /** One analysis pass rolled up: counters, density band and how the rank vector was produced. */
 export interface AnalysisSummary {
 	readonly notes: number;
@@ -93,6 +100,7 @@ export interface AnalysisReport {
 	readonly clustering: readonly ClusteringRecord[];
 	readonly cocitation: readonly CocitationRecord[];
 	readonly similarities: readonly SimilarityRecord[];
+	readonly predictions: readonly PredictionRecord[];
 	readonly truncated: boolean;
 }
 

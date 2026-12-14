@@ -165,6 +165,21 @@ const similarityRecordSchema = z.object({
 	partners: z.array(z.object({ path: z.string(), score: z.number() })),
 });
 
+/** One predicted link at the boundary: the path, all three component scores and the blend. */
+const predictionCandidateSchema = z.object({
+	path: z.string(),
+	jaccard: z.number(),
+	adamicAdar: z.number(),
+	resourceAllocation: z.number(),
+	blended: z.number(),
+});
+
+/** One note's prediction row at the boundary: a path and its capped, explained candidates. */
+const predictionRecordSchema = z.object({
+	path: z.string(),
+	candidates: z.array(predictionCandidateSchema),
+});
+
 /**
  * A complete analysis report crossing back to the host: the summary, the
  * authority cut, the metric records and the truncation flag, field for field
@@ -188,6 +203,7 @@ export const analysisReportSchema = z.object({
 	clustering: z.array(clusteringRecordSchema),
 	cocitation: z.array(cocitationRecordSchema),
 	similarities: z.array(similarityRecordSchema),
+	predictions: z.array(predictionRecordSchema),
 	truncated: z.boolean(),
 });
 

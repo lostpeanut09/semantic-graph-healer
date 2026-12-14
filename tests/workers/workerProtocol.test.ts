@@ -85,6 +85,14 @@ const analysisReport: AnalysisReport = {
 	clustering: [{ path: 'a.md', local: 0.5, triangles: 1 }],
 	cocitation: [{ path: 'a.md', partners: [{ path: 'b.md', score: 2 }], maxScore: 2 }],
 	similarities: [{ path: 'a.md', partners: [{ path: 'b.md', score: 0.5 }] }],
+	predictions: [
+		{
+			path: 'a.md',
+			candidates: [
+				{ path: 'b.md', jaccard: 0.5, adamicAdar: 1, resourceAllocation: 0.5, blended: 0.65 },
+			],
+		},
+	],
 	truncated: false,
 };
 
@@ -175,6 +183,14 @@ describe('worker protocol schemas', () => {
 			{ ...analysisReport.similarities[0], partners: [{ path: 'b.md', score: 'high' }] },
 		];
 		expect(analysisReportSchema.safeParse({ ...analysisReport, similarities }).success).toBe(false);
+	});
+
+	it('rejects a prediction candidate whose blend is a string', () => {
+		const first = analysisReport.predictions[0]!;
+		const predictions = [
+			{ ...first, candidates: [{ ...first.candidates[0], blended: 'high' }] },
+		];
+		expect(analysisReportSchema.safeParse({ ...analysisReport, predictions }).success).toBe(false);
 	});
 });
 

@@ -18,6 +18,7 @@ import type {
 	CentralityRecord,
 	ClusteringRecord,
 	PageRankMethod,
+	PredictionRecord,
 	SimilarityRecord,
 } from './types';
 
@@ -38,6 +39,8 @@ export interface AssembleAnalysisReportInput {
 	readonly cocitation: readonly CocitationRecord[];
 	/** Similarity rows as the kernel produced them; sorted and rounded here. */
 	readonly similarities: readonly SimilarityRecord[];
+	/** Prediction rows as the kernel produced them; sorted and rounded here. */
+	readonly predictions: readonly PredictionRecord[];
 	readonly now: number;
 }
 
@@ -87,6 +90,18 @@ export function assembleAnalysisReport(input: AssembleAnalysisReportInput): Anal
 		local: round3(clustering.local[position] ?? 0),
 		triangles: triangles.perNode[position] ?? 0,
 	}));
+	const predictionRows: PredictionRecord[] = [...input.predictions]
+		.sort((a, b) => compareCodeUnits(a.path, b.path))
+		.map((record) => ({
+			path: record.path,
+			candidates: record.candidates.map((candidate) => ({
+				path: candidate.path,
+				jaccard: round3(candidate.jaccard),
+				adamicAdar: round3(candidate.adamicAdar),
+				resourceAllocation: round3(candidate.resourceAllocation),
+				blended: round3(candidate.blended),
+			})),
+		}));
 	const summary: AnalysisSummary = {
 		notes,
 		edges: logicalEdges,
@@ -106,6 +121,7 @@ export function assembleAnalysisReport(input: AssembleAnalysisReportInput): Anal
 		clustering: clusteringRecords,
 		cocitation: [...input.cocitation].sort((a, b) => compareCodeUnits(a.path, b.path)),
 		similarities: similarityRows,
+		predictions: predictionRows,
 		truncated: false,
 	};
 }

@@ -232,6 +232,7 @@ describe('analysisReportSchema centrality mirror', () => {
 		clustering: [],
 		cocitation: [],
 		similarities: [],
+		predictions: [],
 		truncated: false,
 	};
 
