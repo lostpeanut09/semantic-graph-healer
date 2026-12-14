@@ -26,7 +26,7 @@ export const graphDeltaSchema = z.object({
 });
 
 /** The counters the worker reports back; mirrors the GraphStats port type. */
-export const graphStatsSchema = z.object({
+export const graphStatsSchema = z.strictObject({
 	nodes: z.number(),
 	edges: z.number(),
 	unresolved: z.number(),
@@ -72,17 +72,17 @@ export const analysisOptionsSchema = z.object({
 });
 
 /** One finding as data: stable id, kind, confidence, affected notes, explanation, repair. */
-const findingSchema = z.object({
+const findingSchema = z.strictObject({
 	id: z.string(),
 	kind: z.string(),
 	confidence: z.number(),
 	notes: z.array(z.string()),
 	explanation: z.string(),
-	suggestion: z.object({ kind: z.string(), payload: z.unknown() }),
+	suggestion: z.strictObject({ kind: z.string(), payload: z.unknown() }),
 });
 
 /** One topological metric record; the two Phase 6 fields stay optional. */
-const metricRecordSchema = z.object({
+const metricRecordSchema = z.strictObject({
 	path: z.string(),
 	inDegree: z.number(),
 	outDegree: z.number(),
@@ -99,7 +99,7 @@ const betweennessMethodSchema = z.custom<BetweennessMethod>(
 );
 
 /** One note's centrality at the boundary: a path and two finite rounded scores. */
-const centralityRecordSchema = z.object({
+const centralityRecordSchema = z.strictObject({
 	path: z.string(),
 	betweenness: z.number().check(z.refine(Number.isFinite, { message: 'betweenness must be finite' })),
 	closenessHarmonic: z
@@ -110,11 +110,12 @@ const centralityRecordSchema = z.object({
 /**
  * A complete detection report crossing back to the host: the shape
  * `runDetection` produces, field for field (T-05-12: a spoofed or half-formed
- * report must never resolve a caller).
+ * report must never resolve a caller). Strict objects, like the analysis
+ * report: a field the schema does not know is an error, never a silent strip.
  */
-export const detectionReportSchema = z.object({
+export const detectionReportSchema = z.strictObject({
 	findings: z.array(findingSchema),
-	health: z.object({
+	health: z.strictObject({
 		connectivity: z.number(),
 		linkIntegrity: z.number(),
 		structure: z.number(),
@@ -122,7 +123,7 @@ export const detectionReportSchema = z.object({
 		densityBand: z.string(),
 	}),
 	metrics: z.array(metricRecordSchema),
-	summary: z.object({
+	summary: z.strictObject({
 		notes: z.number(),
 		edges: z.number(),
 		unresolved: z.number(),
@@ -132,41 +133,41 @@ export const detectionReportSchema = z.object({
 		density: z.number(),
 		densityBand: z.string(),
 	}),
-	canvas: z.object({
+	canvas: z.strictObject({
 		canvases: z.number(),
 		parsed: z.number(),
-		skipped: z.array(z.object({ path: z.string(), reason: z.string() })),
+		skipped: z.array(z.strictObject({ path: z.string(), reason: z.string() })),
 		danglingEdges: z.number(),
 		findings: z.array(findingSchema),
 	}),
 	generatedAt: z.number(),
 	graph: graphStatsSchema,
-	factCoverage: z.object({ notesWithFacts: z.number(), totalNotes: z.number() }),
-	detectorErrors: z.array(z.object({ detector: z.string(), message: z.string() })),
+	factCoverage: z.strictObject({ notesWithFacts: z.number(), totalNotes: z.number() }),
+	detectorErrors: z.array(z.strictObject({ detector: z.string(), message: z.string() })),
 });
 
 /** One note's clustering at the boundary: a path, a finite local coefficient and its triangle count. */
-const clusteringRecordSchema = z.object({
+const clusteringRecordSchema = z.strictObject({
 	path: z.string(),
 	local: z.number().check(z.refine(Number.isFinite, { message: 'local must be finite' })),
 	triangles: z.number(),
 });
 
 /** One note's co-citation row at the boundary: ranked partners with numeric scores and the kept maximum. */
-const cocitationRecordSchema = z.object({
+const cocitationRecordSchema = z.strictObject({
 	path: z.string(),
-	partners: z.array(z.object({ path: z.string(), score: z.number() })),
+	partners: z.array(z.strictObject({ path: z.string(), score: z.number() })),
 	maxScore: z.number(),
 });
 
 /** One note's similarity row at the boundary: a path and its numeric Jaccard partners. */
-const similarityRecordSchema = z.object({
+const similarityRecordSchema = z.strictObject({
 	path: z.string(),
-	partners: z.array(z.object({ path: z.string(), score: z.number() })),
+	partners: z.array(z.strictObject({ path: z.string(), score: z.number() })),
 });
 
 /** One predicted link at the boundary: the path, all three component scores and the blend. */
-const predictionCandidateSchema = z.object({
+const predictionCandidateSchema = z.strictObject({
 	path: z.string(),
 	jaccard: z.number(),
 	adamicAdar: z.number(),
@@ -175,7 +176,7 @@ const predictionCandidateSchema = z.object({
 });
 
 /** One note's prediction row at the boundary: a path and its capped, explained candidates. */
-const predictionRecordSchema = z.object({
+const predictionRecordSchema = z.strictObject({
 	path: z.string(),
 	candidates: z.array(predictionCandidateSchema),
 });
@@ -185,15 +186,15 @@ const predictionRecordSchema = z.object({
  * community size, the title and score, and the typed create-moc payload Phase
  * 08 executes. Mirrors MocSuggestion field for field.
  */
-const mocSuggestionSchema = z.object({
+const mocSuggestionSchema = z.strictObject({
 	community: z.number(),
 	members: z.array(z.string()),
 	totalMembers: z.number(),
 	suggestedTitle: z.string(),
 	score: z.number(),
-	suggestion: z.object({
+	suggestion: z.strictObject({
 		kind: z.literal('create-moc'),
-		payload: z.object({
+		payload: z.strictObject({
 			community: z.number(),
 			title: z.string(),
 			members: z.array(z.string()),
@@ -205,9 +206,12 @@ const mocSuggestionSchema = z.object({
  * A complete analysis report crossing back to the host: the summary, the
  * authority cut, the metric records and the truncation flag, field for field
  * (T-06-28: a spoofed or half-formed report must never resolve a caller).
+ * Strict objects: a field the schema does not know is a parse error, never a
+ * silent strip (the one exception is the `truncated` flag map, whose keys are
+ * the per-list flags themselves).
  */
-export const analysisReportSchema = z.object({
-	summary: z.object({
+export const analysisReportSchema = z.strictObject({
+	summary: z.strictObject({
 		notes: z.number(),
 		edges: z.number(),
 		density: z.number(),
@@ -218,7 +222,7 @@ export const analysisReportSchema = z.object({
 		clusteringGlobal: z.number(),
 		generatedAt: z.number(),
 	}),
-	authorities: z.array(z.object({ path: z.string(), score: z.number(), rank: z.number() })),
+	authorities: z.array(z.strictObject({ path: z.string(), score: z.number(), rank: z.number() })),
 	metrics: z.array(metricRecordSchema),
 	centrality: z.array(centralityRecordSchema),
 	clustering: z.array(clusteringRecordSchema),

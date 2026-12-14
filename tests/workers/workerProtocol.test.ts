@@ -237,6 +237,19 @@ describe('worker protocol schemas', () => {
 			analysisReportSchema.safeParse({ ...analysisReport, mocSuggestions: [incomplete] }).success,
 		).toBe(false);
 	});
+
+	it('rejects an unknown report field instead of stripping it', () => {
+		// z.object would accept all three and silently delete the extra key.
+		expect(analysisReportSchema.safeParse({ ...analysisReport, smuggled: 1 }).success).toBe(false);
+		const [centrality] = analysisReport.centrality;
+		expect(
+			analysisReportSchema.safeParse({
+				...analysisReport,
+				centrality: [{ ...centrality, smuggled: 1 }],
+			}).success,
+		).toBe(false);
+		expect(detectionReportSchema.safeParse({ ...report, smuggled: 1 }).success).toBe(false);
+	});
 });
 
 describe('analysis report plain-data contract', () => {
