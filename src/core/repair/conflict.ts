@@ -1,18 +1,28 @@
 /**
  * Semantic-conflict resolution: an ordered candidate list derived from the merged
- * typed-edge store, plus the confidence gate that only decides what may be
- * pre-selected - never what is applied.
+ * typed-edge store, plus the confidence gate.
  *
- * RED stub: the exports below satisfy the test file's imports so the target test
- * fails on its planned assertion; the implementation lands in the GREEN commit.
+ * The gate decides only what may be pre-selected or auto-suggested - never what
+ * is applied. A destructive resolution always needs an explicit winner from the
+ * user, so `gateDecision().preselect` is optional input to a later choice, never
+ * a requirement of the plan builder.
+ *
+ * Storage-merge nuance: `mergeEdges` keys on `(source, target, kind)`, so an
+ * explicit and an inferred edge to the same target coexist. The kind-priority
+ * order below is a display/winner-default tie-break between equal confidences,
+ * NOT the storage merge - it never claims one edge replaced another.
  */
+import * as z from 'zod/mini';
 import type { EdgeKind, TypedEdge } from '../../model/graph';
-import { err } from '../../model/errors';
-import type { Result } from '../../model/errors';
+import { err, type Result } from '../../model/errors';
+import { compareCodeUnits } from '../detection/id';
+import { DEFAULT_REPAIR_CONSTANTS, type RepairConstants } from './constants';
 import type { RepairError } from './repairPlan';
 
+/** The merged typed-edge store, produced at runtime by the service for one note. */
 export type EdgeProvider = (path: string) => readonly TypedEdge[];
 
+/** One value or direction competing for the same key, with its evidence. */
 export interface ConflictCandidate {
 	readonly kind: EdgeKind;
 	readonly confidence: number;
@@ -23,26 +33,220 @@ export interface ConflictCandidate {
 	readonly explanation: string;
 }
 
+/** What the gate concluded: an optional pre-selection and the data-derived why. */
 export interface GateDecision {
 	readonly preselect: ConflictCandidate | null;
 	readonly explanation: string;
 }
 
+/** Kind priority for equal confidences: explicit beats every inferred kind. */
+const KIND_PRIORITY: Readonly<Record<EdgeKind, number>> = {
+	explicit: 0,
+	inferred: 1,
+	semantic: 2,
+	ai_generated: 3,
+};
+
+/** Two decimals, so explanations are stable and locale-free. */
+function formatConfidence(value: number): string {
+	return value.toFixed(2);
+}
+
+/** The path part of an authored link text: `[[A|alias]]` and `[[A#h]]` both read `A`. */
+function innerLinktext(text: string): string {
+	const trimmed = text.trim();
+	const inner = trimmed.startsWith('[[') && trimmed.endsWith(']]') ? trimmed.slice(2, -2) : trimmed;
+	const bar = inner.indexOf('|');
+	return bar === -1 ? inner : inner.slice(0, bar);
+}
+
+/** Renders one candidate's evidence; derived from candidate fields only, never note content. */
+export function explainCandidate(candidate: ConflictCandidate): string {
+	const key = candidate.provenanceKey === undefined ? '' : ` under key ${candidate.provenanceKey}`;
+	return `${candidate.kind} ${candidate.provenance} entry "${candidate.linktext}"${key} at confidence ${formatConfidence(candidate.confidence)}`;
+}
+
+/**
+ * The deterministic candidate order: confidence descending first; equal
+ * confidences break on kind priority; then linktext and value by code unit so
+ * the result never depends on input order.
+ */
+export function compareCandidates(a: ConflictCandidate, b: ConflictCandidate): number {
+	if (a.confidence !== b.confidence) return b.confidence - a.confidence;
+	const byKind = KIND_PRIORITY[a.kind] - KIND_PRIORITY[b.kind];
+	if (byKind !== 0) return byKind;
+	const byLinktext = compareCodeUnits(a.linktext, b.linktext);
+	if (byLinktext !== 0) return byLinktext;
+	return compareCodeUnits(a.value, b.value);
+}
+
+/** A sorted copy of the candidate list, never mutating the caller's array. */
+export function orderCandidates(candidates: readonly ConflictCandidate[]): ConflictCandidate[] {
+	return [...candidates].sort(compareCandidates);
+}
+
+/**
+ * The confidence gate. A winner is pre-selected only when its confidence meets
+ * the minimum, its margin over the runner-up meets the minimum, and the
+ * ai-never-auto rule allows it. Below the gate there is NO default at all.
+ */
+export function gateDecision(
+	candidates: readonly ConflictCandidate[],
+	constants: RepairConstants = DEFAULT_REPAIR_CONSTANTS,
+): GateDecision {
+	const ordered = orderCandidates(candidates);
+	const winner = ordered[0];
+	if (winner === undefined) {
+		return { preselect: null, explanation: 'no pre-selection: there are no candidates to rank' };
+	}
+	const runnerUp = ordered[1];
+	const margin = runnerUp === undefined ? null : winner.confidence - runnerUp.confidence;
+	const { autoSuggestMin, minMargin, aiNeverAuto } = constants.conflict;
+	const hasExplicit = ordered.some((candidate) => candidate.kind === 'explicit');
+	if (winner.confidence < autoSuggestMin) {
+		return {
+			preselect: null,
+			explanation: `no pre-selection: the highest confidence ${formatConfidence(winner.confidence)} (${winner.kind}) is below the ${formatConfidence(autoSuggestMin)} minimum; all candidates are shown`,
+		};
+	}
+	if (margin !== null && margin < minMargin) {
+		return {
+			preselect: null,
+			explanation: `no pre-selection: the margin ${formatConfidence(margin)} between ${formatConfidence(winner.confidence)} and ${formatConfidence(runnerUp?.confidence ?? 0)} is below the ${formatConfidence(minMargin)} minimum; all candidates are shown`,
+		};
+	}
+	if (aiNeverAuto && winner.kind === 'ai_generated' && hasExplicit) {
+		return {
+			preselect: null,
+			explanation:
+				'no pre-selection: ai_generated never wins over an explicit candidate; all candidates are shown',
+		};
+	}
+	const marginText = margin === null ? 'with no runner-up' : `with margin ${formatConfidence(margin)}`;
+	return {
+		preselect: winner,
+		explanation: `pre-selected ${winner.kind} "${winner.linktext}" at confidence ${formatConfidence(winner.confidence)} ${marginText}`,
+	};
+}
+
+// ---------------------------------------------------------------------------
+// Payload -> candidates
+// ---------------------------------------------------------------------------
+
+/** R1's payload: a multi-value frontmatter key. */
+const multiValuePayloadSchema = z.object({
+	note: z.string(),
+	key: z.string(),
+	values: z.array(z.string()),
+});
+
+/** R4's payload: one target linked under contradictory directions. */
+const relationPayloadSchema = z.object({
+	note: z.string(),
+	target: z.string(),
+	keys: z.array(z.string()),
+});
+
+/** A parsed conflict payload, tagged by its shape. */
+export type ConflictPayload =
+	| {
+			readonly shape: 'multi-value';
+			readonly note: string;
+			readonly key: string;
+			readonly values: readonly string[];
+	  }
+	| {
+			readonly shape: 'contradictory-relation';
+			readonly note: string;
+			readonly target: string;
+			readonly keys: readonly string[];
+	  };
+
+/**
+ * Validates a detection payload defensively: only the two documented shapes are
+ * accepted, every leaf is a string, and anything else is a typed rejection.
+ */
+export function parseConflictPayload(raw: unknown): Result<ConflictPayload, RepairError> {
+	const multi = multiValuePayloadSchema.safeParse(raw);
+	if (multi.success) {
+		return { ok: true, value: { shape: 'multi-value', ...multi.data } };
+	}
+	const relation = relationPayloadSchema.safeParse(raw);
+	if (relation.success) {
+		return { ok: true, value: { shape: 'contradictory-relation', ...relation.data } };
+	}
+	return err({
+		kind: 'unknown_suggestion',
+		suggestionKind: 'resolve-conflict',
+		message: 'the resolve-conflict payload is neither {note,key,values} nor {note,target,keys}',
+	});
+}
+
+/** One candidate from the edge store, falling back to the authored value. */
+function candidateFrom(
+	note: string,
+	edges: readonly TypedEdge[],
+	key: string,
+	value: string,
+): ConflictCandidate {
+	const wanted = innerLinktext(value);
+	// R1's values are link texts (`[[B]]`), R4's are resolved target paths (`B.md`):
+	// one edge matches when either the authored inner text or the resolved target agrees.
+	const match = edges.find(
+		(entry) =>
+			entry.source === note &&
+			entry.provenanceKey === key &&
+			(entry.target === value || innerLinktext(entry.linktext) === wanted),
+	);
+	if (match === undefined) {
+		// A value the user authored in frontmatter with no typed edge behind it:
+		// it is explicit by construction, and the explanation says so.
+		const base = {
+			kind: 'explicit' as const,
+			confidence: 1,
+			provenance: 'frontmatter' as const,
+			linktext: value,
+			value,
+		};
+		return {
+			...base,
+			explanation: `${explainCandidate({ ...base, explanation: '' })} (authored value with no typed edge)`,
+		};
+	}
+	const base = {
+		kind: match.kind,
+		confidence: match.confidence,
+		provenance: match.provenance,
+		...(match.provenanceKey === undefined ? {} : { provenanceKey: match.provenanceKey }),
+		linktext: match.linktext,
+		value,
+	};
+	return { ...base, explanation: explainCandidate({ ...base, explanation: '' }) };
+}
+
+/**
+ * One candidate per payload value (R1) or per contradictory direction (R4),
+ * read from the injected merged-edge provider for the payload note. The result
+ * is always ordered by {@link compareCandidates}.
+ */
 export function candidatesFor(
-	_payload: unknown,
-	_edges: EdgeProvider,
+	payload: unknown,
+	edges: EdgeProvider,
 ): Result<readonly ConflictCandidate[], RepairError> {
-	return err({ kind: 'unknown_suggestion', suggestionKind: 'resolve-conflict' });
-}
-
-export function compareCandidates(_a: ConflictCandidate, _b: ConflictCandidate): number {
-	return 0;
-}
-
-export function gateDecision(_candidates: readonly ConflictCandidate[]): GateDecision {
-	return { preselect: null, explanation: 'stub' };
-}
-
-export function explainCandidate(_candidate: ConflictCandidate): string {
-	return 'stub';
+	const parsed = parseConflictPayload(payload);
+	if (!parsed.ok) return parsed;
+	const conflict = parsed.value;
+	const fromNote = edges(conflict.note);
+	if (conflict.shape === 'multi-value') {
+		const { note, key, values } = conflict;
+		return {
+			ok: true,
+			value: values.map((value) => candidateFrom(note, fromNote, key, value)).sort(compareCandidates),
+		};
+	}
+	const { note, target, keys } = conflict;
+	return {
+		ok: true,
+		value: keys.map((key) => candidateFrom(note, fromNote, key, target)).sort(compareCandidates),
+	};
 }
