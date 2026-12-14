@@ -48,9 +48,11 @@ function finiteOrZero(value: number): number {
  * `(score desc, path asc)`.
  *
  * Every component is coerced from non-finite to 0 and clamped to 0..1, the
- * weights are coerced the same way, and the weighted sum is rounded once at
- * this record boundary - so no input produces a NaN score and equal scores
- * never reorder between runs (T-06-19, T-06-20).
+ * weights are coerced the same way, and the list is ordered by the raw weighted
+ * sum - rounding happens once, when the record is emitted - so no input
+ * produces a NaN score, equal scores never reorder between runs, and two
+ * candidates that round to the same score keep their true order (T-06-19,
+ * T-06-20).
  */
 export function rankCandidates(
 	candidates: readonly Candidate[],
@@ -62,14 +64,14 @@ export function rankCandidates(
 	const centralityWeight = finiteOrZero(weights.centrality);
 	return candidates
 		.map((candidate) => ({
-			...candidate,
-			score: round3(
+			candidate,
+			raw:
 				similarityWeight * clamp01(finiteOrZero(candidate.similarity)) +
-					folderDepthWeight * clamp01(finiteOrZero(lookup.folderDepthScore(candidate.path))) +
-					centralityWeight * clamp01(finiteOrZero(lookup.centralityScore(candidate.path))),
-			),
+				folderDepthWeight * clamp01(finiteOrZero(lookup.folderDepthScore(candidate.path))) +
+				centralityWeight * clamp01(finiteOrZero(lookup.centralityScore(candidate.path))),
 		}))
-		.sort((a, b) => b.score - a.score || compareCodeUnits(a.path, b.path));
+		.sort((a, b) => b.raw - a.raw || compareCodeUnits(a.candidate.path, b.candidate.path))
+		.map(({ candidate, raw }) => ({ ...candidate, score: round3(raw) }));
 }
 
 /** Depth of a POSIX folder path: the number of non-empty segments ('' is 0). */

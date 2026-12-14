@@ -108,6 +108,19 @@ describe('rankCandidates', () => {
 		// 0.5 * 0.5 + 0.2 * 0.5 + 0.3 * 1 = 0.65
 		expect(row!.score).toBe(0.65);
 	});
+
+	it('orders by the raw weighted sum, not the rounded score', () => {
+		const weights: HtrWeights = { similarity: 1, folderDepth: 0, centrality: 0 };
+		// Both round to 0.123, but b.md has the larger raw score: the path
+		// tie-break must only decide genuinely equal scores.
+		const ranked = rankCandidates(
+			[candidate('a.md', 0.1233), candidate('b.md', 0.1234)],
+			lookup(),
+			weights,
+		);
+		expect(ranked.map((row) => row.path)).toEqual(['b.md', 'a.md']);
+		expect(ranked.map((row) => row.score)).toEqual([0.123, 0.123]);
+	});
 });
 
 describe('folderDepthScore', () => {
