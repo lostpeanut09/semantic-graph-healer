@@ -1,6 +1,6 @@
 /**
- * Deterministic community partition: modularity local moving (Louvain's first
- * phase) over the undirected note projection, then canonical relabeling.
+ * Deterministic community partition: Louvain local moving over the undirected
+ * note projection, then canonical relabeling.
  *
  * Phase 6 (ANL-03) swaps a real Louvain in behind the same context field, so a
  * detector never owns clustering (05-RESEARCH Open Question 1). Everything here
@@ -10,10 +10,22 @@
  */
 import type { GraphView } from './graphView';
 import { compareCodeUnits } from './id';
-import { projectUndirected } from '../analysis/projection';
+import { projectUndirected, type UndirectedProjection } from '../analysis/projection';
 
 /** Hard cap on local-moving sweeps; a sweep with no move ends the loop earlier. */
 export const MAX_COMMUNITY_PASSES = 100;
+
+/**
+ * A weighted undirected graph as local moving reads it: sorted adjacency, the
+ * weighted degree (self-loops counted twice), the self-loop weight per node and
+ * the total weight 2m.
+ */
+export interface WeightedGraph {
+	readonly adjacency: ReadonlyMap<string, readonly { target: string; weight: number }[]>;
+	readonly degree: ReadonlyMap<string, number>;
+	readonly selfLoop: ReadonlyMap<string, number>;
+	readonly totalWeight: number;
+}
 
 /** Mutable per-community bookkeeping during local moving. */
 interface CommunityState {
@@ -22,47 +34,72 @@ interface CommunityState {
 	smallest: string;
 }
 
+/** Level 0: the note projection as a weighted graph - weight 1 per edge, no self-loops. */
+function levelZero(projection: UndirectedProjection): WeightedGraph {
+	const adjacency = new Map<string, readonly { target: string; weight: number }[]>();
+	for (const [note, neighbors] of projection.adjacency) {
+		adjacency.set(
+			note,
+			neighbors.map((target) => ({ target, weight: 1 })),
+		);
+	}
+	const selfLoop = new Map<string, number>();
+	for (const note of adjacency.keys()) selfLoop.set(note, 0);
+	return {
+		adjacency,
+		degree: projection.degree,
+		selfLoop,
+		totalWeight: 2 * projection.edgeCount,
+	};
+}
+
 /**
- * The modularity local-moving partition of the note projection.
+ * One local-moving phase on a weighted graph.
  *
- * Every note starts alone; each sweep tries to move it into the neighbouring
+ * Every node starts alone; each sweep tries to move it into the neighbouring
  * community with the best exact modularity gain. The gain is compared in
- * integers: the insertion score is `weight(C)·2m − k·ΣC` and the stay score
- * uses the removal-adjusted `weight(A)·2m − k·(ΣA − k)`, which is exactly 2m²
- * times the modularity delta - comparing against it (not A's raw insertion
- * score) is what stops two communities from swapping a note forever.
+ * integers: with `k` the node's weighted degree (self-loops counted twice) and
+ * `s` its self-loop weight, the insertion score into C is `(w(C) + s)·2m − k·ΣC`
+ * and the removal-adjusted stay score is `(w(A) + s)·2m − k·(ΣA − k)` - exactly
+ * 2m² times the modularity delta. The self-loop appears on both sides, so it
+ * cancels instead of biasing the move, while its doubled contribution to `k`
+ * still makes a densely self-linked node harder to pull out.
  */
-export function detectCommunities(graph: GraphView): Map<string, number> {
-	const { adjacency, degree, edgeCount } = projectUndirected(graph);
+export function localMoving(
+	graph: WeightedGraph,
+	constants?: { maxPasses: number },
+): Map<string, string> {
+	const maxPasses = constants?.maxPasses ?? MAX_COMMUNITY_PASSES;
+	const nodes = [...graph.adjacency.keys()].sort(compareCodeUnits);
 	const labels = new Map<string, string>();
-	for (const note of graph.sortedNotes) labels.set(note, note);
-	if (edgeCount === 0) return canonicalizeLabels(labels);
+	for (const node of nodes) labels.set(node, node);
 
 	const communities = new Map<string, CommunityState>();
-	for (const note of graph.sortedNotes) {
-		communities.set(note, {
-			sumDegree: degree.get(note) ?? 0,
-			members: new Set([note]),
-			smallest: note,
+	for (const node of nodes) {
+		communities.set(node, {
+			sumDegree: graph.degree.get(node) ?? 0,
+			members: new Set([node]),
+			smallest: node,
 		});
 	}
-	const twoM = 2 * edgeCount;
+	const twoM = graph.totalWeight;
 
-	for (let pass = 0; pass < MAX_COMMUNITY_PASSES; pass++) {
+	for (let pass = 0; pass < maxPasses; pass++) {
 		let moved = false;
-		for (const note of graph.sortedNotes) {
-			const own = labels.get(note) ?? note;
+		for (const node of nodes) {
+			const own = labels.get(node) ?? node;
 			const ownState = communities.get(own);
 			if (ownState === undefined) continue;
 
 			const weights = new Map<string, number>();
-			for (const neighbor of adjacency.get(note) ?? []) {
-				const label = labels.get(neighbor) ?? neighbor;
-				weights.set(label, (weights.get(label) ?? 0) + 1);
+			for (const entry of graph.adjacency.get(node) ?? []) {
+				const label = labels.get(entry.target) ?? entry.target;
+				weights.set(label, (weights.get(label) ?? 0) + entry.weight);
 			}
-			const noteDegree = degree.get(note) ?? 0;
+			const noteDegree = graph.degree.get(node) ?? 0;
+			const selfLoop = graph.selfLoop.get(node) ?? 0;
 			const stay =
-				(weights.get(own) ?? 0) * twoM - noteDegree * (ownState.sumDegree - noteDegree);
+				((weights.get(own) ?? 0) + selfLoop) * twoM - noteDegree * (ownState.sumDegree - noteDegree);
 			let best = own;
 			let bestScore = stay;
 			const candidates = [...weights.keys()]
@@ -73,7 +110,7 @@ export function detectCommunities(graph: GraphView): Map<string, number> {
 			for (const candidate of candidates) {
 				const state = communities.get(candidate);
 				if (state === undefined) continue;
-				const score = (weights.get(candidate) ?? 0) * twoM - noteDegree * state.sumDegree;
+				const score = ((weights.get(candidate) ?? 0) + selfLoop) * twoM - noteDegree * state.sumDegree;
 				// Candidates are visited smallest-first, so a strict comparison keeps the
 				// earlier (smaller) community on a tie by construction.
 				if (score > bestScore) {
@@ -88,10 +125,10 @@ export function detectCommunities(graph: GraphView): Map<string, number> {
 
 			ownState.sumDegree -= noteDegree;
 			target.sumDegree += noteDegree;
-			ownState.members.delete(note);
-			target.members.add(note);
-			if (compareCodeUnits(note, target.smallest) < 0) target.smallest = note;
-			if (ownState.smallest === note) {
+			ownState.members.delete(node);
+			target.members.add(node);
+			if (compareCodeUnits(node, target.smallest) < 0) target.smallest = node;
+			if (ownState.smallest === node) {
 				let next: string | null = null;
 				for (const member of ownState.members) {
 					if (next === null || compareCodeUnits(member, next) < 0) next = member;
@@ -100,12 +137,25 @@ export function detectCommunities(graph: GraphView): Map<string, number> {
 				if (next === null) communities.delete(own);
 				else ownState.smallest = next;
 			}
-			labels.set(note, best);
+			labels.set(node, best);
 			moved = true;
 		}
 		if (!moved) break;
 	}
-	return canonicalizeLabels(labels);
+	return labels;
+}
+
+/**
+ * The modularity partition of the note projection.
+ *
+ * Level 0 is the unweighted projection; local moving runs on weighted graphs so
+ * the same exact integer comparison serves every aggregation level (06-RESEARCH
+ * Louvain aggregation). The final labels are canonical: contiguous 0..k-1 by
+ * smallest member path.
+ */
+export function detectCommunities(graph: GraphView): Map<string, number> {
+	const projection = projectUndirected(graph);
+	return canonicalizeLabels(localMoving(levelZero(projection)));
 }
 
 /**
