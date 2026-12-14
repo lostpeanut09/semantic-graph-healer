@@ -26,7 +26,7 @@ import {
 	type NoteFactsLike,
 	type ScenarioName,
 } from '../../fixtures/detectionScenarios';
-import { mulberry32 } from '../../fixtures/syntheticVault';
+import { mulberry32 } from '../../../src/core/analysis/random';
 
 /** The injected clock: every report part carries it, so whole permutations can be compared. */
 const FIXED_NOW = Date.parse('2026-12-13T12:00:00.000Z');

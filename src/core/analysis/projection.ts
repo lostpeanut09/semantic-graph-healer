@@ -4,6 +4,7 @@
  * (06-RESEARCH Anti-Patterns: one shared projection).
  */
 import type { GraphView } from '../detection/graphView';
+import { compareCodeUnits } from '../detection/id';
 
 /** The undirected note projection: deduped neighbours, degrees and the edge count. */
 export interface UndirectedProjection {
@@ -12,7 +13,21 @@ export interface UndirectedProjection {
 	readonly edgeCount: number;
 }
 
-/** RED stub: the real projection is written in the GREEN step. */
-export function projectUndirected(_graph: GraphView): UndirectedProjection {
-	return { adjacency: new Map(), degree: new Map(), edgeCount: 0 };
+/**
+ * Builds the undirected note-only projection from out + in. `GraphView` already
+ * drops self-links and non-note targets, so the union only has to dedupe and
+ * sort: every edge then contributes exactly two to the degree sum, and
+ * `edgeCount` is the number of distinct undirected pairs.
+ */
+export function projectUndirected(graph: GraphView): UndirectedProjection {
+	const adjacency = new Map<string, readonly string[]>();
+	const degree = new Map<string, number>();
+	let degreeSum = 0;
+	for (const note of graph.sortedNotes) {
+		const neighbors = [...new Set([...graph.out(note), ...graph.in(note)])].sort(compareCodeUnits);
+		adjacency.set(note, neighbors);
+		degree.set(note, neighbors.length);
+		degreeSum += neighbors.length;
+	}
+	return { adjacency, degree, edgeCount: degreeSum / 2 };
 }

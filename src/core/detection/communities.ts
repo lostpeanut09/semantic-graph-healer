@@ -10,34 +10,10 @@
  */
 import type { GraphView } from './graphView';
 import { compareCodeUnits } from './id';
+import { projectUndirected } from '../analysis/projection';
 
 /** Hard cap on local-moving sweeps; a sweep with no move ends the loop earlier. */
 export const MAX_COMMUNITY_PASSES = 100;
-
-/** The undirected note projection: deduped neighbours, degrees and the edge count. */
-interface Projection {
-	readonly adjacency: ReadonlyMap<string, readonly string[]>;
-	readonly degree: ReadonlyMap<string, number>;
-	readonly edgeCount: number;
-}
-
-/**
- * Builds the undirected note-only projection from out + in. `GraphView` already
- * drops self-links and non-note targets, so the union only has to dedupe: every
- * edge then contributes exactly two to the degree sum.
- */
-function project(graph: GraphView): Projection {
-	const adjacency = new Map<string, readonly string[]>();
-	const degree = new Map<string, number>();
-	let degreeSum = 0;
-	for (const note of graph.sortedNotes) {
-		const neighbors = [...new Set([...graph.out(note), ...graph.in(note)])].sort(compareCodeUnits);
-		adjacency.set(note, neighbors);
-		degree.set(note, neighbors.length);
-		degreeSum += neighbors.length;
-	}
-	return { adjacency, degree, edgeCount: degreeSum / 2 };
-}
 
 /** Mutable per-community bookkeeping during local moving. */
 interface CommunityState {
@@ -57,7 +33,7 @@ interface CommunityState {
  * score) is what stops two communities from swapping a note forever.
  */
 export function detectCommunities(graph: GraphView): Map<string, number> {
-	const { adjacency, degree, edgeCount } = project(graph);
+	const { adjacency, degree, edgeCount } = projectUndirected(graph);
 	const labels = new Map<string, string>();
 	for (const note of graph.sortedNotes) labels.set(note, note);
 	if (edgeCount === 0) return canonicalizeLabels(labels);

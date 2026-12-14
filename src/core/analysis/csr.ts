@@ -5,7 +5,7 @@
  * (06-RESEARCH Pattern 2, Pitfall 2).
  */
 import type { GraphView } from '../detection/graphView';
-import type { UndirectedProjection } from './projection';
+import { projectUndirected, type UndirectedProjection } from './projection';
 
 /** Integer-index projection of a GraphView: adjacency as typed arrays. */
 export interface Csr {
@@ -61,7 +61,39 @@ export function buildDirectedCsr(graph: GraphView): Csr {
 	return { offsets, targets, index, paths, outDegree };
 }
 
-/** RED stub: the symmetric undirected build lands in the GREEN step. */
-export function buildUndirectedCsr(graph: GraphView, _projection?: UndirectedProjection): Csr {
-	return buildDirectedCsr(graph);
+/**
+ * Undirected CSR: the same Csr shape over the projected undirected adjacency,
+ * with every pair present in both directions so a BFS never walks a one-way
+ * edge. The projection is built once by the caller when it is shared with
+ * another kernel; passing none builds it here.
+ */
+export function buildUndirectedCsr(graph: GraphView, projection?: UndirectedProjection): Csr {
+	const projected = projection ?? projectUndirected(graph);
+	const paths = graph.sortedNotes;
+	const n = paths.length;
+	const index = new Map<string, number>();
+	for (let v = 0; v < n; v++) index.set(paths[v]!, v);
+
+	const outDegree = new Int32Array(n);
+	const offsets = new Int32Array(n + 1);
+	for (let v = 0; v < n; v++) {
+		const degree = projected.degree.get(paths[v]!) ?? 0;
+		outDegree[v] = degree;
+		offsets[v + 1] = offsets[v]! + degree;
+	}
+
+	const targets = new Int32Array(offsets[n]!);
+	for (let v = 0; v < n; v++) {
+		let cursor = offsets[v]!;
+		// The projection only ever holds notes of this view, so every neighbour
+		// resolves; the explicit skip mirrors buildDirectedCsr rather than
+		// fabricating an edge to position 0 if that promise ever broke.
+		for (const neighbour of projected.adjacency.get(paths[v]!) ?? []) {
+			const position = index.get(neighbour);
+			if (position === undefined) continue;
+			targets[cursor++] = position;
+		}
+	}
+
+	return { offsets, targets, index, paths, outDegree };
 }

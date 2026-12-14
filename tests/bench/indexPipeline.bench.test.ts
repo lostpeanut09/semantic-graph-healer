@@ -22,7 +22,8 @@ import { SerialQueue } from '../../src/infra/serialQueue';
 import { err, ok } from '../../src/model/errors';
 import type { TypedEdge } from '../../src/model/graph';
 import type { IMetadataSource } from '../../src/ports/metadataSource';
-import { generateSyntheticVault, mulberry32 } from '../fixtures/syntheticVault';
+import { generateSyntheticVault } from '../fixtures/syntheticVault';
+import { mulberry32 } from '../../src/core/analysis/random';
 
 /** Scale mode is opt-in: `vitest run --mode scale` (the `test:scale` script) adds 100k. */
 const SCALE_MODE = (import.meta as { env?: { MODE?: string } }).env?.MODE === 'scale';
