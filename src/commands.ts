@@ -2,6 +2,7 @@ import { Notice } from 'obsidian';
 import type { Command } from 'obsidian';
 import { toGraphError, withErrorBoundary } from './model/errors';
 import type { CapabilityMatrix } from './services/capabilityMatrix';
+import type { ConfirmationToken, RepairSummary } from './ui/repairConfirmationModal';
 
 /**
  * The diagnostics command is core and stays ungated (INT-02). It reports the optional-dependency
@@ -27,6 +28,30 @@ export function buildCommands(
 			},
 		},
 	];
+}
+
+/**
+ * The repair command: resolves the reviewed suggestion, opens the confirmation
+ * modal, and only then applies the plan with the token the modal produced. The
+ * notifier is injectable so tests assert the text without the DOM, and the whole
+ * flow is a bounded promise: a rejection notifies a failure line instead of
+ * escaping as an unhandled rejection (T-07-18).
+ */
+export function buildRepairCommand(
+	review: () => Promise<{
+		summary: RepairSummary;
+		apply: (token: ConfirmationToken) => Promise<string>;
+	} | null>,
+	openModal: (summary: RepairSummary) => Promise<ConfirmationToken | null>,
+	notify: (message: string) => void = (message) => new Notice(message),
+): Command {
+	return {
+		id: 'sgh-repair-suggestion',
+		name: 'Repair suggestion for the active note',
+		callback: () => {
+			notify('Semantic Graph Healer: repair is not wired yet');
+		},
+	};
 }
 
 /**

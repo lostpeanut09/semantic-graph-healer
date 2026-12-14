@@ -1,7 +1,8 @@
 import { App, Notice } from 'obsidian';
 import { describe, expect, it, vi } from 'vitest';
-import { buildCommands, buildDetectionCommand } from '../src/commands';
+import { buildCommands, buildDetectionCommand, buildRepairCommand } from '../src/commands';
 import { CapabilityMatrix } from '../src/services/capabilityMatrix';
+import type { ConfirmationToken, RepairSummary } from '../src/ui/repairConfirmationModal';
 import { createConfiguredApp } from './conftest';
 
 /**
@@ -132,5 +133,93 @@ describe('buildCommands', () => {
 
 			await vi.waitFor(() => expect(notify).toHaveBeenCalledWith('Detection is not ready yet'));
 		});
+	});
+});
+
+const summary: RepairSummary = {
+	title: 'Repair: add-reciprocal',
+	files: [
+		{ path: 'A.md', kind: 'append-link', beforeLines: 3, afterLines: 4, destructive: false },
+	],
+	countsByKind: { 'append-link': 1 },
+};
+
+const token: ConfirmationToken = { confirmedByUser: true };
+
+describe('buildRepairCommand', () => {
+	const fakes = () => {
+		const order: string[] = [];
+		const apply = vi.fn(async (_received: ConfirmationToken) => {
+			order.push('apply');
+			return 'Repair applied';
+		});
+		const review = vi.fn(async () => {
+			order.push('review');
+			return { summary, apply };
+		});
+		const openModal = vi.fn(async (_shown: RepairSummary) => {
+			order.push('modal');
+			return token;
+		});
+		const notify = vi.fn();
+		return { order, apply, review, openModal, notify };
+	};
+
+	it('registers the repair command with its documented id and name', () => {
+		const { review, openModal, notify } = fakes();
+
+		const command = buildRepairCommand(review, openModal, notify);
+
+		expect(command.id).toBe('sgh-repair-suggestion');
+		expect(command.name).toBe('Repair suggestion for the active note');
+	});
+
+	it('opens the confirmation modal before applying and passes the token to apply', async () => {
+		const { order, apply, review, openModal, notify } = fakes();
+
+		buildRepairCommand(review, openModal, notify).callback?.();
+
+		await vi.waitFor(() => expect(apply).toHaveBeenCalledTimes(1));
+		expect(order).toEqual(['review', 'modal', 'apply']);
+		expect(openModal).toHaveBeenCalledWith(summary);
+		expect(apply).toHaveBeenCalledWith(token);
+	});
+
+	it('notifies "Run detection first" and opens nothing when no suggestion is available', async () => {
+		const notify = vi.fn();
+		const openModal = vi.fn(async () => token);
+		const apply = vi.fn(async () => 'never');
+
+		buildRepairCommand(async () => null, openModal, notify).callback?.();
+
+		await vi.waitFor(() => expect(notify).toHaveBeenCalledWith('Run detection first'));
+		expect(openModal).not.toHaveBeenCalled();
+		expect(apply).not.toHaveBeenCalled();
+	});
+
+	it('never applies when the modal is cancelled', async () => {
+		const { apply, review, notify } = fakes();
+		const openModal = vi.fn(async () => null);
+
+		buildRepairCommand(review, openModal, notify).callback?.();
+
+		await vi.waitFor(() => expect(openModal).toHaveBeenCalledTimes(1));
+		expect(apply).not.toHaveBeenCalled();
+	});
+
+	it('notifies a failure line instead of throwing when apply rejects', async () => {
+		const { openModal, notify } = fakes();
+		const apply = vi.fn(async () => {
+			throw new Error('writer died');
+		});
+
+		expect(() => {
+			buildRepairCommand(async () => ({ summary, apply }), openModal, notify).callback?.();
+		}).not.toThrow();
+
+		await vi.waitFor(() => expect(notify).toHaveBeenCalledTimes(1));
+		const message = notify.mock.calls[0]?.[0] as string;
+		expect(message).toContain('repair failed');
+		expect(message).toContain('writer died');
 	});
 });
