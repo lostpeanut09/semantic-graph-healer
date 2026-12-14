@@ -14,6 +14,8 @@ import * as z from 'zod/mini';
 import { err, type Result } from '../../model/errors';
 import { compareCodeUnits } from '../detection/id';
 import type { Suggestion, SuggestionKind } from '../detection/types';
+import { candidatesFor, gateDecision, type EdgeProvider } from './conflict';
+import type { RepairConstants } from './constants';
 import { repairPlanSchema, type RepairError, type RepairPlan, type RepairStep } from './repairPlan';
 import { planTripleRelink, type TripleRelinkDeps } from './tripleRelink';
 
@@ -24,6 +26,8 @@ export interface PlannerDeps {
 	readonly metadata?: TripleRelinkDeps['metadata'];
 	readonly primitives?: TripleRelinkDeps['primitives'];
 	readonly removeDirect?: boolean;
+	readonly edges?: EdgeProvider;
+	readonly constants?: RepairConstants;
 }
 
 /** One planner: turns one suggestion kind into a validated plan or a typed rejection. */
@@ -120,8 +124,44 @@ const tripleRelink: Planner = {
 	},
 };
 
+/**
+ * resolve-conflict: ranks the candidates and refuses to pick one. The gate may
+ * pre-select, but a destructive resolution needs the user's explicit winner, so
+ * this registry entry exists to surface the ranked choice - never to auto-plan.
+ */
+const resolveConflict: Planner = {
+	kind: 'resolve-conflict',
+	async plan(suggestion, deps) {
+		if (
+			deps?.vault === undefined ||
+			deps.links === undefined ||
+			deps.metadata === undefined ||
+			deps.edges === undefined
+		) {
+			return err({
+				kind: 'unknown_suggestion',
+				suggestionKind: suggestion.kind,
+				message: 'the resolve-conflict planner needs vault, links, metadata and edges dependencies',
+			});
+		}
+		const candidates = candidatesFor(suggestion.payload, deps.edges);
+		if (!candidates.ok) return candidates;
+		const gate = gateDecision(candidates.value, deps.constants);
+		// No plan id exists before a winner is chosen; the message carries the gate's why.
+		return err({
+			kind: 'confirmation_required',
+			planId: 'unplanned',
+			message: `resolve-conflict needs an explicit winner; ${gate.explanation}`,
+		});
+	},
+};
+
 /** The frozen registration order; a later repair kind appends exactly one entry here. */
-export const REPAIR_PLANNERS: readonly Planner[] = Object.freeze([addReciprocal, tripleRelink]);
+export const REPAIR_PLANNERS: readonly Planner[] = Object.freeze([
+	addReciprocal,
+	tripleRelink,
+	resolveConflict,
+]);
 
 /** Kind -> planner. A duplicate kind would keep the first; a test pins uniqueness. */
 const PLANNERS_BY_KIND: ReadonlyMap<SuggestionKind, Planner> = new Map(

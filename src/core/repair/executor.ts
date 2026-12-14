@@ -12,8 +12,11 @@ import type { SerialQueue } from '../../infra/serialQueue';
 import { err, type Result } from '../../model/errors';
 import {
 	applyBodyLinkEdit,
+	applyBodyLinkRemove,
 	applyFrontmatterLinkEdit,
 	applyFrontmatterLinkInsert,
+	applyFrontmatterLinkRemove,
+	applyFrontmatterValueRewrite,
 	frontmatterRange,
 	locateReference,
 	repairErrorFromLinkEdit,
@@ -395,6 +398,18 @@ function afterForStep(step: RepairStep, before: string): Result<string, RepairEr
 			);
 		case 'body-link-edit':
 			return fromLinkEdit(step.file, applyBodyLinkEdit(before, step.from, step.to));
+		case 'frontmatter-value-rewrite':
+			return fromLinkEdit(
+				step.file,
+				applyFrontmatterValueRewrite(before, {}, step.key, step.from, step.to),
+			);
+		case 'frontmatter-link-remove':
+			return fromLinkEdit(
+				step.file,
+				applyFrontmatterLinkRemove(before, {}, step.key, step.linktext),
+			);
+		case 'body-link-remove':
+			return fromLinkEdit(step.file, applyBodyLinkRemove(before, step.linktext));
 	}
 }
 
@@ -425,6 +440,12 @@ function semanticCheckFails(step: RepairStep, data: string): boolean {
 		}
 		case 'body-link-edit':
 			return !applyBodyLinkEdit(data, step.from, step.to).ok;
+		case 'frontmatter-value-rewrite':
+			return !applyFrontmatterValueRewrite(data, {}, step.key, step.from, step.to).ok;
+		case 'frontmatter-link-remove':
+			return !applyFrontmatterLinkRemove(data, {}, step.key, step.linktext).ok;
+		case 'body-link-remove':
+			return !applyBodyLinkRemove(data, step.linktext).ok;
 	}
 }
 

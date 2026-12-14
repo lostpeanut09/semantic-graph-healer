@@ -51,12 +51,48 @@ export const bodyLinkEditStepSchema = z.object({
 	to: z.string(),
 });
 
+/**
+ * One frontmatter value rewritten in place inside its key's value region: the
+ * unique `from` token becomes `to`, every other byte survives. When `to` is
+ * already present under the key, the executor removes the loser item instead of
+ * duplicating the winner.
+ */
+export const frontmatterValueRewriteStepSchema = z.object({
+	kind: z.literal('frontmatter-value-rewrite'),
+	file: z.string(),
+	key: z.string(),
+	from: z.string(),
+	to: z.string(),
+	/** The semantic pre-state predicate the executor checks inside the write callback. */
+	predicate: z.literal('frontmatter-value-holds-from'),
+});
+
+/** One frontmatter link removed from a key: its list item line, or the whole scalar key line. */
+export const frontmatterLinkRemoveStepSchema = z.object({
+	kind: z.literal('frontmatter-link-remove'),
+	file: z.string(),
+	key: z.string(),
+	linktext: z.string(),
+	predicate: z.literal('frontmatter-key-holds-token'),
+});
+
+/** One authored body link removed in place. */
+export const bodyLinkRemoveStepSchema = z.object({
+	kind: z.literal('body-link-remove'),
+	file: z.string(),
+	linktext: z.string(),
+	predicate: z.literal('body-holds-token'),
+});
+
 /** Discriminated union so a later repair kind extends it without touching the executor. */
 export const repairStepSchema = z.discriminatedUnion('kind', [
 	appendLinkStepSchema,
 	frontmatterLinkEditStepSchema,
 	frontmatterLinkInsertStepSchema,
 	bodyLinkEditStepSchema,
+	frontmatterValueRewriteStepSchema,
+	frontmatterLinkRemoveStepSchema,
+	bodyLinkRemoveStepSchema,
 ]);
 
 /** One validated append-link step. */
@@ -75,6 +111,10 @@ export const repairReasonSchema = z.object({
 	 * The decision is data on the plan, never a silent narrowing.
 	 */
 	interpretation: z.optional(z.string()),
+	/** True when the plan changes or removes user content; the service confirms it. */
+	destructive: z.optional(z.boolean()),
+	/** The candidate explanations the choice was based on, winner first. */
+	explanations: z.optional(z.array(z.string())),
 });
 
 /** Validated reason for a plan or memento. */

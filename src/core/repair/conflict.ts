@@ -15,9 +15,22 @@
 import * as z from 'zod/mini';
 import type { EdgeKind, TypedEdge } from '../../model/graph';
 import { err, type Result } from '../../model/errors';
+import { fnv1aHex } from '../../model/hash';
 import { compareCodeUnits } from '../detection/id';
 import { DEFAULT_REPAIR_CONSTANTS, type RepairConstants } from './constants';
-import type { RepairError, RepairPlan, RepairVault } from './repairPlan';
+import {
+	applyBodyLinkRemove,
+	applyFrontmatterLinkRemove,
+	applyFrontmatterValueRewrite,
+	repairErrorFromLinkEdit,
+} from './linkEdit';
+import {
+	repairPlanSchema,
+	type RepairError,
+	type RepairPlan,
+	type RepairStep,
+	type RepairVault,
+} from './repairPlan';
 import type { LinkResolver, MetadataOracle } from './tripleRelink';
 
 /** A user's winner/loser choice; the gate's preselect is never required to build one. */
@@ -36,19 +49,6 @@ export interface ConflictResolutionDeps {
 	readonly constants?: RepairConstants;
 	readonly ids?: { readonly id?: string; readonly batchId?: string };
 }
-
-/** RED stub: returns an empty plan so the target test fails on its planned assertion. */
-export async function planConflictResolution(
-	_payload: unknown,
-	_choice: ConflictChoice,
-	_deps: ConflictResolutionDeps,
-): Promise<Result<RepairPlan, RepairError>> {
-	return {
-		ok: true,
-		value: { id: 'stub', batchId: 'stub', reason: { suggestionKind: 'resolve-conflict' }, steps: [] },
-	};
-}
-
 
 /** The merged typed-edge store, produced at runtime by the service for one note. */
 export type EdgeProvider = (path: string) => readonly TypedEdge[];
@@ -281,3 +281,221 @@ export function candidatesFor(
 		value: keys.map((key) => candidateFrom(note, fromNote, key, target)).sort(compareCandidates),
 	};
 }
+
+// ---------------------------------------------------------------------------
+// A winner/loser choice -> one executable RepairPlan
+// ---------------------------------------------------------------------------
+
+/** How many conflict plans this session built, so fallback ids never collide. */
+let conflictPlanCounter = 0;
+
+/** Identity of a candidate for membership checks: every ranked field. */
+function sameCandidate(a: ConflictCandidate, b: ConflictCandidate): boolean {
+	return (
+		a.kind === b.kind &&
+		a.confidence === b.confidence &&
+		a.value === b.value &&
+		a.linktext === b.linktext &&
+		a.provenanceKey === b.provenanceKey
+	);
+}
+
+/**
+ * The one step that resolves a conflict: a value rewrite for a multi-value key,
+ * or a removal of the losing link (frontmatter or body) for a contradiction.
+ */
+function conflictStep(
+	conflict: ConflictPayload,
+	winner: ConflictCandidate,
+	loser: ConflictCandidate,
+): Result<RepairStep, RepairError> {
+	if (conflict.shape === 'multi-value') {
+		return {
+			ok: true,
+			value: {
+				kind: 'frontmatter-value-rewrite',
+				file: conflict.note,
+				key: conflict.key,
+				from: loser.value,
+				to: winner.value,
+				predicate: 'frontmatter-value-holds-from',
+			},
+		};
+	}
+	const linktext = innerLinktext(loser.linktext);
+	if (loser.provenance === 'frontmatter') {
+		const key =
+			loser.provenanceKey ??
+			conflict.keys.find((entry) => entry !== winner.provenanceKey) ??
+			conflict.keys[0];
+		if (key === undefined) {
+			return err({
+				kind: 'pre_state_mismatch',
+				path: conflict.note,
+				message: 'the losing direction carries no frontmatter key to remove',
+			});
+		}
+		return {
+			ok: true,
+			value: {
+				kind: 'frontmatter-link-remove',
+				file: conflict.note,
+				key,
+				linktext,
+				predicate: 'frontmatter-key-holds-token',
+			},
+		};
+	}
+	return {
+		ok: true,
+		value: {
+			kind: 'body-link-remove',
+			file: conflict.note,
+			linktext,
+			predicate: 'body-holds-token',
+		},
+	};
+}
+
+/** Dry-runs one step against the file it names, before any plan is returned. */
+async function checkStepPreState(
+	step: RepairStep,
+	vault: RepairVault,
+): Promise<Result<void, RepairError>> {
+	let content: string;
+	try {
+		content = await vault.read(step.file);
+	} catch (cause) {
+		return err({
+			kind: 'vault',
+			path: step.file,
+			message: cause instanceof Error ? cause.message : String(cause),
+		});
+	}
+	switch (step.kind) {
+		case 'frontmatter-value-rewrite': {
+			const applied = applyFrontmatterValueRewrite(content, {}, step.key, step.from, step.to);
+			return applied.ok ? { ok: true, value: undefined } : err(repairErrorFromLinkEdit(step.file, applied.error));
+		}
+		case 'frontmatter-link-remove': {
+			const applied = applyFrontmatterLinkRemove(content, {}, step.key, step.linktext);
+			return applied.ok ? { ok: true, value: undefined } : err(repairErrorFromLinkEdit(step.file, applied.error));
+		}
+		case 'body-link-remove': {
+			const applied = applyBodyLinkRemove(content, step.linktext);
+			return applied.ok ? { ok: true, value: undefined } : err(repairErrorFromLinkEdit(step.file, applied.error));
+		}
+		default:
+			return { ok: true, value: undefined };
+	}
+}
+
+/** Builds the schema-validated plan with the choice recorded as data. */
+function buildConflictPlan(args: {
+	readonly conflict: ConflictPayload;
+	readonly steps: readonly RepairStep[];
+	readonly interpretation: string;
+	readonly winner: ConflictCandidate;
+	readonly loser?: ConflictCandidate;
+	readonly deps: ConflictResolutionDeps;
+}): Result<RepairPlan, RepairError> {
+	const { conflict, steps, interpretation, winner, loser, deps } = args;
+	conflictPlanCounter += 1;
+	const discriminator = fnv1aHex(
+		`${conflict.note}\u0000${interpretation}\u0000${steps
+			.map((step) => `${step.kind}:${step.file}`)
+			.join('\u0000')}`,
+	);
+	const id = deps.ids?.id ?? `plan-conflict-${discriminator}-${conflictPlanCounter.toString(36)}`;
+	const batchId = deps.ids?.batchId ?? `batch-conflict-${discriminator}-${conflictPlanCounter.toString(36)}`;
+	const explanations = [winner.explanation, ...(loser === undefined ? [] : [loser.explanation])];
+	const parsed = repairPlanSchema.safeParse({
+		id,
+		batchId,
+		reason: {
+			suggestionKind: 'resolve-conflict',
+			interpretation,
+			destructive: steps.length > 0,
+			explanations,
+		},
+		steps,
+	});
+	if (!parsed.success) {
+		return err({
+			kind: 'unknown_suggestion',
+			suggestionKind: 'resolve-conflict',
+			message: `the conflict plan is malformed: ${parsed.error.issues
+				.map((issue) => issue.message)
+				.join('; ')}`,
+		});
+	}
+	return { ok: true, value: parsed.data };
+}
+
+/**
+ * Maps one explicit winner/loser choice to a validated plan the executor can run.
+ *
+ * The gate never decides here: `choice.winner` is required and must be one of the
+ * ranked candidates, `choice.loser` defaults to the best remaining candidate, and
+ * `keepBoth` records a zero-step non-destructive plan. An unknown payload shape
+ * is a typed rejection, never an empty plan.
+ */
+export async function planConflictResolution(
+	payload: unknown,
+	choice: ConflictChoice,
+	deps: ConflictResolutionDeps,
+): Promise<Result<RepairPlan, RepairError>> {
+	const parsed = parseConflictPayload(payload);
+	if (!parsed.ok) return parsed;
+	const conflict = parsed.value;
+	if (choice.winner === undefined) {
+		return err({
+			kind: 'unknown_suggestion',
+			suggestionKind: 'resolve-conflict',
+			message: 'a conflict resolution needs an explicit winner; the gate only pre-selects',
+		});
+	}
+	const candidates = candidatesFor(payload, deps.edges);
+	if (!candidates.ok) return candidates;
+	const ordered = orderCandidates(candidates.value);
+	const winnerIndex = ordered.findIndex((entry) => sameCandidate(entry, choice.winner));
+	if (winnerIndex === -1) {
+		return err({
+			kind: 'pre_state_mismatch',
+			path: conflict.note,
+			message: 'the chosen winner is not one of the conflict candidates',
+		});
+	}
+	const winner = ordered[winnerIndex];
+	if (winner === undefined) {
+		return err({
+			kind: 'pre_state_mismatch',
+			path: conflict.note,
+			message: 'the chosen winner is not one of the conflict candidates',
+		});
+	}
+	if (choice.keepBoth === true) {
+		return buildConflictPlan({ conflict, steps: [], interpretation: 'keep-both', winner, deps });
+	}
+	const loser = choice.loser ?? ordered.find((_, index) => index !== winnerIndex);
+	if (loser === undefined) {
+		return err({
+			kind: 'pre_state_mismatch',
+			path: conflict.note,
+			message: 'a conflict needs two candidates; there is nothing to resolve against',
+		});
+	}
+	const step = conflictStep(conflict, winner, loser);
+	if (!step.ok) return step;
+	const preState = await checkStepPreState(step.value, deps.vault);
+	if (!preState.ok) return preState;
+	return buildConflictPlan({
+		conflict,
+		steps: [step.value],
+		interpretation: 'winner-loser',
+		winner,
+		loser,
+		deps,
+	});
+}
+

@@ -26,7 +26,6 @@ import type {
 	HistoryPort,
 	MementoBatch,
 	MementoPort,
-	RepairPlan,
 } from '../../../src/core/repair/repairPlan';
 import { repairPlanSchema } from '../../../src/core/repair/repairPlan';
 import type { LinkResolver, MetadataOracle } from '../../../src/core/repair/tripleRelink';

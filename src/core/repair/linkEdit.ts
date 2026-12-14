@@ -486,3 +486,292 @@ export function applyBodyLinkEdit(
 	if (!located.ok) return located;
 	return { ok: true, value: spliceToken(content, located.value, to) };
 }
+
+// ---------------------------------------------------------------------------
+// Conflict-resolution edits: value rewrite and link removal
+// ---------------------------------------------------------------------------
+
+/** One region of the frontmatter block, relative to the block's own start. */
+interface BlockRegion {
+	readonly start: number;
+	readonly end: number;
+}
+
+/** Length of the line break starting at `at` in `text` (0 when none). */
+function lineBreakLength(text: string, at: number): number {
+	if (text[at] !== '\n') return 0;
+	return text[at - 1] === '\r' ? 2 : 1;
+}
+
+/** A YAML scalar without its surrounding quotes, trimmed. */
+function unquoteScalar(text: string): string {
+	const trimmed = text.trim();
+	if (
+		trimmed.length >= 2 &&
+		((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+			(trimmed.startsWith("'") && trimmed.endsWith("'")))
+	) {
+		return trimmed.slice(1, -1);
+	}
+	return trimmed;
+}
+
+/**
+ * The value region of one frontmatter key: from just after its colon to the
+ * next line at the same or a shallower indent. A duplicate key is refused.
+ */
+function keyValueRegion(block: string, key: string): Result<BlockRegion, LinkEditError> {
+	const lines = lineSpans(block);
+	const matches = [...block.matchAll(new RegExp(`^${escapeRegExp(key)}[ \\t]*:`, 'gmu'))];
+	const match = matches[0];
+	if (match === undefined || match.index === undefined) {
+		return {
+			ok: false,
+			error: { kind: 'not_found', token: key, message: `frontmatter key ${key} is absent` },
+		};
+	}
+	if (matches.length > 1) {
+		return {
+			ok: false,
+			error: { kind: 'key_occupied', key, message: `frontmatter key ${key} appears more than once` },
+		};
+	}
+	const keyLineIndex = lines.findIndex((line) => match.index >= line.start && match.index <= line.end);
+	const keyLine = lines[keyLineIndex];
+	if (keyLine === undefined) {
+		return {
+			ok: false,
+			error: { kind: 'key_occupied', key, message: `could not read the ${key} line` },
+		};
+	}
+	const keyIndent = keyLine.text.length - keyLine.text.trimStart().length;
+	const start = match.index + match[0].length;
+	let end = block.length;
+	for (const line of lines.slice(keyLineIndex + 1)) {
+		if (line.text.trim() === '') continue;
+		const indent = line.text.length - line.text.trimStart().length;
+		if (indent <= keyIndent) {
+			end = line.start;
+			break;
+		}
+	}
+	return { ok: true, value: { start, end } };
+}
+
+/** A value spliced into a scalar must be non-empty and stay on one line. */
+function assertSingleLineValue(text: string): Result<void, LinkEditError> {
+	if (text.length === 0 || /[\r\n]/u.test(text)) {
+		return {
+			ok: false,
+			error: {
+				kind: 'unsafe_link_text',
+				text,
+				message: 'the value must be non-empty and single-line',
+			},
+		};
+	}
+	return { ok: true, value: undefined };
+}
+
+/**
+ * The replacement must not close the YAML scalar it is spliced into: inside
+ * quotes the same quote (or a backslash) is refused, unquoted a new leading
+ * indicator or an inline `: ` / ` #` is refused.
+ */
+function assertRewriteSafe(
+	from: string,
+	to: string,
+	before: string,
+	after: string,
+): Result<void, LinkEditError> {
+	const quoted = (before === '"' && after === '"') || (before === "'" && after === "'");
+	if (quoted) {
+		if (to.includes(before) || (before === '"' && to.includes('\\'))) {
+			return {
+				ok: false,
+				error: {
+					kind: 'unsafe_link_text',
+					text: to,
+					message: 'the replacement would close the quoted YAML scalar',
+				},
+			};
+		}
+		return { ok: true, value: undefined };
+	}
+	const leading = (text: string): boolean => /^[\s\-?:,[\]{}#&*!|>'"%@`]/u.test(text);
+	if ((leading(to) && !leading(from)) || /(:\s|\s#)/u.test(to)) {
+		return {
+			ok: false,
+			error: {
+				kind: 'unsafe_link_text',
+				text: to,
+				message: 'the replacement would change the YAML shape of the value',
+			},
+		};
+	}
+	return { ok: true, value: undefined };
+}
+
+/**
+ * Removes one located token and, when the token is the sole value of its line,
+ * the whole line with its break. Any other shape is a typed refusal: a partial
+ * removal would leave a dangling list dash or an empty quoted scalar.
+ */
+function removeSoleToken(
+	content: string,
+	range: Pos,
+	block: string,
+	tokenStart: number,
+	fullToken: string,
+	key: string,
+): Result<string, LinkEditError> {
+	const lines = lineSpans(block);
+	const line = lines.find((span) => tokenStart >= span.start && tokenStart <= span.end);
+	if (line === undefined) {
+		return { ok: false, error: { kind: 'not_found', token: fullToken, message: 'no line holds the token' } };
+	}
+	const trimmed = line.text.trim();
+	const item = trimmed.startsWith('-') ? unquoteScalar(trimmed.slice(1)) : null;
+	const colon = line.text.indexOf(':');
+	const scalar = colon === -1 ? null : unquoteScalar(line.text.slice(colon + 1));
+	if (item !== fullToken && scalar !== fullToken) {
+		return {
+			ok: false,
+			error: {
+				kind: 'key_occupied',
+				key,
+				message: `the token ${fullToken} is not the sole value of its line; refusing to guess the removal span`,
+			},
+		};
+	}
+	const removeStart = line.start;
+	const removeEnd = line.end + lineBreakLength(block, line.end);
+	return {
+		ok: true,
+		value: content.slice(0, range.start.offset + removeStart) + content.slice(range.start.offset + removeEnd),
+	};
+}
+
+/**
+ * Rewrites the unique `from` token inside one frontmatter key's value region to
+ * `to`. When `to` already occurs under the key, the loser is removed instead of
+ * duplicating the winner. Every byte outside the edit survives exactly.
+ */
+export function applyFrontmatterValueRewrite(
+	content: string,
+	cached: FrontmatterCacheShape,
+	key: string,
+	from: string,
+	to: string,
+): Result<string, LinkEditError> {
+	const fromSafe = assertSingleLineValue(from);
+	if (!fromSafe.ok) return fromSafe;
+	const toSafe = assertSingleLineValue(to);
+	if (!toSafe.ok) return toSafe;
+	const parseable = assertFrontmatterParseable(content, cached);
+	if (!parseable.ok) return parseable;
+	const range = frontmatterRange(content, cached);
+	if (range === null) {
+		return {
+			ok: false,
+			error: { kind: 'no_frontmatter_range', message: 'the file has no frontmatter block to edit' },
+		};
+	}
+	const block = content.slice(range.start.offset, range.end.offset);
+	const region = keyValueRegion(block, key);
+	if (!region.ok) return region;
+	const scoped = block.slice(region.value.start, region.value.end);
+	const offsets = allOffsets(scoped, from);
+	if (offsets.length === 0) {
+		return {
+			ok: false,
+			error: { kind: 'not_found', token: from, message: `no ${from} under frontmatter key ${key}` },
+		};
+	}
+	if (offsets.length > 1) {
+		return {
+			ok: false,
+			error: {
+				kind: 'ambiguous',
+				token: from,
+				found: offsets.length,
+				expected: 1,
+				message: `${from} occurs ${offsets.length} times under ${key}; refusing to guess`,
+			},
+		};
+	}
+	const at = region.value.start + (offsets[0] ?? 0);
+	if (allOffsets(scoped, to).length > 0) {
+		return removeSoleToken(content, range, block, at, from, key);
+	}
+	const before = content[range.start.offset + at - 1] ?? '';
+	const after = content[range.start.offset + at + from.length] ?? '';
+	const rewriteSafe = assertRewriteSafe(from, to, before, after);
+	if (!rewriteSafe.ok) return rewriteSafe;
+	return {
+		ok: true,
+		value:
+			content.slice(0, range.start.offset + at) +
+			to +
+			content.slice(range.start.offset + at + from.length),
+	};
+}
+
+/**
+ * Removes the unique `[[linktext]]` token under one frontmatter key: its list
+ * item line, or the whole key line when the key is a scalar holding exactly it.
+ */
+export function applyFrontmatterLinkRemove(
+	content: string,
+	cached: FrontmatterCacheShape,
+	key: string,
+	linktext: string,
+): Result<string, LinkEditError> {
+	const safe = assertSafeLinkText(linktext);
+	if (!safe.ok) return safe;
+	const parseable = assertFrontmatterParseable(content, cached);
+	if (!parseable.ok) return parseable;
+	const range = frontmatterRange(content, cached);
+	if (range === null) {
+		return {
+			ok: false,
+			error: { kind: 'no_frontmatter_range', message: 'the file has no frontmatter block to edit' },
+		};
+	}
+	const block = content.slice(range.start.offset, range.end.offset);
+	const region = keyValueRegion(block, key);
+	if (!region.ok) return region;
+	const fullToken = `[[${linktext}]]`;
+	const offsets = allOffsets(block.slice(region.value.start, region.value.end), fullToken);
+	if (offsets.length === 0) {
+		return {
+			ok: false,
+			error: { kind: 'not_found', token: linktext, message: `no ${fullToken} under key ${key}` },
+		};
+	}
+	if (offsets.length > 1) {
+		return {
+			ok: false,
+			error: {
+				kind: 'ambiguous',
+				token: linktext,
+				found: offsets.length,
+				expected: 1,
+				message: `${fullToken} occurs ${offsets.length} times under ${key}; refusing to guess`,
+			},
+		};
+	}
+	return removeSoleToken(content, range, block, region.value.start + (offsets[0] ?? 0), fullToken, key);
+}
+
+/** Removes the unique authored body link token, including a leading embed `!`. */
+export function applyBodyLinkRemove(content: string, linktext: string): Result<string, LinkEditError> {
+	const safe = assertSafeLinkText(linktext);
+	if (!safe.ok) return safe;
+	const located = locateReference(content, { link: linktext, original: linktext }, 'body');
+	if (!located.ok) return located;
+	const innerStart = located.value.start;
+	const tokenStart = content[innerStart - 3] === '!' ? innerStart - 3 : innerStart - 2;
+	const tokenEnd = located.value.end + 2;
+	return { ok: true, value: content.slice(0, tokenStart) + content.slice(tokenEnd) };
+}
