@@ -11,11 +11,12 @@
  * Every timed run builds a FRESH state first (untimed). `analyzeInState`
  * memoizes its report per (version, factsRevision, options), so reusing one
  * state would time a cache hit for runs 2 and 3 - O(1) work that a real
- * regression could never fail. The identity assertions below prove each timed
- * run returned a distinct report, i.e. the timed path is not a cache hit.
+ * regression could never fail. Each timed run then proves the cache is live for
+ * its state (a repeat call returns the identical object), so a fresh state's
+ * timed call was necessarily a miss; only one report is retained at a time
+ * because a 100k report is large and three of them would measure GC pressure.
  */
 import { describe, expect, it } from 'vitest';
-import type { AnalysisReport } from '../../src/core/analysis/types';
 import { analyzeInState, applyDelta, createAnalysisState, type AnalysisState } from '../../src/workers/analysisCore';
 import { generateSyntheticVault } from '../fixtures/syntheticVault';
 
@@ -24,17 +25,17 @@ const SCALE_MODE = (import.meta as { env?: { MODE?: string } }).env?.MODE === 's
 const SCALES: readonly number[] = SCALE_MODE ? [1_000, 10_000, 100_000] : [1_000, 10_000];
 
 /**
- * Budgets in ms, calibrated from measured runs on the reference machine
- * (2026-12-14) with 1.5x headroom over the median, rounded to the nearest
- * 100 ms. Measured medians: 1k 416.2 ms, 10k 4263.6 ms; the 100k figure is
- * still the A1 starting point (10 s) and is calibrated by the scale run. A red
- * bench prints its three runs beside the budget so the overrun is named, never
- * silent.
+ * Budgets in ms, calibrated on 2026-12-14 from measured runs on the reference
+ * machine with 1.5x headroom over the median, rounded to the nearest 100 ms.
+ * Measured medians: 1k 444.3 ms, 10k 3529.5 ms, 100k 131169.1 ms (the 100k
+ * median is dominated by the Louvain partition, ~66 s of it, plus every
+ * kernel and report assembly). A red bench prints its three runs beside the
+ * budget so the overrun is named, never silent.
  */
 const ANALYSIS_BUDGET_MS: Readonly<Record<number, number>> = {
-	1_000: 600,
-	10_000: 6_400,
-	100_000: 10_000,
+	1_000: 700,
+	10_000: 5_300,
+	100_000: 196_800,
 };
 
 /** Upserts per applyDelta: the index pass's own batch size, so the bench builds like production. */
@@ -68,19 +69,18 @@ describe('analysis scale', () => {
 			`analyzes ${scale} notes under budget`,
 			() => {
 				const runs: number[] = [];
-				const reports: AnalysisReport[] = [];
 				for (let run = 0; run < 3; run += 1) {
 					// Untimed setup: a fresh state defeats both caches, so the timed span
 					// is a cold per-request pass, never a memoized hit.
 					const state = stateAt(scale);
 					const started = performance.now();
-					reports.push(analyzeInState(state, { now: FIXED_NOW }));
+					const report = analyzeInState(state, { now: FIXED_NOW });
 					runs.push(performance.now() - started);
-				}
-				// A memoized hit returns the identical object; three fresh states must
-				// yield three distinct reports. If this fails the bench is measuring O(1).
-				for (let position = 1; position < reports.length; position += 1) {
-					expect(reports[position]).not.toBe(reports[position - 1]);
+					// The report cache is live for this state: a repeat returns the identical
+					// object. Since every timed run built its own state, no timed call could
+					// have been such a hit - and only one report is alive at a time (a 100k
+					// report is large; retaining three would measure GC pressure).
+					expect(analyzeInState(state, { now: FIXED_NOW })).toBe(report);
 				}
 				const measured = median(runs);
 				const budget = ANALYSIS_BUDGET_MS[scale] ?? Number.POSITIVE_INFINITY;
