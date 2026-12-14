@@ -233,7 +233,7 @@ const makeTab = (data: unknown) => {
 			return plugin.saveData(next);
 		},
 	});
-	const tab = new SemanticGraphHealerSettingTab(app, plugin, keychain);
+	const tab = new SemanticGraphHealerSettingTab(app, plugin, keychain, () => 42);
 	// The mock PluginSettingTab does not populate `plugin`; assign the stand-in explicitly.
 	tab.plugin = plugin;
 	return { app, plugin, tab, keychain };
@@ -320,6 +320,88 @@ describe('control persistence (WR-06, WR-07)', () => {
 		await tab.setControlValue('max-batch-size', '500');
 		await tab.setControlValue('persist-index', 'yes');
 		expect(save).not.toHaveBeenCalled();
+	});
+});
+
+describe('repair ignore-list persistence (REP-07)', () => {
+	it('stamps addedAt from the injected clock and writes a canonical sorted deduped list', async () => {
+		const { plugin, tab } = makeTab({ ai: {}, diagnostics: {}, thresholds: {} });
+		await tab.setControlValue('repair-ignored-pairs', ['b.md|a.md', 'b.md|a.md']);
+		expect((plugin.settings as PluginSettings).repair).toEqual({
+			ignoredPairs: [{ pair: 'a.md|b.md', addedAt: 42 }],
+		});
+		expect((plugin.data__ as { repair?: unknown }).repair).toEqual({
+			ignoredPairs: [{ pair: 'a.md|b.md', addedAt: 42 }],
+		});
+	});
+
+	it('preserves an unknown top-level key already present in the raw data.json', async () => {
+		const { plugin, tab } = makeTab({ ai: {}, diagnostics: {}, thresholds: {}, futureField: 1 });
+		await tab.setControlValue('repair-ignored-pairs', ['a.md|b.md']);
+		expect((plugin.data__ as Record<string, unknown>).futureField).toBe(1);
+	});
+
+	it('preserves an external data.json change made after the plugin loaded', async () => {
+		const { plugin, tab } = makeTab({ ai: {}, diagnostics: {}, thresholds: {} });
+		(plugin.data__ as Record<string, unknown>).externalKey = 'from-sync';
+		await tab.setControlValue('repair-ignored-pairs', ['a.md|b.md']);
+		expect((plugin.data__ as Record<string, unknown>).externalKey).toBe('from-sync');
+	});
+
+	it('reads the list back and clears it', async () => {
+		const { plugin, tab } = makeTab({
+			ai: {},
+			diagnostics: {},
+			thresholds: {},
+			repair: { ignoredPairs: [{ pair: 'a.md|b.md', addedAt: 7 }] },
+		});
+		expect(tab.getControlValue('repair-ignored-pairs')).toEqual([{ pair: 'a.md|b.md', addedAt: 7 }]);
+		await tab.setControlValue('repair-ignored-pairs', []);
+		expect((plugin.settings as PluginSettings).repair).toEqual({ ignoredPairs: [] });
+		expect((plugin.data__ as { repair?: unknown }).repair).toEqual({ ignoredPairs: [] });
+	});
+
+	it('ignores a malformed control value without writing', async () => {
+		const { plugin, tab } = makeTab({ ai: {}, diagnostics: {}, thresholds: {} });
+		const save = vi.spyOn(plugin, 'saveData');
+		await tab.setControlValue('repair-ignored-pairs', 'bogus');
+		await tab.setControlValue('repair-ignored-pairs', null);
+		await tab.setControlValue('repair-ignored-pairs', 42);
+		await tab.setControlValue('repair-ignored-pairs', { pair: 'a.md|b.md' });
+		expect(save).not.toHaveBeenCalled();
+	});
+
+	it('round-trips persisted entries through settingsSchema', async () => {
+		const { plugin, tab } = makeTab({ ai: {}, diagnostics: {}, thresholds: {} });
+		await tab.setControlValue('repair-ignored-pairs', ['b.md|a.md', { pair: 'c.md|d.md', addedAt: 9 }]);
+		const reparsed = settingsSchema.parse(plugin.data__);
+		expect(reparsed.repair).toEqual({
+			ignoredPairs: [
+				{ pair: 'a.md|b.md', addedAt: 42 },
+				{ pair: 'c.md|d.md', addedAt: 9 },
+			],
+		});
+	});
+
+	it('renders the ignore row with the current count and a clear action', () => {
+		const { tab } = makeTab({
+			ai: {},
+			diagnostics: {},
+			thresholds: {},
+			repair: { ignoredPairs: [{ pair: 'a.md|b.md', addedAt: 1 }] },
+		});
+		const row = tab.getSettingDefinitions().find((item) => 'name' in item && item.name === 'Ignored note pairs');
+		expect(row).toBeDefined();
+		const render = row && 'render' in row ? row.render : undefined;
+		expect(render).toBeTypeOf('function');
+		if (!render) return;
+		const setDesc = vi.spyOn(Setting.prototype, 'setDesc');
+		const setControlValue = vi.spyOn(tab, 'setControlValue').mockResolvedValue(undefined);
+		const setting = new Setting(document.body.createDiv());
+		render(setting, {} as SettingGroup);
+		expect(setDesc).toHaveBeenCalledWith(expect.stringContaining('1 of 2000'));
+		setting.controlEl.querySelector('button')?.click();
+		expect(setControlValue).toHaveBeenCalledWith('repair-ignored-pairs', []);
 	});
 });
 

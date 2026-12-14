@@ -127,6 +127,37 @@ describe('Zod boundary schemas', () => {
 		});
 	});
 
+	describe('repair ignore-list section (REP-07)', () => {
+		it('defaults ignoredPairs to an empty list', () => {
+			expect(FALLBACK.repair).toEqual({ ignoredPairs: [] });
+		});
+
+		it('recovers a non-array ignoredPairs without discarding the other sections', () => {
+			const result = settingsSchema.parse({
+				ai: { provider: 'openai' },
+				repair: { ignoredPairs: 'bogus' },
+				thresholds: { maxOrphanLinks: 9 },
+			});
+			expect(result.repair).toEqual({ ignoredPairs: [] });
+			expect(result.ai.provider).toBe('openai');
+			expect(result.thresholds.maxOrphanLinks).toBe(9);
+		});
+
+		it('keeps every valid entry and drops only the invalid elements', () => {
+			const result = settingsSchema.parse({
+				repair: {
+					ignoredPairs: ['a.md|b.md', { pair: 'c.md|d.md', addedAt: 5 }, 42, null, { pair: 7, addedAt: 1 }],
+				},
+			});
+			expect(result.repair).toEqual({
+				ignoredPairs: [
+					{ pair: 'a.md|b.md', addedAt: 0 },
+					{ pair: 'c.md|d.md', addedAt: 5 },
+				],
+			});
+		});
+	});
+
 	describe('typedEdgeSchema confidence bound (REP-17)', () => {
 		it('accepts confidence exactly 0.0', () => {
 			expect(typedEdgeSchema.safeParse(edgeAt(0.0)).success).toBe(true);
