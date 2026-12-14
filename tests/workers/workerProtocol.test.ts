@@ -84,6 +84,7 @@ const analysisReport: AnalysisReport = {
 	centrality: [{ path: 'a.md', betweenness: 0.5, closenessHarmonic: 0.25 }],
 	clustering: [{ path: 'a.md', local: 0.5, triangles: 1 }],
 	cocitation: [{ path: 'a.md', partners: [{ path: 'b.md', score: 2 }], maxScore: 2 }],
+	similarities: [{ path: 'a.md', partners: [{ path: 'b.md', score: 0.5 }] }],
 	truncated: false,
 };
 
@@ -167,6 +168,13 @@ describe('worker protocol schemas', () => {
 			{ ...analysisReport.cocitation[0], partners: [{ path: 'b.md', score: 'high' }] },
 		];
 		expect(analysisReportSchema.safeParse({ ...analysisReport, cocitation }).success).toBe(false);
+	});
+
+	it('rejects a similarity record whose score is a string', () => {
+		const similarities = [
+			{ ...analysisReport.similarities[0], partners: [{ path: 'b.md', score: 'high' }] },
+		];
+		expect(analysisReportSchema.safeParse({ ...analysisReport, similarities }).success).toBe(false);
 	});
 });
 

@@ -6,6 +6,7 @@ import type { NoteFacts } from '../../model/noteFacts';
 import { detectCommunities } from '../detection/communities';
 import type { GraphView } from '../detection/graphView';
 import { densityRatioOf } from '../detection/health';
+import { compareCodeUnits } from '../detection/id';
 import {
 	brandesBetweenness,
 	harmonicCloseness,
@@ -13,19 +14,22 @@ import {
 	selectPivots,
 	type CentralityStats,
 } from './betweenness';
+import { expandCandidates } from './candidates';
 import { DEFAULT_ANALYSIS_CONSTANTS, type AnalysisConstants } from './constants';
 import { computeCocitation } from './cocitation';
 import { buildDirectedCsr, buildUndirectedCsr } from './csr';
 import { degreeCentrality, pageRank, topAuthorities } from './pagerank';
-import { projectUndirected } from './projection';
+import { projectUndirected, type UndirectedProjection } from './projection';
 import { buildRankingLookup } from './ranking';
 import { assembleAnalysisReport } from './report';
+import { jaccardIndex } from './similarity';
 import { clusteringCoefficients, triangleCounts } from './triangles';
 import {
 	resolveAnalysisOptions,
 	type AnalysisOptions,
 	type AnalysisReport,
 	type PageRankMethod,
+	type SimilarityRecord,
 } from './types';
 
 /** Everything one analysis pass reads: the graph, its facts and the injected knobs. */
@@ -38,6 +42,30 @@ export interface AnalysisInput {
 	readonly now?: number;
 	/** Precomputed partition; the worker injects its memoized one, tests may omit it. */
 	readonly communities?: ReadonlyMap<string, number>;
+}
+
+/**
+ * The per-note Jaccard record: one shared candidate pass per note, scored
+ * only on the candidates it produced (never on all pairs), ordered by
+ * (score desc, path asc) and capped at `similarityPartnerCap`. A note without
+ * a kept partner has no row.
+ */
+function similarityRecords(
+	projection: UndirectedProjection,
+	constants: AnalysisConstants,
+): SimilarityRecord[] {
+	const records: SimilarityRecord[] = [];
+	for (const [note, neighbours] of projection.adjacency) {
+		const partners = expandCandidates(note, neighbours, projection, constants)
+			.map((candidate) => ({
+				path: candidate.path,
+				score: jaccardIndex(neighbours, projection.adjacency.get(candidate.path) ?? []),
+			}))
+			.sort((a, b) => b.score - a.score || compareCodeUnits(a.path, b.path))
+			.slice(0, constants.similarityPartnerCap);
+		if (partners.length > 0) records.push({ path: note, partners });
+	}
+	return records;
 }
 
 /**
@@ -103,6 +131,10 @@ export function runAnalysis(input: AnalysisInput): AnalysisReport {
 		kernelConstants,
 	);
 
+	// The similarity record reuses the centrality projection and the one shared
+	// candidate pass: Jaccard is only ever evaluated on bounded candidates (T-06-13).
+	const similarities = similarityRecords(projection, constants);
+
 	return assembleAnalysisReport({
 		graph,
 		communities: input.communities ?? detectCommunities(graph),
@@ -113,6 +145,7 @@ export function runAnalysis(input: AnalysisInput): AnalysisReport {
 		triangles,
 		clustering,
 		cocitation,
+		similarities,
 		now: input.now ?? resolved.now,
 	});
 }

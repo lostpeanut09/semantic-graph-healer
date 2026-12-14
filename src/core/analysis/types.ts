@@ -51,6 +51,18 @@ export interface ClusteringRecord {
 	readonly triangles: number;
 }
 
+/** One similar note: its path and the rounded Jaccard score against the record's note. */
+export interface SimilarityPartner {
+	readonly path: string;
+	readonly score: number;
+}
+
+/** One note's similarity row: the capped, score-ordered Jaccard partners. */
+export interface SimilarityRecord {
+	readonly path: string;
+	readonly partners: readonly SimilarityPartner[];
+}
+
 /** One analysis pass rolled up: counters, density band and how the rank vector was produced. */
 export interface AnalysisSummary {
 	readonly notes: number;
@@ -80,6 +92,7 @@ export interface AnalysisReport {
 	readonly centrality: readonly CentralityRecord[];
 	readonly clustering: readonly ClusteringRecord[];
 	readonly cocitation: readonly CocitationRecord[];
+	readonly similarities: readonly SimilarityRecord[];
 	readonly truncated: boolean;
 }
 

@@ -95,6 +95,31 @@ describe('analyzeInState', () => {
 		expect(report.summary.clusteringGlobal).toBe(0);
 		expect(report.clustering).toEqual([]);
 		expect(report.cocitation).toEqual([]);
+		expect(report.similarities).toEqual([]);
+	});
+
+	it('records capped Jaccard partners in path order without listing the note itself', () => {
+		const state = stateWith([
+			['u.md', [edge('u.md', 'a.md'), edge('u.md', 'b.md')]],
+			['a.md', [edge('a.md', 'x.md'), edge('a.md', 'y.md')]],
+			['b.md', [edge('b.md', 'x.md')]],
+			['x.md', []],
+			['y.md', []],
+		]);
+
+		const report = analyzeInState(state, { now: 1 });
+		const u = report.similarities.find((record) => record.path === 'u.md')!;
+
+		// N(u) = {a, b}; N(x) = {a, b} so J = 1, N(y) = {a} so J = 1/2.
+		expect(u.partners).toEqual([
+			{ path: 'x.md', score: 1 },
+			{ path: 'y.md', score: 0.5 },
+		]);
+		for (const record of report.similarities) {
+			expect(record.partners.some((partner) => partner.path === record.path)).toBe(false);
+		}
+		const paths = report.similarities.map((record) => record.path);
+		expect(paths).toEqual([...paths].sort());
 	});
 });
 

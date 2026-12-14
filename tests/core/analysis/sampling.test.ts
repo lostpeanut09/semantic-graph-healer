@@ -231,6 +231,7 @@ describe('analysisReportSchema centrality mirror', () => {
 		centrality: [{ path: 'a.md', betweenness: 0.5, closenessHarmonic: 0.25 }],
 		clustering: [],
 		cocitation: [],
+		similarities: [],
 		truncated: false,
 	};
 

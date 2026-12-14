@@ -18,6 +18,7 @@ import type {
 	CentralityRecord,
 	ClusteringRecord,
 	PageRankMethod,
+	SimilarityRecord,
 } from './types';
 
 /** Everything the report is assembled from: the graph, its partition, the rank vector and centrality. */
@@ -35,6 +36,8 @@ export interface AssembleAnalysisReportInput {
 	readonly clustering: ClusteringCoefficients;
 	/** Co-citation rows as the kernel produced them; sorted here. */
 	readonly cocitation: readonly CocitationRecord[];
+	/** Similarity rows as the kernel produced them; sorted and rounded here. */
+	readonly similarities: readonly SimilarityRecord[];
 	readonly now: number;
 }
 
@@ -70,6 +73,15 @@ export function assembleAnalysisReport(input: AssembleAnalysisReportInput): Anal
 		closenessHarmonic: round3(centrality.closeness[position] ?? 0),
 	}));
 	const authorities = rankAuthorities(input.authorities);
+	const similarityRows: SimilarityRecord[] = [...input.similarities]
+		.sort((a, b) => compareCodeUnits(a.path, b.path))
+		.map((record) => ({
+			path: record.path,
+			partners: record.partners.map((partner) => ({
+				path: partner.path,
+				score: round3(partner.score),
+			})),
+		}));
 	const clusteringRecords: ClusteringRecord[] = graph.sortedNotes.map((path, position) => ({
 		path,
 		local: round3(clustering.local[position] ?? 0),
@@ -93,6 +105,7 @@ export function assembleAnalysisReport(input: AssembleAnalysisReportInput): Anal
 		centrality: centralityRecords,
 		clustering: clusteringRecords,
 		cocitation: [...input.cocitation].sort((a, b) => compareCodeUnits(a.path, b.path)),
+		similarities: similarityRows,
 		truncated: false,
 	};
 }

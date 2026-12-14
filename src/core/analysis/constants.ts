@@ -39,6 +39,8 @@ export interface AnalysisConstants {
 	readonly predictionHubGuard: number;
 	/** Candidate cap after ordering by (common-neighbour count desc, path asc). */
 	readonly predictionMaxScored: number;
+	/** Jaccard partners kept per note after ordering by (score desc, path asc). */
+	readonly similarityPartnerCap: number;
 	/** Co-citation source hub guard: a source with more out-links contributes no pairs (T-06-10). */
 	readonly cocitationHubGuard: number;
 	/** Co-citation partner cap per note, applied after ranking. */
@@ -67,6 +69,7 @@ export const DEFAULT_ANALYSIS_CONSTANTS: AnalysisConstants = Object.freeze({
 	roundTo: 3,
 	predictionHubGuard: 500,
 	predictionMaxScored: 200,
+	similarityPartnerCap: 20,
 	cocitationHubGuard: 50,
 	cocitationPairCap: 50,
 	cocitationMinScore: 1,

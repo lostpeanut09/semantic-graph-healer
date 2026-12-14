@@ -159,6 +159,12 @@ const cocitationRecordSchema = z.object({
 	maxScore: z.number(),
 });
 
+/** One note's similarity row at the boundary: a path and its numeric Jaccard partners. */
+const similarityRecordSchema = z.object({
+	path: z.string(),
+	partners: z.array(z.object({ path: z.string(), score: z.number() })),
+});
+
 /**
  * A complete analysis report crossing back to the host: the summary, the
  * authority cut, the metric records and the truncation flag, field for field
@@ -181,6 +187,7 @@ export const analysisReportSchema = z.object({
 	centrality: z.array(centralityRecordSchema),
 	clustering: z.array(clusteringRecordSchema),
 	cocitation: z.array(cocitationRecordSchema),
+	similarities: z.array(similarityRecordSchema),
 	truncated: z.boolean(),
 });
 
