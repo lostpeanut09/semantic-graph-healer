@@ -273,6 +273,15 @@ describe('modularity and aggregation', () => {
 		[`${prefix}1.md`, `${prefix}2.md`, 5],
 		[`${prefix}0.md`, `${prefix}2.md`, 5],
 	];
+	/** A ring of cliques: each group is a clique, consecutive groups joined by one bridge. */
+	function ringOfCliques(groups: number, size: number): TypedEdge[] {
+		const edges: TypedEdge[] = [];
+		for (let group = 0; group < groups; group++) {
+			edges.push(...clique(`g${group}_`, size));
+			edges.push(edge(`g${group}_0.md`, `g${(group + 1) % groups}_0.md`));
+		}
+		return edges;
+	}
 	const bridgedTriangles = weightedGraph(
 		['a0.md', 'a1.md', 'a2.md', 'b0.md', 'b1.md', 'b2.md'],
 		[...triangle('a'), ...triangle('b'), ['a2.md', 'b0.md', 1]],
@@ -305,11 +314,12 @@ describe('modularity and aggregation', () => {
 	});
 
 	it('accepts an aggregation level only when it improves modularity', () => {
-		const view = viewOf(ring(200));
+		// A ring of cliques: level 0 can only resolve each clique, while aggregation
+		// exposes the ring of super-nodes and strictly improves the partition.
+		const view = viewOf(ringOfCliques(12, 3));
 		const level0 = levelZeroOf(view);
 		const level0Labels = localMoving(level0);
 		const finalLabels = new Map([...detectCommunities(view)].map(([note, label]) => [note, `c${label}`]));
-		// A ring needs more than one level: the final partition beats level 0 alone.
 		expect(modularityOf(level0, finalLabels)).toBeGreaterThan(modularityOf(level0, level0Labels));
 	});
 
