@@ -49,7 +49,21 @@ export function buildRepairCommand(
 		id: 'sgh-repair-suggestion',
 		name: 'Repair suggestion for the active note',
 		callback: () => {
-			notify('Semantic Graph Healer: repair is not wired yet');
+			void review()
+				.then(async (reviewed) => {
+					if (reviewed === null) {
+						notify('Run detection first');
+						return;
+					}
+					const token = await openModal(reviewed.summary);
+					if (token === null) return;
+					notify(await reviewed.apply(token));
+				})
+				.catch((cause: unknown) => {
+					const error = toGraphError(cause);
+					const detail = error.kind === 'vault' ? `: ${error.message}` : '';
+					notify(`Semantic Graph Healer: repair failed (${error.kind})${detail}`);
+				});
 		},
 	};
 }
