@@ -1,11 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
+	analyzeInState,
 	applyDelta,
 	applyFactsToState,
 	createAnalysisState,
+	detectInState,
 	graphStats,
 	handleRequest,
+	partitionFor,
 } from '../../src/workers/analysisCore';
+import { createGraphView } from '../../src/core/detection/graphView';
 import type { NoteFacts } from '../../src/model/noteFacts';
 import type { TypedEdge } from '../../src/model/graph';
 
@@ -109,6 +113,69 @@ describe('analysis core', () => {
 			payload: { upserts: [{ path: 'a.md', edges: [edge()] }], deletes: [] },
 		});
 		expect(response).toEqual({ id: 9, kind: 'ok', stats: { nodes: 1, edges: 1, unresolved: 0 } });
+	});
+});
+
+describe('analysis core memoization', () => {
+	/** A small indexed graph: a -> b -> c. */
+	function populated(): ReturnType<typeof createAnalysisState> {
+		const state = createAnalysisState();
+		applyDelta(state, {
+			upserts: [
+				{ path: 'a.md', edges: [edge({ source: 'a.md', target: 'b.md' })] },
+				{ path: 'b.md', edges: [edge({ source: 'b.md', target: 'c.md' })] },
+				{ path: 'c.md', edges: [] },
+			],
+			deletes: [],
+		});
+		return state;
+	}
+
+	it('reuses the partition for an unchanged graph version', () => {
+		const state = populated();
+		const view = createGraphView(state);
+		const first = partitionFor(state, view);
+		expect(partitionFor(state, view)).toBe(first);
+	});
+
+	it('recomputes the partition after a topology change', () => {
+		const state = populated();
+		const first = partitionFor(state, createGraphView(state));
+		applyDelta(state, {
+			upserts: [{ path: 'd.md', edges: [edge({ source: 'd.md', target: 'a.md' })] }],
+			deletes: [],
+		});
+		expect(partitionFor(state, createGraphView(state))).not.toBe(first);
+	});
+
+	it('keeps the partition across a facts-only change but drops the cached report', () => {
+		const state = populated();
+		const partition = partitionFor(state, createGraphView(state));
+		const report = analyzeInState(state);
+
+		applyFactsToState(state, [facts('a.md', { tags: ['moc'] })]);
+
+		// Facts are metadata: the topology-keyed partition survives...
+		expect(partitionFor(state, createGraphView(state))).toBe(partition);
+		// ...but the report consumes facts, so its cache entry must not.
+		expect(analyzeInState(state)).not.toBe(report);
+	});
+
+	it('returns the identical report for an unchanged state and invalidates it on a delta', () => {
+		const state = populated();
+		const first = analyzeInState(state);
+		expect(analyzeInState(state)).toBe(first);
+		applyDelta(state, { upserts: [{ path: 'b.md', edges: [] }], deletes: [] });
+		expect(analyzeInState(state)).not.toBe(first);
+	});
+
+	it('shares the memoized partition between detect and analyze', () => {
+		const state = populated();
+		detectInState(state);
+		const partition = partitionFor(state, createGraphView(state));
+		detectInState(state);
+		analyzeInState(state);
+		expect(partitionFor(state, createGraphView(state))).toBe(partition);
 	});
 });
 
