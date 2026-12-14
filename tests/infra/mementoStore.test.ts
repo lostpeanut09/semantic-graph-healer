@@ -9,6 +9,7 @@ import {
 	MementoStore,
 	MementoStoreError,
 	REPAIR_DB_PREFIX,
+	REPAIR_SCHEMA_VERSION,
 	openRepairDb,
 	repairDbName,
 	type OpenRepairOptions,
@@ -249,7 +250,7 @@ describe('MementoStore validated reads', () => {
 		try {
 			const seeded = await openStore(name);
 			seeded.close();
-			const raw = await openDB<RepairDb>(name);
+			const raw = await openDB<RepairDb>(name, REPAIR_SCHEMA_VERSION);
 			await raw.put('batches', { batchId: 'bad', state: 'nope' } as unknown as MementoBatch);
 			raw.close();
 
@@ -273,7 +274,7 @@ describe('MementoStore validated reads', () => {
 		try {
 			const seeded = await openStore(name);
 			seeded.close();
-			const raw = await openDB<RepairDb>(name);
+			const raw = await openDB<RepairDb>(name, REPAIR_SCHEMA_VERSION);
 			await raw.put('batches', batch('stale', { schemaVersion: 99 }));
 			raw.close();
 
