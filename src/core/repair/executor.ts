@@ -10,6 +10,7 @@
  */
 import type { SerialQueue } from '../../infra/serialQueue';
 import { err, type Result } from '../../model/errors';
+import { recoverPreparedBatches } from './undo';
 import {
 	MEMENTO_SCHEMA_VERSION,
 	appendManagedLink,
@@ -144,6 +145,29 @@ export class RepairExecutor {
 				now: this.deps.now,
 				log: this.deps.log,
 				guard: this.writeCallback,
+			}),
+		);
+	}
+
+	/**
+	 * Finishes or rolls back batches a crash left `prepared`. Enters the writer
+	 * queue exactly once and delegates to {@link recoverPreparedBatches}, which
+	 * never enqueues.
+	 */
+	async recover(): Promise<Result<readonly BatchReport[], RepairError>> {
+		if (this.writeCallback.active) {
+			return err({
+				kind: 'writer_busy',
+				message: 'a repair write callback is running; a nested recovery would deadlock the writer',
+			});
+		}
+		return this.deps.queue.run(() =>
+			recoverPreparedBatches({
+				memento: this.deps.memento,
+				vault: this.deps.vault,
+				history: this.deps.history,
+				now: this.deps.now,
+				log: this.deps.log,
 			}),
 		);
 	}
