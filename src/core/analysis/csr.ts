@@ -5,6 +5,7 @@
  * (06-RESEARCH Pattern 2, Pitfall 2).
  */
 import type { GraphView } from '../detection/graphView';
+import type { UndirectedProjection } from './projection';
 
 /** Integer-index projection of a GraphView: adjacency as typed arrays. */
 export interface Csr {
@@ -58,4 +59,9 @@ export function buildDirectedCsr(graph: GraphView): Csr {
 	}
 
 	return { offsets, targets, index, paths, outDegree };
+}
+
+/** RED stub: the symmetric undirected build lands in the GREEN step. */
+export function buildUndirectedCsr(graph: GraphView, _projection?: UndirectedProjection): Csr {
+	return buildDirectedCsr(graph);
 }
