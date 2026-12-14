@@ -60,17 +60,22 @@ export function pageRank(
 
 /**
  * The top `max(1, ceil(share * n))` notes by rank, ties broken by path order,
- * each carrying its rounded score and 1-based position.
+ * each carrying its score rounded to `roundTo` decimals and 1-based position.
  *
  * The cut is shared by the power iteration and the degree fallback, so both
  * produce the same authority shape; rounding happens at this record boundary,
- * never inside a kernel.
+ * never inside a kernel, and the precision is injected like every other tunable.
  */
-export function topAuthorities(csr: Csr, rank: Float64Array, share: number): AuthorityRecord[] {
+export function topAuthorities(
+	csr: Csr,
+	rank: Float64Array,
+	share: number,
+	roundTo: number = DEFAULT_ANALYSIS_CONSTANTS.roundTo,
+): AuthorityRecord[] {
 	const count = Math.max(1, Math.ceil(share * csr.paths.length));
 	const order = csr.paths.map((_, position) => position);
 	order.sort((a, b) => rank[b]! - rank[a]! || compareCodeUnits(csr.paths[a]!, csr.paths[b]!));
-	const factor = 10 ** DEFAULT_ANALYSIS_CONSTANTS.roundTo;
+	const factor = 10 ** roundTo;
 	return order.slice(0, count).map((position, place) => ({
 		path: csr.paths[position]!,
 		score: Math.round(rank[position]! * factor) / factor,

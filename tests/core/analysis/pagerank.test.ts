@@ -140,6 +140,16 @@ describe('topAuthorities', () => {
 	it('returns nothing for an empty graph', () => {
 		expect(topAuthorities(buildDirectedCsr(viewOf([])), new Float64Array(0), 0.05)).toEqual([]);
 	});
+
+	it('rounds at the injected precision, not the module default', () => {
+		const csr = buildDirectedCsr(viewOf([edge('a.md', 'b.md'), edge('b.md', 'c.md')]));
+		const rank = new Float64Array([0.123456, 0.5, 0.25]);
+		// Every note is in the cut at share 1, so the fractional score is visible.
+		const atDefault = topAuthorities(csr, rank, 1);
+		const atFive = topAuthorities(csr, rank, 1, 5);
+		expect(atDefault.find((record) => record.path === 'a.md')!.score).toBe(0.123);
+		expect(atFive.find((record) => record.path === 'a.md')!.score).toBe(0.12346);
+	});
 });
 
 describe('degreeCentrality', () => {

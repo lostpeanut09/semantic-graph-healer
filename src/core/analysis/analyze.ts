@@ -154,7 +154,7 @@ export function runAnalysis(input: AnalysisInput): AnalysisReport {
 	};
 	const rank =
 		method === 'degree-fallback' ? degreeCentrality(csr) : pageRank(csr, kernelConstants);
-	const authorities = topAuthorities(csr, rank, constants.pageRank.authorityShare);
+	const authorities = topAuthorities(csr, rank, constants.pageRank.authorityShare, constants.roundTo);
 
 	// Centrality runs once per pass: one undirected projection, one CSR, one
 	// plan and one sorted pivot set feeding both kernels (T-06-04).
