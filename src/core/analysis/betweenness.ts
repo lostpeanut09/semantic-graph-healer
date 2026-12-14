@@ -228,17 +228,20 @@ export interface CentralityPlan {
 }
 
 /**
- * The Hoeffding union bound on one vertex's betweenness error at `k` sampled
- * pivots: each per-pivot dependency lies in `[0, n - 1]`, so with probability
- * at least `1 - delta`, `|estimate - truth| <= (n - 1) * sqrt(ln(2n/delta) / 2k)`
- * (union bound over n vertices). Loose but checkable - it is what makes
- * "sampling within error bound" a test rather than a hope.
+ * The Hoeffding union bound on one vertex's normalized betweenness error at
+ * `k` sampled pivots: each per-pivot dependency lies in `[0, n - 1]`, so with
+ * probability at least `1 - delta`,
+ * `|estimate - truth| <= n / (n - 2) * sqrt(ln(2n/delta) / (2k))` - the scale
+ * of the shipped estimator `(n/k) * sum(delta_s) / ((n - 1)(n - 2))`, not of a
+ * per-pivot mean (union bound over n vertices). Loose but checkable - it is
+ * what makes "sampling within error bound" a test rather than a hope.
  */
 export function samplingErrorBound(k: number, n: number, delta: number): number {
-	if (n <= 1) return 0;
+	// No intermediate vertex exists at two notes or fewer: zeros, not a division.
+	if (n <= 2) return 0;
 	// No pivots means no information: the honest bound is unbounded, not zero.
 	if (k <= 0) return Number.POSITIVE_INFINITY;
-	return (n - 1) * Math.sqrt(Math.log((2 * n) / delta) / (2 * k));
+	return (n / (n - 2)) * Math.sqrt(Math.log((2 * n) / delta) / (2 * k));
 }
 
 /**

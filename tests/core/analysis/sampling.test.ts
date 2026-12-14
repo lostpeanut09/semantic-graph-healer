@@ -104,18 +104,30 @@ function spearman(a: readonly number[], b: readonly number[]): number {
 }
 
 describe('samplingErrorBound', () => {
-	it('matches the Hoeffding union bound for one vertex', () => {
+	it('matches the normalized Hoeffding union bound for one vertex', () => {
 		const bound = samplingErrorBound(500, 100000, 0.05);
-		expect(bound).toBeCloseTo(99999 * Math.sqrt(Math.log((2 * 100000) / 0.05) / 1000), 6);
+		expect(bound).toBeCloseTo(
+			(100000 / 99998) * Math.sqrt(Math.log((2 * 100000) / 0.05) / 1000),
+			6,
+		);
 	});
 
 	it('decreases as the pivot count grows', () => {
 		expect(samplingErrorBound(100, 1000, 0.05)).toBeLessThan(samplingErrorBound(50, 1000, 0.05));
 	});
 
-	it('stays within 3e-6 once normalized at 100k notes with 500 pivots', () => {
-		const normalized = samplingErrorBound(500, 100000, 0.05) / (((100000 - 1) * (100000 - 2)) / 2);
-		expect(normalized).toBeLessThanOrEqual(3e-6);
+	it('is a documented ceiling at the design scale, not the A12 acceptance', () => {
+		// n=100k, k=500: ~0.123. The A12 acceptance (0.05) is not reachable at
+		// k=200 by this range-based bound (~0.195); the measured A12 error on the
+		// fixture sits far below it because the bound is the worst case.
+		const bound = samplingErrorBound(500, 100000, 0.05);
+		expect(bound).toBeGreaterThan(0.05);
+		expect(bound).toBeLessThanOrEqual(0.2);
+	});
+
+	it('is zero without an intermediate vertex and unbounded without pivots', () => {
+		expect(samplingErrorBound(10, 2, 0.05)).toBe(0);
+		expect(samplingErrorBound(0, 1000, 0.05)).toBe(Number.POSITIVE_INFINITY);
 	});
 });
 
