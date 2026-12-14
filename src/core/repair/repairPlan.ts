@@ -21,8 +21,43 @@ export const appendLinkStepSchema = z.object({
 	linktext: z.string(),
 });
 
+/**
+ * One frontmatter link rewritten in place: the unique `[[from]]` token under
+ * `key` becomes `[[to]]` - a minimal text splice, never a YAML re-serialization.
+ * A retarget is a removal and an insert in one descriptor, so a plan never
+ * touches the same file twice.
+ */
+export const frontmatterLinkEditStepSchema = z.object({
+	kind: z.literal('frontmatter-link-edit'),
+	file: z.string(),
+	key: z.string(),
+	from: z.string(),
+	to: z.string(),
+});
+
+/** One frontmatter link inserted under a key, without rewriting the rest of the block. */
+export const frontmatterLinkInsertStepSchema = z.object({
+	kind: z.literal('frontmatter-link-insert'),
+	file: z.string(),
+	key: z.string(),
+	linktext: z.string(),
+});
+
+/** One authored body link rewritten in place, preserving its subpath and alias. */
+export const bodyLinkEditStepSchema = z.object({
+	kind: z.literal('body-link-edit'),
+	file: z.string(),
+	from: z.string(),
+	to: z.string(),
+});
+
 /** Discriminated union so a later repair kind extends it without touching the executor. */
-export const repairStepSchema = z.discriminatedUnion('kind', [appendLinkStepSchema]);
+export const repairStepSchema = z.discriminatedUnion('kind', [
+	appendLinkStepSchema,
+	frontmatterLinkEditStepSchema,
+	frontmatterLinkInsertStepSchema,
+	bodyLinkEditStepSchema,
+]);
 
 /** One validated append-link step. */
 export type AppendLinkStep = z.infer<typeof appendLinkStepSchema>;
@@ -34,6 +69,12 @@ export type RepairStep = z.infer<typeof repairStepSchema>;
 export const repairReasonSchema = z.object({
 	suggestionKind: z.string(),
 	findingId: z.optional(z.string()),
+	/**
+	 * How the planner interpreted the suggestion when more than one reading is
+	 * possible: `chain-rewrite`, `add-only`, `replace-direct` or `skip-duplicate`.
+	 * The decision is data on the plan, never a silent narrowing.
+	 */
+	interpretation: z.optional(z.string()),
 });
 
 /** Validated reason for a plan or memento. */
@@ -151,6 +192,10 @@ export type RepairError =
 	| { kind: 'not_applied'; batchId: string; message: string }
 	| { kind: 'partial'; batchId: string; report: BatchReport; message: string }
 	| { kind: 'writer_busy'; message: string }
+	| { kind: 'no_reciprocal_chain'; path: string; message: string }
+	| { kind: 'unparseable_frontmatter'; path: string; message: string }
+	| { kind: 'ambiguous_link'; path: string; message: string }
+	| { kind: 'unsafe_link_text'; path: string; message: string }
 	| { kind: 'vault'; path?: string; message: string };
 
 // ---------------------------------------------------------------------------
@@ -202,6 +247,19 @@ export interface HistoryEntry {
 export interface HistoryPort {
 	record(entry: HistoryEntry): void;
 	list(): readonly HistoryEntry[];
+}
+
+/** What the post-write parse oracle concluded for one written file. */
+export type PostWriteVerdict = 'ok' | 'unverified' | 'parse-failure';
+
+/**
+ * The semantic oracle consulted after every forward write and before the batch
+ * is marked applied: a positive parse failure rolls the batch back, a timeout
+ * (`unverified`) is logged and never rolls back, because absence of evidence is
+ * not evidence of corruption.
+ */
+export interface PostWriteOracle {
+	verify(path: string, content: string, step: RepairStep): Promise<PostWriteVerdict>;
 }
 
 // ---------------------------------------------------------------------------

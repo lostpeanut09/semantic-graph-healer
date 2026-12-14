@@ -7,18 +7,37 @@
  * plan. A later repair kind is added by appending one entry to
  * {@link REPAIR_PLANNERS}, never by editing the dispatch logic. Steps are
  * canonically ordered by file path with `compareCodeUnits`, the one comparator
- * the core may use (locale-dependent ordering is banned).
+ * the core may use (locale-dependent ordering is banned); a planner whose steps
+ * are a dependency chain opts out and keeps its own order.
  */
 import * as z from 'zod/mini';
 import { err, type Result } from '../../model/errors';
 import { compareCodeUnits } from '../detection/id';
 import type { Suggestion, SuggestionKind } from '../detection/types';
 import { repairPlanSchema, type RepairError, type RepairPlan, type RepairStep } from './repairPlan';
+import { planTripleRelink, type TripleRelinkDeps } from './tripleRelink';
+
+/** What a planner may need beyond the suggestion; every field is injected, nothing global. */
+export interface PlannerDeps {
+	readonly vault?: TripleRelinkDeps['vault'];
+	readonly links?: TripleRelinkDeps['links'];
+	readonly metadata?: TripleRelinkDeps['metadata'];
+	readonly primitives?: TripleRelinkDeps['primitives'];
+	readonly removeDirect?: boolean;
+}
 
 /** One planner: turns one suggestion kind into a validated plan or a typed rejection. */
 export interface Planner {
 	readonly kind: SuggestionKind;
-	plan(suggestion: Suggestion): Result<RepairPlan, RepairError>;
+	/**
+	 * True when step order is a dependency chain (A before B before C) and must
+	 * never be re-sorted by path - the plan's own order is the contract.
+	 */
+	readonly ordered?: boolean;
+	plan(
+		suggestion: Suggestion,
+		deps?: PlannerDeps,
+	): Result<RepairPlan, RepairError> | Promise<Result<RepairPlan, RepairError>>;
 }
 
 /** Link text for a vault path: `notes/B.md` -> `notes/B` (the form Obsidian resolves). */
@@ -74,8 +93,35 @@ const addReciprocal: Planner = {
 	},
 };
 
+/**
+ * triple-relink: a three-file chain plan. The steps are a dependency chain, so
+ * the plan keeps the planner's A, B, C order and is exempt from path sorting.
+ * Its file reads are async, so this planner is the reason the registry contract
+ * admits a promise.
+ */
+const tripleRelink: Planner = {
+	kind: 'triple-relink',
+	ordered: true,
+	async plan(suggestion, deps) {
+		if (deps?.vault === undefined || deps.links === undefined || deps.metadata === undefined) {
+			return err({
+				kind: 'unknown_suggestion',
+				suggestionKind: suggestion.kind,
+				message: 'the triple-relink planner needs vault, links and metadata dependencies',
+			});
+		}
+		return planTripleRelink(suggestion, {
+			vault: deps.vault,
+			links: deps.links,
+			metadata: deps.metadata,
+			...(deps.primitives === undefined ? {} : { primitives: deps.primitives }),
+			...(deps.removeDirect === undefined ? {} : { removeDirect: deps.removeDirect }),
+		});
+	},
+};
+
 /** The frozen registration order; a later repair kind appends exactly one entry here. */
-export const REPAIR_PLANNERS: readonly Planner[] = Object.freeze([addReciprocal]);
+export const REPAIR_PLANNERS: readonly Planner[] = Object.freeze([addReciprocal, tripleRelink]);
 
 /** Kind -> planner. A duplicate kind would keep the first; a test pins uniqueness. */
 const PLANNERS_BY_KIND: ReadonlyMap<SuggestionKind, Planner> = new Map(
@@ -91,15 +137,16 @@ function canonicalSteps(steps: readonly RepairStep[]): RepairStep[] {
  * Maps one suggestion to a validated plan. Unknown kinds and malformed payloads
  * are typed rejections, never a throw and never a silently empty plan.
  */
-export function planForSuggestion(
+export async function planForSuggestion(
 	suggestion: Suggestion,
 	ids: PlanIds = {},
-): Result<RepairPlan, RepairError> {
+	deps: PlannerDeps = {},
+): Promise<Result<RepairPlan, RepairError>> {
 	const planner = PLANNERS_BY_KIND.get(suggestion.kind);
 	if (planner === undefined) {
 		return err({ kind: 'unknown_suggestion', suggestionKind: suggestion.kind });
 	}
-	const planned = planner.plan(suggestion);
+	const planned = await planner.plan(suggestion, deps);
 	if (!planned.ok) return planned;
 	return {
 		ok: true,
@@ -107,7 +154,7 @@ export function planForSuggestion(
 			...planned.value,
 			id: ids.id ?? planned.value.id,
 			batchId: ids.batchId ?? planned.value.batchId,
-			steps: canonicalSteps(planned.value.steps),
+			steps: planner.ordered === true ? planned.value.steps : canonicalSteps(planned.value.steps),
 		},
 	};
 }

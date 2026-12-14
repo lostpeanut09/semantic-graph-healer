@@ -8,6 +8,7 @@
  * text splice, and the metadata cache stays the parse oracle.
  */
 import type { Result } from '../../model/errors';
+import type { RepairError } from './repairPlan';
 
 /** One position in a file, structurally compatible with Obsidian's `Loc`. */
 export interface Loc {
@@ -35,6 +36,8 @@ export interface CachedLinkReference {
 export interface FrontmatterCacheShape {
 	readonly frontmatterPosition?: Pos | null;
 	readonly frontmatter?: unknown;
+	/** True when a cache entry exists at all; a cache that parsed the file and found no frontmatter value means a parse failure. */
+	readonly cacheAvailable?: boolean;
 }
 
 /** A wikilink token found in the text: inner text and its offsets. */
@@ -54,6 +57,20 @@ export type LinkEditError =
 	| { kind: 'no_frontmatter_range'; message: string }
 	| { kind: 'key_occupied'; key: string; message: string }
 	| { kind: 'unsafe_link_text'; text: string; message: string };
+
+/** Maps a splice failure to the repair error the plan contract exposes. */
+export function repairErrorFromLinkEdit(path: string, error: LinkEditError): RepairError {
+	switch (error.kind) {
+		case 'unparseable_frontmatter':
+			return { kind: 'unparseable_frontmatter', path, message: error.message };
+		case 'ambiguous':
+			return { kind: 'ambiguous_link', path, message: error.message };
+		case 'unsafe_link_text':
+			return { kind: 'unsafe_link_text', path, message: error.message };
+		default:
+			return { kind: 'pre_state_mismatch', path, message: error.message };
+	}
+}
 
 /** Obsidian's own link helpers, injected so the core stays obsidian-free and tests can fake them. */
 export interface LinkEditPrimitives {
@@ -166,22 +183,23 @@ export function assertFrontmatterParseable(
 	if (cached.frontmatter !== null && cached.frontmatter !== undefined) {
 		return { ok: true, value: undefined };
 	}
-	// No cache information at all: the strict delimiter scan was the only oracle
-	// available, so the block is edited structurally rather than refused.
-	if (cached.frontmatter === undefined && cached.frontmatterPosition == null) {
-		return { ok: true, value: undefined };
+	// A cache entry that exists but carries no frontmatter value means the YAML did
+	// not parse; an explicit null is that same verdict, while no cache at all is
+	// unknown and the strict scan stays the only oracle.
+	if (cached.frontmatter === null || cached.cacheAvailable === true || cached.frontmatterPosition != null) {
+		return {
+			ok: false,
+			error: {
+				kind: 'unparseable_frontmatter',
+				message: 'the file has a frontmatter block the metadata cache could not parse',
+			},
+		};
 	}
-	return {
-		ok: false,
-		error: {
-			kind: 'unparseable_frontmatter',
-			message: 'the file has a frontmatter block the metadata cache could not parse',
-		},
-	};
+	return { ok: true, value: undefined };
 }
 
 /** The authored inner text of a cache reference, with either bracket convention normalized. */
-function innerTextOf(original: string): string | null {
+export function authoredInnerText(original: string): string | null {
 	const trimmed = original.startsWith('!') ? original.slice(1) : original;
 	if (trimmed.startsWith('[[') && trimmed.endsWith(']]')) {
 		return trimmed.slice(2, -2);
@@ -213,7 +231,7 @@ export function locateReference(
 	scope: LinkScope,
 	expectedOccurrences = 1,
 ): Result<LocatedToken, LinkEditError> {
-	const inner = innerTextOf(reference.original);
+	const inner = authoredInnerText(reference.original);
 	if (inner === null || inner.length === 0 || /[\r\n]/u.test(inner)) {
 		return {
 			ok: false,

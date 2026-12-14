@@ -14,8 +14,8 @@ const SAMPLES: Partial<Record<SuggestionKind, Suggestion>> = {
 };
 
 describe('planForSuggestion', () => {
-	it('turns an add-reciprocal suggestion into one append-link step', () => {
-		const result = planForSuggestion({
+	it('turns an add-reciprocal suggestion into one append-link step', async () => {
+		const result = await planForSuggestion({
 			kind: 'add-reciprocal',
 			payload: { from: 'A.md', to: 'B.md' },
 		});
@@ -28,8 +28,8 @@ describe('planForSuggestion', () => {
 		]);
 	});
 
-	it('honours injected ids so tests and history entries are deterministic', () => {
-		const result = planForSuggestion(
+	it('honours injected ids so tests and history entries are deterministic', async () => {
+		const result = await planForSuggestion(
 			{ kind: 'add-reciprocal', payload: { from: 'A.md', to: 'B.md' } },
 			{ id: 'plan-fixed', batchId: 'batch-fixed' },
 		);
@@ -39,8 +39,8 @@ describe('planForSuggestion', () => {
 		expect(result.value).toMatchObject({ id: 'plan-fixed', batchId: 'batch-fixed' });
 	});
 
-	it('rejects an unknown suggestion kind with a typed error', () => {
-		const result = planForSuggestion({ kind: 'split-moc', payload: {} });
+	it('rejects an unknown suggestion kind with a typed error', async () => {
+		const result = await planForSuggestion({ kind: 'split-moc', payload: {} });
 
 		expect(result.ok).toBe(false);
 		if (result.ok) return;
@@ -50,8 +50,19 @@ describe('planForSuggestion', () => {
 		});
 	});
 
-	it('rejects a malformed payload instead of throwing', () => {
-		const result = planForSuggestion({ kind: 'add-reciprocal', payload: { from: 42 } });
+	it('rejects a malformed payload instead of throwing', async () => {
+		const result = await planForSuggestion({ kind: 'add-reciprocal', payload: { from: 42 } });
+
+		expect(result.ok).toBe(false);
+		if (result.ok) return;
+		expect(result.error.kind).toBe('unknown_suggestion');
+	});
+
+	it('rejects a triple-relink suggestion when its dependencies are not provided', async () => {
+		const result = await planForSuggestion({
+			kind: 'triple-relink',
+			payload: { source: 'A.md', middle: 'B.md', target: 'C.md' },
+		});
 
 		expect(result.ok).toBe(false);
 		if (result.ok) return;
@@ -66,11 +77,11 @@ describe('REPAIR_PLANNERS', () => {
 		expect(Object.isFrozen(REPAIR_PLANNERS)).toBe(true);
 	});
 
-	it('returns a schema-valid plan with code-unit-ordered steps for every registered kind', () => {
+	it('returns a schema-valid plan with code-unit-ordered steps for every registered kind', async () => {
 		for (const planner of REPAIR_PLANNERS) {
 			const sample = SAMPLES[planner.kind];
 			if (sample === undefined) continue;
-			const result = planForSuggestion(sample);
+			const result = await planForSuggestion(sample);
 			expect(result.ok).toBe(true);
 			if (!result.ok) continue;
 			expect(repairPlanSchema.safeParse(result.value).success).toBe(true);

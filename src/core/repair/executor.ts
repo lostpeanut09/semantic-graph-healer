@@ -11,6 +11,15 @@
 import type { SerialQueue } from '../../infra/serialQueue';
 import { err, type Result } from '../../model/errors';
 import {
+	applyBodyLinkEdit,
+	applyFrontmatterLinkEdit,
+	applyFrontmatterLinkInsert,
+	frontmatterRange,
+	locateReference,
+	repairErrorFromLinkEdit,
+	type LinkEditError,
+} from './linkEdit';
+import {
 	PreStateMismatch,
 	SemanticConflict,
 	WriteGuard,
@@ -31,6 +40,8 @@ import {
 	type MementoFile,
 	type MementoPort,
 	type MementoState,
+	type PostWriteOracle,
+	type PostWriteVerdict,
 	type RepairError,
 	type RepairPlan,
 	type RepairStep,
@@ -56,6 +67,8 @@ export interface RepairExecutorDeps {
 	readonly log?: (message: string) => void;
 	/** Test seam: the exact guard the executor will check (one shared instance in production). */
 	readonly guard?: WriteGuard;
+	/** Post-write parse oracle; a positive failure rolls back, a timeout only logs. */
+	readonly oracle?: PostWriteOracle;
 }
 
 /** A step that already wrote, with both images needed for a reverse rollback. */
@@ -158,7 +171,9 @@ export class RepairExecutor {
 		try {
 			for (const step of plan.steps) {
 				const before = await this.deps.vault.read(step.file);
-				entries.push({ step, file: mementoFileFor(step.file, before, afterForStep(step, before)) });
+				const after = afterForStep(step, before);
+				if (!after.ok) return after;
+				entries.push({ step, file: mementoFileFor(step.file, before, after.value) });
 			}
 		} catch (cause) {
 			return err({ kind: 'vault', message: messageOf(cause) });
@@ -210,6 +225,35 @@ export class RepairExecutor {
 			}
 		} catch (cause) {
 			return this.abortBatch(plan, batch.files, written, cause);
+		}
+
+		// Post-write oracle: a positive parse failure rolls the whole batch back;
+		// a timeout is logged as unverified and never treated as corruption.
+		if (this.deps.oracle !== undefined) {
+			for (const entry of entries) {
+				let verdict: PostWriteVerdict;
+				try {
+					verdict = await this.deps.oracle.verify(entry.file.path, entry.file.after, entry.step);
+				} catch (cause) {
+					return this.abortBatch(plan, batch.files, written, cause);
+				}
+				if (verdict === 'parse-failure') {
+					return this.abortBatch(
+						plan,
+						batch.files,
+						written,
+						new SemanticConflict(
+							entry.file.path,
+							`the post-write oracle could not parse ${entry.file.path}`,
+						),
+					);
+				}
+				if (verdict === 'unverified') {
+					this.deps.log?.(
+						`repair ${plan.batchId}: ${entry.file.path} left unverified (oracle timeout)`,
+					);
+				}
+			}
 		}
 
 		await this.deps.memento.markApplied(plan.batchId);
@@ -337,19 +381,50 @@ export class RepairExecutor {
 	}
 }
 
-/** Applies the step to a pre-image; the managed line is the only appended shape. */
-function afterForStep(step: RepairStep, before: string): string {
+/** Applies the step to a pre-image; a splice failure is typed before any write. */
+function afterForStep(step: RepairStep, before: string): Result<string, RepairError> {
 	switch (step.kind) {
 		case 'append-link':
-			return appendManagedLink(before, step.linktext);
+			return { ok: true, value: appendManagedLink(before, step.linktext) };
+		case 'frontmatter-link-edit':
+			return fromLinkEdit(step.file, applyFrontmatterLinkEdit(before, {}, step.from, step.to));
+		case 'frontmatter-link-insert':
+			return fromLinkEdit(
+				step.file,
+				applyFrontmatterLinkInsert(before, {}, step.key, step.linktext),
+			);
+		case 'body-link-edit':
+			return fromLinkEdit(step.file, applyBodyLinkEdit(before, step.from, step.to));
 	}
 }
 
-/** The repair would be a duplicate: the managed line is already in the file. */
+/** Narrows a link-edit failure into the repair error union. */
+function fromLinkEdit(
+	path: string,
+	result: Result<string, LinkEditError>,
+): Result<string, RepairError> {
+	if (result.ok) return result;
+	return { ok: false, error: repairErrorFromLinkEdit(path, result.error) };
+}
+
+/** The repair would be a duplicate or the splice basis no longer holds. */
 function semanticCheckFails(step: RepairStep, data: string): boolean {
 	switch (step.kind) {
 		case 'append-link':
 			return data.includes(managedLinkLine(step.linktext));
+		case 'frontmatter-link-edit':
+			return !applyFrontmatterLinkEdit(data, {}, step.from, step.to).ok;
+		case 'frontmatter-link-insert': {
+			const range = frontmatterRange(data, {});
+			if (range === null) return true;
+			return locateReference(
+				data,
+				{ link: step.linktext, original: step.linktext },
+				{ frontmatter: range },
+			).ok;
+		}
+		case 'body-link-edit':
+			return !applyBodyLinkEdit(data, step.from, step.to).ok;
 	}
 }
 

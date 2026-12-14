@@ -145,8 +145,8 @@ function appendPlan(file: string, linktext: string, batchId: string): RepairPlan
 }
 
 describe('planForSuggestion', () => {
-	it('turns an add-reciprocal suggestion into one append-link step', () => {
-		const result = planForSuggestion({
+	it('turns an add-reciprocal suggestion into one append-link step', async () => {
+		const result = await planForSuggestion({
 			kind: 'add-reciprocal',
 			payload: { from: 'A.md', to: 'B.md' },
 		});
@@ -163,8 +163,8 @@ describe('planForSuggestion', () => {
 		});
 	});
 
-	it('rejects an unknown suggestion kind with a typed error', () => {
-		const result = planForSuggestion({ kind: 'split-moc', payload: {} });
+	it('rejects an unknown suggestion kind with a typed error', async () => {
+		const result = await planForSuggestion({ kind: 'split-moc', payload: {} });
 		expect(result.ok).toBe(false);
 		if (result.ok) return;
 		expect(result.error).toMatchObject({
@@ -173,8 +173,8 @@ describe('planForSuggestion', () => {
 		});
 	});
 
-	it('rejects a malformed payload instead of throwing', () => {
-		const result = planForSuggestion({ kind: 'add-reciprocal', payload: { from: 42 } });
+	it('rejects a malformed payload instead of throwing', async () => {
+		const result = await planForSuggestion({ kind: 'add-reciprocal', payload: { from: 42 } });
 		expect(result.ok).toBe(false);
 		if (result.ok) return;
 		expect(result.error.kind).toBe('unknown_suggestion');
@@ -188,7 +188,7 @@ describe('RepairExecutor', () => {
 			const before = fixture.content('A.md');
 			const otherNote = fixture.content('B.md');
 			const after = `${before}%% sgh:repair %% [[B]]\n`;
-			const planned = planForSuggestion({
+			const planned = await planForSuggestion({
 				kind: 'add-reciprocal',
 				payload: { from: 'A.md', to: 'B.md' },
 			});
@@ -460,7 +460,7 @@ describe('RepairExecutor', () => {
 		it('restores the pre-image byte-for-byte, then explains a second undo without writing', async () => {
 			const { fixture, executor, memento } = createHarness();
 			const before = fixture.content('A.md');
-			const planned = planForSuggestion({
+			const planned = await planForSuggestion({
 				kind: 'add-reciprocal',
 				payload: { from: 'A.md', to: 'B.md' },
 			});
@@ -489,7 +489,7 @@ describe('RepairExecutor', () => {
 
 		it('refuses the whole undo when a file changed after the repair', async () => {
 			const { fixture, executor, memento } = createHarness();
-			const planned = planForSuggestion({
+			const planned = await planForSuggestion({
 				kind: 'add-reciprocal',
 				payload: { from: 'A.md', to: 'B.md' },
 			});
