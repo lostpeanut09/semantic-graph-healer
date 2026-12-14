@@ -8,6 +8,6 @@ export type PluginSettings = z.infer<typeof settingsSchema>;
 
 // Each section must be present for its per-leaf `.catch()` defaults to be applied: parse `{}`
 // for every section, so every leaf resolves to the same values the old literal carried.
-const DEFAULT_SETTINGS: PluginSettings = settingsSchema.parse({ ai: {}, diagnostics: {}, thresholds: {} });
+const DEFAULT_SETTINGS: PluginSettings = settingsSchema.parse({ ai: {}, diagnostics: {}, thresholds: {}, repair: {} });
 
 export { DEFAULT_SETTINGS };

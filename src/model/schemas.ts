@@ -66,6 +66,29 @@ export const settingsSchema = z.object({
 		maxBatchSize: z.catch(z.number(), 500),
 		persistIndex: z.catch(z.boolean(), true),
 	}),
+	repair: section({
+		// REP-07: the ignore list is synced settings, so it is untrusted on read and the
+		// consumer caps it (IGNORE_MAX_PAIRS). Per-entry tolerance: one malformed element
+		// is dropped, never the whole array - a hand-edited data.json must not clear it.
+		// No parsePairs import here: this file stays obsidian-free; consumers normalize.
+		ignoredPairs: z.pipe(
+			z.catch(
+				z.array(
+					z.union([
+						z.string(),
+						z.object({ pair: z.string(), addedAt: z.number() }),
+						z.transform(() => null),
+					]),
+				),
+				[],
+			),
+			z.transform((entries) =>
+				entries.flatMap((entry) =>
+					entry === null ? [] : typeof entry === 'string' ? [{ pair: entry, addedAt: 0 }] : [entry],
+				),
+			),
+		),
+	}),
 });
 
 /** A raw MetadataCache reference; `provenanceKey` is carried only by frontmatter links. */

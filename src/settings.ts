@@ -1,5 +1,6 @@
 import { App, PluginSettingTab, SettingDefinitionItem, Plugin, SecretComponent } from 'obsidian';
 import { KeychainService } from './services/keychainService';
+import { IGNORE_MAX_PAIRS, canonicalizeEntries } from './core/repair/ignore';
 import { PluginSettings, DEFAULT_SETTINGS, AI_PROVIDERS } from './types';
 
 export { DEFAULT_SETTINGS };
@@ -16,6 +17,7 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 		app: App,
 		plugin: Plugin,
 		private readonly keychain: KeychainService,
+		private readonly now: () => number = () => Date.now(),
 	) {
 		super(app, plugin);
 	}
@@ -109,6 +111,26 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 					key: 'persist-index',
 				},
 			},
+			{
+				// REP-07: the permanent ignore list is synced settings, so the row only
+				// reports its size and clears it through the same merge-on-write path.
+				name: 'Ignored note pairs',
+				desc: 'Note pairs excluded from repair suggestions. Stored in data.json and synced across devices.',
+				render: (setting) => {
+					const pairs = (this.plugin.settings as PluginSettings | undefined)?.repair.ignoredPairs ?? [];
+					setting.setDesc(
+						`${pairs.length} of ${IGNORE_MAX_PAIRS} ignored. Note pairs excluded from repair suggestions; stored in data.json and synced.`,
+					);
+					setting.addButton((button) =>
+						button
+							.setButtonText('Clear')
+							.setDisabled(pairs.length === 0)
+							.onClick(() => {
+								void this.setControlValue('repair-ignored-pairs', []);
+							}),
+					);
+				},
+			},
 		];
 	}
 
@@ -132,6 +154,8 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 				return s.thresholds.maxBatchSize;
 			case 'persist-index':
 				return s.thresholds.persistIndex;
+			case 'repair-ignored-pairs':
+				return s.repair.ignoredPairs;
 			default:
 				return undefined;
 		}
@@ -146,6 +170,7 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 			ai: { ...current.ai },
 			diagnostics: { ...current.diagnostics },
 			thresholds: { ...current.thresholds },
+			repair: { ignoredPairs: [...current.repair.ignoredPairs] },
 		};
 		switch (key) {
 			case 'ai-enabled':
@@ -200,6 +225,13 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 				if (typeof value !== 'boolean') return;
 				next.thresholds.persistIndex = value;
 				break;
+			case 'repair-ignored-pairs': {
+				// The control hands back persisted or legacy shapes: one canonicalizer
+				// validates, normalizes, stamps, dedupes, sorts and caps them.
+				if (!Array.isArray(value)) return;
+				next.repair = { ignoredPairs: canonicalizeEntries(value, IGNORE_MAX_PAIRS, this.now) };
+				break;
+			}
 			default:
 				// An unhandled key must not rewrite data.json.
 				return;
@@ -207,7 +239,13 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 		const raw: unknown = await this.plugin.loadData();
 		const base = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
 		// Merge into the raw file so unrecognized top-level keys survive the save.
-		await this.plugin.saveData({ ...base, ai: next.ai, diagnostics: next.diagnostics, thresholds: next.thresholds });
+		await this.plugin.saveData({
+			...base,
+			ai: next.ai,
+			diagnostics: next.diagnostics,
+			thresholds: next.thresholds,
+			repair: next.repair,
+		});
 		this.plugin.settings = next;
 	}
 }
