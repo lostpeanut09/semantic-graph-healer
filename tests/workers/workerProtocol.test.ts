@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+	analysisOptionsSchema,
+	analysisReportSchema,
 	detectionOptionsSchema,
 	detectionReportSchema,
 	graphDeltaSchema,
@@ -9,6 +11,7 @@ import {
 	parseWorkerResponse,
 	WORKER_PROTOCOL_VERSION,
 } from '../../src/workers/workerProtocol';
+import type { AnalysisReport } from '../../src/core/analysis/types';
 import type { DetectionReport } from '../../src/core/detection/types';
 import type { NoteFacts } from '../../src/model/noteFacts';
 import type { TypedEdge } from '../../src/model/graph';
@@ -64,9 +67,24 @@ const report: DetectionReport = {
 	detectorErrors: [],
 };
 
+const analysisReport: AnalysisReport = {
+	summary: {
+		notes: 2,
+		edges: 1,
+		density: 0.5,
+		densityBand: 'hyperlinked',
+		authorityCount: 1,
+		pageRankMethod: 'power-iteration',
+		generatedAt: 99,
+	},
+	authorities: [{ path: 'a.md', score: 1, rank: 1 }],
+	metrics: [{ path: 'a.md', inDegree: 0, outDegree: 1, degree: 1, community: null, pageRank: 1 }],
+	truncated: false,
+};
+
 describe('worker protocol schemas', () => {
 	it('exports a versioned protocol', () => {
-		expect(WORKER_PROTOCOL_VERSION).toBe(2);
+		expect(WORKER_PROTOCOL_VERSION).toBe(3);
 	});
 
 	it('accepts a well-formed graph delta', () => {
@@ -111,6 +129,26 @@ describe('worker protocol schemas', () => {
 			findings: [{ ...report.findings[0], confidence: 'high' }],
 		};
 		expect(detectionReportSchema.safeParse(broken).success).toBe(false);
+	});
+
+	it('accepts an analysis options object with every field optional', () => {
+		expect(analysisOptionsSchema.safeParse({}).success).toBe(true);
+		expect(analysisOptionsSchema.safeParse({ pageRankDamping: 0.5, now: 5 }).success).toBe(true);
+	});
+
+	it('accepts a complete analysis report', () => {
+		expect(analysisReportSchema.safeParse(analysisReport).success).toBe(true);
+	});
+
+	it('rejects an analysis report with a missing summary key', () => {
+		const summary: Record<string, unknown> = { ...analysisReport.summary };
+		delete summary.densityBand;
+		expect(analysisReportSchema.safeParse({ ...analysisReport, summary }).success).toBe(false);
+	});
+
+	it('rejects an analysis report with a string where a number belongs', () => {
+		const broken = { ...analysisReport, summary: { ...analysisReport.summary, notes: 'two' } };
+		expect(analysisReportSchema.safeParse(broken).success).toBe(false);
 	});
 });
 
@@ -199,6 +237,26 @@ describe('parseWorkerRequest', () => {
 		expect(result.error.kind).toBe('parse');
 	});
 
+	it('parses an analyze request with an empty options object', () => {
+		const result = parseWorkerRequest({ id: 1, kind: 'analyze', payload: { options: {} } });
+		expect(result.ok).toBe(true);
+		if (!result.ok || result.value.kind !== 'analyze') {
+			throw new Error('expected a parsed analyze request');
+		}
+		expect(result.value.payload.options).toEqual({});
+	});
+
+	it('rejects an analyze request with a non-numeric option', () => {
+		const result = parseWorkerRequest({
+			id: 1,
+			kind: 'analyze',
+			payload: { options: { pageRankDamping: 'high' } },
+		});
+		expect(result.ok).toBe(false);
+		if (result.ok) return;
+		expect(result.error.kind).toBe('parse');
+	});
+
 	it('rejects a non-number id', () => {
 		const result = parseWorkerRequest({ id: '1', kind: 'ping', payload: null });
 		expect(result.ok).toBe(false);
@@ -271,6 +329,26 @@ describe('parseWorkerResponse', () => {
 			id: 9,
 			kind: 'detected',
 			report: { ...report, graph: 'many' },
+		});
+		expect(result.ok).toBe(false);
+		if (result.ok) return;
+		expect(result.error.kind).toBe('parse');
+	});
+
+	it('parses an analyzed response carrying a complete report', () => {
+		expect(parseWorkerResponse({ id: 11, kind: 'analyzed', report: analysisReport })).toEqual({
+			ok: true,
+			value: { id: 11, kind: 'analyzed', report: analysisReport },
+		});
+	});
+
+	it('rejects an analyzed response whose report lacks a summary key', () => {
+		const summary: Record<string, unknown> = { ...analysisReport.summary };
+		delete summary.densityBand;
+		const result = parseWorkerResponse({
+			id: 11,
+			kind: 'analyzed',
+			report: { ...analysisReport, summary },
 		});
 		expect(result.ok).toBe(false);
 		if (result.ok) return;

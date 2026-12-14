@@ -5,6 +5,7 @@
  * and the worker bundle never imports zod (A4).
  */
 import * as z from 'zod/mini';
+import type { AnalysisOptions, AnalysisReport } from '../core/analysis/types';
 import type { DetectionOptions, DetectionReport } from '../core/detection/types';
 import { err, ok, type GraphError, type Result } from '../model/errors';
 import type { NoteFacts } from '../model/noteFacts';
@@ -61,6 +62,12 @@ export const detectionOptionsSchema = z.object({
 	analyzedAt: z.optional(z.nullable(z.number())),
 	lastMetadataEventAt: z.optional(z.nullable(z.number())),
 });
+
+/** RED stub: accepts anything; the real option fields land with the analyze kind. */
+export const analysisOptionsSchema = z.object({});
+
+/** RED stub: accepts anything; the real report mirror lands with the analyzed kind. */
+export const analysisReportSchema = z.object({});
 
 /** One finding as data: stable id, kind, confidence, affected notes, explanation, repair. */
 const findingSchema = z.object({

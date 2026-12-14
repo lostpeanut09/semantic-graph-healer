@@ -20,14 +20,24 @@ export interface MetricsSummary {
 	readonly densityBand: string;
 }
 
+/** Analysis values one note's record may carry; a kernel fills only what it computed. */
+export interface AnalysisValues {
+	readonly pageRank?: number;
+	readonly betweenness?: number;
+}
+
 /**
  * One record per note in code-unit path order: degree from the view's cached
- * adjacency and the community from the injected partition (null when absent).
+ * adjacency, the community from the injected partition (null when absent) and
+ * the analysis values when a kernel supplied them.
  */
 export function computeMetrics(
 	graph: GraphView,
 	communities: ReadonlyMap<string, number>,
+	analysisValues?: ReadonlyMap<string, AnalysisValues>,
 ): TopologicalMetricRecord[] {
+	// RED stub: the analysis values are accepted but never spread into the record.
+	void analysisValues;
 	return graph.sortedNotes.map((path) => {
 		const inDegree = graph.inDegree(path);
 		const outDegree = graph.outDegree(path);

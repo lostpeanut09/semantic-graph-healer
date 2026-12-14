@@ -1,0 +1,112 @@
+import { describe, expect, it } from 'vitest';
+import { DEFAULT_ANALYSIS_CONSTANTS } from '../../../src/core/analysis/constants';
+import { resolveAnalysisOptions } from '../../../src/core/analysis/types';
+import { densityBandFor, densityRatioOf } from '../../../src/core/detection/health';
+import type { TypedEdge } from '../../../src/model/graph';
+import {
+	analyzeInState,
+	applyDelta,
+	createAnalysisState,
+	type AnalysisState,
+} from '../../../src/workers/analysisCore';
+
+/**
+ * analyze.test.ts - the analysis pass assembled end to end: one deterministic
+ * report with the Phase 05 density band and the PageRank authority cut, the
+ * dense degree fallback, and the option resolver that bounds every payload
+ * value.
+ */
+
+/** An adapter-shaped resolved edge with every field defaulted. */
+function edge(source: string, target: string, extra: Partial<TypedEdge> = {}): TypedEdge {
+	return {
+		source,
+		target,
+		kind: 'explicit',
+		confidence: 1,
+		linktext: target,
+		provenance: 'body',
+		resolved: true,
+		...extra,
+	};
+}
+
+/** Indexes entries into a fresh AnalysisState; an empty edge list still registers the note. */
+function stateWith(entries: readonly (readonly [string, readonly TypedEdge[]])[]): AnalysisState {
+	const state = createAnalysisState();
+	applyDelta(state, {
+		upserts: entries.map(([path, edges]) => ({ path, edges: [...edges] })),
+		deletes: [],
+	});
+	return state;
+}
+
+describe('analyzeInState', () => {
+	it('chains a three-note graph into one deterministic report', () => {
+		const state = stateWith([
+			['a.md', [edge('a.md', 'b.md')]],
+			['b.md', [edge('b.md', 'c.md')]],
+			['c.md', []],
+		]);
+
+		const report = analyzeInState(state, { now: 42 });
+
+		expect(report.summary.notes).toBe(3);
+		expect(report.summary.densityBand).toBe(densityBandFor(densityRatioOf(3, 2)).id);
+		// ceil(0.05 * 3) = 1: the same top-share cut serves both rank methods.
+		expect(report.authorities).toHaveLength(1);
+		expect(report.summary.generatedAt).toBe(42);
+		expect(report.metrics).toHaveLength(3);
+	});
+
+	it('records the degree fallback on a dense graph with finite authority scores', () => {
+		// A complete graph: every ordered pair, so the density ratio is exactly 1.
+		const paths = ['a.md', 'b.md', 'c.md', 'd.md'];
+		const state = stateWith(
+			paths.map(
+				(path) =>
+					[
+						path,
+						paths.filter((other) => other !== path).map((other) => edge(path, other)),
+					] as const,
+			),
+		);
+
+		const report = analyzeInState(state, { now: 1 });
+
+		expect(report.summary.pageRankMethod).toBe('degree-fallback');
+		expect(report.authorities.length).toBeGreaterThan(0);
+		for (const authority of report.authorities) expect(Number.isFinite(authority.score)).toBe(true);
+	});
+
+	it('returns deep-equal reports when called twice on the same state', () => {
+		const state = stateWith([
+			['a.md', [edge('a.md', 'b.md')]],
+			['b.md', [edge('b.md', 'c.md')]],
+			['c.md', [edge('c.md', 'a.md')]],
+		]);
+
+		expect(analyzeInState(state, { now: 7 })).toStrictEqual(analyzeInState(state, { now: 7 }));
+	});
+});
+
+describe('resolveAnalysisOptions', () => {
+	it('clamps every numeric option into its documented range', () => {
+		const resolved = resolveAnalysisOptions({
+			pageRankDamping: 2,
+			pageRankMaxIterations: -5,
+			now: 3,
+		});
+
+		expect(resolved.pageRankDamping).toBe(1);
+		expect(resolved.pageRankMaxIterations).toBe(1);
+		expect(resolved.now).toBe(3);
+	});
+
+	it('falls back to the injected constants for absent options', () => {
+		const resolved = resolveAnalysisOptions(undefined);
+
+		expect(resolved.pageRankDamping).toBe(DEFAULT_ANALYSIS_CONSTANTS.pageRank.damping);
+		expect(resolved.pageRankMaxIterations).toBe(DEFAULT_ANALYSIS_CONSTANTS.pageRank.maxIterations);
+	});
+});

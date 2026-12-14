@@ -2,6 +2,8 @@
  * The pure analysis core: a thin adjacency-map index that runs inside the
  * worker. It imports nothing from `zod` or `obsidian` at runtime (A4).
  */
+import { runAnalysis } from '../core/analysis/analyze';
+import type { AnalysisOptions, AnalysisReport } from '../core/analysis/types';
 import { createDetectionContext } from '../core/detection/context';
 import { createGraphView } from '../core/detection/graphView';
 import { runDetection } from '../core/detection/registry';
@@ -148,6 +150,16 @@ export function detectInState(state: AnalysisState, options: DetectionOptions = 
 		now: options.now ?? Date.now(),
 	});
 	return runDetection(context);
+}
+
+/**
+ * Runs one analysis pass over the current state - the single code path shared
+ * by the worker's analyze handler and the inline runner. The GraphView is
+ * built once here and the report assembler never sees the mutable state.
+ */
+export function analyzeInState(state: AnalysisState, options?: AnalysisOptions): AnalysisReport {
+	const graph = createGraphView(state);
+	return runAnalysis({ graph, notes: state.noteFacts, options });
 }
 
 /** Dispatches a parsed request, always echoing its id. */

@@ -82,6 +82,25 @@ describe('computeMetrics', () => {
 		computeMetrics(view, new Map());
 		expect(view.sortedNotes).toBe(before);
 	});
+
+	it('spreads the analysis values into the record only when supplied', () => {
+		const view = createGraphView(stateWith([['a.md', [edge('a.md', 'b.md')]], ['b.md', []]]));
+		const values = new Map([['a.md', { pageRank: 0.5, betweenness: 0.25 }]]);
+
+		const records = computeMetrics(view, new Map(), values);
+
+		expect(records[0]).toStrictEqual({
+			path: 'a.md',
+			inDegree: 0,
+			outDegree: 1,
+			degree: 1,
+			community: null,
+			pageRank: 0.5,
+			betweenness: 0.25,
+		});
+		// A note with no analysis values keeps exactly the five required keys.
+		expect(Object.keys(records[1]!)).toHaveLength(5);
+	});
 });
 
 describe('summarizeMetrics', () => {
