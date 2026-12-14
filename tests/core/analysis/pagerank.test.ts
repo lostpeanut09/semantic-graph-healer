@@ -153,10 +153,10 @@ describe('topAuthorities', () => {
 });
 
 describe('degreeCentrality', () => {
-	it('returns (inDegree + outDegree) / (n - 1) on a complete three-node graph', () => {
+	it('returns the undirected degree over n - 1 on a complete three-node graph', () => {
 		const csr = buildDirectedCsr(viewOf(completeGraph(3)));
-		// Every node: 2 in + 2 out over n - 1 = 2.
-		expect(Array.from(degreeCentrality(csr))).toEqual([2, 2, 2]);
+		// Every node: (2 in + 2 out) / 2 over n - 1 = 1 - a reciprocal pair is one edge.
+		expect(Array.from(degreeCentrality(csr))).toEqual([1, 1, 1]);
 	});
 
 	it('returns zeros when there is at most one note', () => {

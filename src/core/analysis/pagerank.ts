@@ -84,11 +84,13 @@ export function topAuthorities(
 }
 
 /**
- * `(inDegree + outDegree) / (n - 1)` over the CSR - the O(n + m) alternative
- * to power iteration when the graph is near-complete, where the iteration is
- * edge-bound but degree is linear. In-degree is counted from the targets
- * array; a graph with at most one note returns zeros instead of dividing by
- * zero.
+ * `(inDegree + outDegree) / 2 / (n - 1)` over the CSR - the undirected degree
+ * normalized to 0..1, the O(n + m) alternative to power iteration when the
+ * graph is near-complete, where the iteration is edge-bound but degree is
+ * linear. A reciprocal pair counts once, so the value can never exceed 1 and a
+ * consumer reading it as `pageRank` stays inside PageRank's range. In-degree is
+ * counted from the targets array; a graph with at most one note returns zeros
+ * instead of dividing by zero.
  */
 export function degreeCentrality(csr: Csr): Float64Array {
 	const n = csr.paths.length;
@@ -99,6 +101,6 @@ export function degreeCentrality(csr: Csr): Float64Array {
 		const target = csr.targets[edge]!;
 		inDegree[target] = inDegree[target]! + 1;
 	}
-	for (let v = 0; v < n; v++) centrality[v] = (inDegree[v]! + csr.outDegree[v]!) / (n - 1);
+	for (let v = 0; v < n; v++) centrality[v] = (inDegree[v]! + csr.outDegree[v]!) / 2 / (n - 1);
 	return centrality;
 }
