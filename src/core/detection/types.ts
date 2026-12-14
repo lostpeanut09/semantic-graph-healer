@@ -46,7 +46,8 @@ export type SuggestionKind =
 	| 'strengthen-bridge'
 	| 'merge-cluster'
 	| 'consolidate-folder'
-	| 'add-canvas-edge';
+	| 'add-canvas-edge'
+	| 'create-moc';
 
 /** One suggested repair: a discriminator plus machine-readable payload. */
 export interface Suggestion {

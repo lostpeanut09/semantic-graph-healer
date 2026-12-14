@@ -181,6 +181,27 @@ const predictionRecordSchema = z.object({
 });
 
 /**
+ * One MOC suggestion at the boundary: the ranked, capped members, the full
+ * community size, the title and score, and the typed create-moc payload Phase
+ * 08 executes. Mirrors MocSuggestion field for field.
+ */
+const mocSuggestionSchema = z.object({
+	community: z.number(),
+	members: z.array(z.string()),
+	totalMembers: z.number(),
+	suggestedTitle: z.string(),
+	score: z.number(),
+	suggestion: z.object({
+		kind: z.literal('create-moc'),
+		payload: z.object({
+			community: z.number(),
+			title: z.string(),
+			members: z.array(z.string()),
+		}),
+	}),
+});
+
+/**
  * A complete analysis report crossing back to the host: the summary, the
  * authority cut, the metric records and the truncation flag, field for field
  * (T-06-28: a spoofed or half-formed report must never resolve a caller).
@@ -204,6 +225,7 @@ export const analysisReportSchema = z.object({
 	cocitation: z.array(cocitationRecordSchema),
 	similarities: z.array(similarityRecordSchema),
 	predictions: z.array(predictionRecordSchema),
+	mocSuggestions: z.array(mocSuggestionSchema),
 	truncated: z.boolean(),
 });
 

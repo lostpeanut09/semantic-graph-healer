@@ -93,6 +93,19 @@ const analysisReport: AnalysisReport = {
 			],
 		},
 	],
+	mocSuggestions: [
+		{
+			community: 0,
+			members: ['a.md', 'b.md'],
+			totalMembers: 5,
+			suggestedTitle: 'MOC - projects',
+			score: 0.4,
+			suggestion: {
+				kind: 'create-moc',
+				payload: { community: 0, title: 'MOC - projects', members: ['a.md', 'b.md'] },
+			},
+		},
+	],
 	truncated: false,
 };
 
@@ -191,6 +204,19 @@ describe('worker protocol schemas', () => {
 			{ ...first, candidates: [{ ...first.candidates[0], blended: 'high' }] },
 		];
 		expect(analysisReportSchema.safeParse({ ...analysisReport, predictions }).success).toBe(false);
+	});
+
+	it('accepts a MOC suggestion carrying the create-moc kind', () => {
+		const [moc] = analysisReport.mocSuggestions;
+		expect(moc!.suggestion.kind).toBe('create-moc');
+		expect(analysisReportSchema.safeParse(analysisReport).success).toBe(true);
+	});
+
+	it('rejects a MOC suggestion without a suggested title', () => {
+		const { suggestedTitle: _title, ...incomplete } = analysisReport.mocSuggestions[0]!;
+		expect(
+			analysisReportSchema.safeParse({ ...analysisReport, mocSuggestions: [incomplete] }).success,
+		).toBe(false);
 	});
 });
 

@@ -18,6 +18,7 @@ import { expandCandidates } from './candidates';
 import { DEFAULT_ANALYSIS_CONSTANTS, type AnalysisConstants } from './constants';
 import { computeCocitation } from './cocitation';
 import { buildDirectedCsr, buildUndirectedCsr } from './csr';
+import { suggestMocs } from './moc';
 import { degreeCentrality, pageRank, topAuthorities } from './pagerank';
 import { blendCandidates } from './prediction';
 import { projectUndirected, type UndirectedProjection } from './projection';
@@ -193,9 +194,21 @@ export function runAnalysis(input: AnalysisInput): AnalysisReport {
 	// within each note's candidates before HTR orders them (ANL-06).
 	const predictions = predictionRecords(projection, lookup, constants);
 
+	// MOC suggestions read the same canonical partition the report carries and
+	// the same lookup every candidate list uses; the memoized partition is never
+	// recomputed here (ANL-03).
+	const communities = input.communities ?? detectCommunities(graph);
+	const mocSuggestions = suggestMocs({
+		graph,
+		notes: input.notes,
+		communities,
+		lookup,
+		constants,
+	});
+
 	return assembleAnalysisReport({
 		graph,
-		communities: input.communities ?? detectCommunities(graph),
+		communities,
 		rank,
 		authorities,
 		method,
@@ -205,6 +218,7 @@ export function runAnalysis(input: AnalysisInput): AnalysisReport {
 		cocitation,
 		similarities,
 		predictions,
+		mocSuggestions,
 		now: input.now ?? resolved.now,
 	});
 }

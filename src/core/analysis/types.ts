@@ -11,6 +11,7 @@ import type { TopologicalMetricRecord } from '../detection/types';
 import type { BetweennessMethod } from './betweenness';
 import type { CocitationRecord } from './cocitation';
 import { DEFAULT_ANALYSIS_CONSTANTS, type AnalysisConstants } from './constants';
+import type { MocSuggestion } from './moc';
 import type { PredictionCandidate } from './prediction';
 
 /** How a centrality vector was produced: exact power iteration or the degree fallback. */
@@ -101,6 +102,8 @@ export interface AnalysisReport {
 	readonly cocitation: readonly CocitationRecord[];
 	readonly similarities: readonly SimilarityRecord[];
 	readonly predictions: readonly PredictionRecord[];
+	/** One create-moc suggestion per 5+ member community; Phase 08 executes them. */
+	readonly mocSuggestions: readonly MocSuggestion[];
 	readonly truncated: boolean;
 }
 

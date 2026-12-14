@@ -10,6 +10,7 @@ import { compareCodeUnits } from '../detection/id';
 import { computeMetrics, type AnalysisValues } from '../detection/metrics';
 import type { CentralityStats } from './betweenness';
 import type { CocitationRecord } from './cocitation';
+import type { MocSuggestion } from './moc';
 import type { ClusteringCoefficients, TriangleStats } from './triangles';
 import type {
 	AnalysisReport,
@@ -41,6 +42,8 @@ export interface AssembleAnalysisReportInput {
 	readonly similarities: readonly SimilarityRecord[];
 	/** Prediction rows as the kernel produced them; sorted and rounded here. */
 	readonly predictions: readonly PredictionRecord[];
+	/** MOC rows as the suggester produced them; re-sorted and rounded here. */
+	readonly mocSuggestions: readonly MocSuggestion[];
 	readonly now: number;
 }
 
@@ -102,6 +105,11 @@ export function assembleAnalysisReport(input: AssembleAnalysisReportInput): Anal
 				blended: round3(candidate.blended),
 			})),
 		}));
+	// The suggester already orders them; the boundary re-applies the documented
+	// order and rounds the score once, so a caller cannot smuggle an unrounded row.
+	const mocRows: MocSuggestion[] = [...input.mocSuggestions]
+		.sort((a, b) => b.score - a.score || a.community - b.community)
+		.map((record) => ({ ...record, score: round3(record.score) }));
 	const summary: AnalysisSummary = {
 		notes,
 		edges: logicalEdges,
@@ -122,6 +130,7 @@ export function assembleAnalysisReport(input: AssembleAnalysisReportInput): Anal
 		cocitation: [...input.cocitation].sort((a, b) => compareCodeUnits(a.path, b.path)),
 		similarities: similarityRows,
 		predictions: predictionRows,
+		mocSuggestions: mocRows,
 		truncated: false,
 	};
 }

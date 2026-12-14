@@ -233,6 +233,7 @@ describe('analysisReportSchema centrality mirror', () => {
 		cocitation: [],
 		similarities: [],
 		predictions: [],
+		mocSuggestions: [],
 		truncated: false,
 	};
 
