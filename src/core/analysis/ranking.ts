@@ -72,26 +72,48 @@ export function rankCandidates(
 		.sort((a, b) => b.score - a.score || compareCodeUnits(a.path, b.path));
 }
 
-/** RED stub: always 0. */
+/** Depth of a POSIX folder path: the number of non-empty segments ('' is 0). */
+function folderDepth(folder: string): number {
+	return folder.split('/').filter((segment) => segment.length > 0).length;
+}
+
+/**
+ * The default folder-depth component (A9): absolute depth over the vault's
+ * maximum depth, clamped to 0..1. A zero or non-finite maximum scores every
+ * note 0 instead of dividing by zero.
+ */
 export function folderDepthScore(folder: string, maxDepth: number): number {
-	void folder;
-	void maxDepth;
-	return 0;
+	if (!(maxDepth > 0)) return 0;
+	return clamp01(folderDepth(folder) / maxDepth);
 }
 
-/** RED stub: always 0. */
+/**
+ * The default centrality component (A10): a rank value over the maximum rank,
+ * clamped to 0..1. A zero or non-finite maximum scores every note 0, and a
+ * non-finite value is coerced to 0 first - no division ever yields NaN.
+ */
 export function centralityScore(value: number, maxValue: number): number {
-	void value;
-	void maxValue;
-	return 0;
+	if (!(maxValue > 0)) return 0;
+	return clamp01(finiteOrZero(value) / maxValue);
 }
 
-/** RED stub: every lookup returns 0. */
+/**
+ * The default lookup over one vault snapshot: folder depth from NoteFacts and
+ * centrality from a rank map. Both maxima are computed once, and only from
+ * finite centrality values, so an empty or hostile vault yields finite zeros.
+ */
 export function buildRankingLookup(
 	notes: ReadonlyMap<string, NoteFacts>,
 	centrality: ReadonlyMap<string, number>,
 ): RankingLookup {
-	void notes;
-	void centrality;
-	return { folderDepthScore: () => 0, centralityScore: () => 0 };
+	let maxDepth = 0;
+	for (const facts of notes.values()) maxDepth = Math.max(maxDepth, folderDepth(facts.folder));
+	let maxRank = 0;
+	for (const value of centrality.values()) {
+		if (Number.isFinite(value)) maxRank = Math.max(maxRank, value);
+	}
+	return {
+		folderDepthScore: (path) => folderDepthScore(notes.get(path)?.folder ?? '', maxDepth),
+		centralityScore: (path) => centralityScore(centrality.get(path) ?? 0, maxRank),
+	};
 }
