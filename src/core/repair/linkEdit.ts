@@ -3,7 +3,9 @@
  *
  * Every search is bounded by the metadata scope (body or the frontmatter block),
  * occurrence counts are compared before anything is edited, and the splice only
- * replaces the token's inner text so every other byte survives exactly.
+ * replaces the token's inner text so every other byte survives exactly. No YAML
+ * is ever parsed or re-serialized here - the frontmatter is edited by minimal
+ * text splice, and the metadata cache stays the parse oracle.
  */
 import type { Result } from '../../model/errors';
 
@@ -61,74 +63,408 @@ export interface LinkEditPrimitives {
 	fileToLinktext(targetPath: string, sourcePath: string, omitMdExtension?: boolean): string;
 }
 
-/** The frontmatter block range, from the cache or a strict delimiter scan. */
-export function frontmatterRange(_content: string, _cached: FrontmatterCacheShape): Pos | null {
-	return null;
+/** One line of a text block, its offsets excluding the line break. */
+interface LineSpan {
+	readonly start: number;
+	readonly end: number;
+	readonly text: string;
 }
 
-/** Rejects a visible frontmatter block the cache could not parse. */
+/** The opening/closing delimiter lines are the only `---` lines a strict scan accepts. */
+const DELIMITER_LINE = /^---[ \t]*\r?$/gm;
+
+/** Characters that would break a YAML scalar or the wikilink grammar when spliced. */
+const UNSAFE_LINK_TEXT = /[[\]|#"'\\\r\n]/u;
+
+/** Escapes one literal for use inside a RegExp. */
+function escapeRegExp(value: string): string {
+	return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** Every non-overlapping occurrence of a literal in `text`, without a whole-file search. */
+function allOffsets(text: string, literal: string): number[] {
+	const pattern = new RegExp(escapeRegExp(literal), 'gu');
+	const offsets: number[] = [];
+	for (const match of text.matchAll(pattern)) {
+		if (match.index !== undefined) offsets.push(match.index);
+	}
+	return offsets;
+}
+
+/** Lines of a text block with their exact offsets. */
+function lineSpans(text: string): LineSpan[] {
+	const spans: LineSpan[] = [];
+	let start = 0;
+	for (const match of text.matchAll(/\r?\n/g)) {
+		const end = match.index ?? start;
+		spans.push({ start, end, text: text.slice(start, end) });
+		start = end + match[0].length;
+	}
+	spans.push({ start, end: text.length, text: text.slice(start) });
+	return spans;
+}
+
+/** A syntactically usable range: finite offsets, ordered, inside the content. */
+function isUsableRange(range: Pos | null | undefined, length: number): range is Pos {
+	if (range === null || range === undefined) return false;
+	const { start, end } = range;
+	const usable = (loc: Loc | undefined): boolean =>
+		loc !== undefined &&
+		Number.isFinite(loc.offset) &&
+		loc.offset >= 0 &&
+		loc.offset <= length &&
+		Number.isFinite(loc.line) &&
+		Number.isFinite(loc.col);
+	return usable(start) && usable(end) && start.offset <= end.offset;
+}
+
+/** The loc for one offset, derived from the content itself. */
+function locAt(content: string, offset: number): Loc {
+	const before = content.slice(0, offset);
+	let line = 0;
+	let lineStart = 0;
+	for (const match of before.matchAll(/\n/g)) {
+		line += 1;
+		lineStart = (match.index ?? 0) + 1;
+	}
+	return { line, col: offset - lineStart, offset };
+}
+
+/**
+ * The frontmatter block range: the cache's own position when it is usable,
+ * otherwise a strict scan that accepts exactly one opening and one closing
+ * `---` delimiter line. Anything else is refused - never guessed.
+ */
+export function frontmatterRange(content: string, cached: FrontmatterCacheShape): Pos | null {
+	if (isUsableRange(cached.frontmatterPosition, content.length)) {
+		return cached.frontmatterPosition;
+	}
+	const matches = [...content.matchAll(DELIMITER_LINE)];
+	if (matches.length !== 2) return null;
+	const [open, close] = matches;
+	if (open === undefined || close === undefined) return null;
+	if (open.index !== 0) return null;
+	const closeAt = close.index ?? -1;
+	if (closeAt <= 0) return null;
+	return {
+		start: { line: 0, col: 0, offset: 0 },
+		end: locAt(content, closeAt + 3),
+	};
+}
+
+/**
+ * A frontmatter block the cache could not parse is a typed rejection: the
+ * splice would edit text whose YAML shape is unknown. No block or a parsed one
+ * is accepted.
+ */
 export function assertFrontmatterParseable(
-	_content: string,
-	_cached: FrontmatterCacheShape,
+	content: string,
+	cached: FrontmatterCacheShape,
 ): Result<void, LinkEditError> {
-	return { ok: false, error: { kind: 'unparseable_frontmatter', message: 'stub' } };
+	const range = frontmatterRange(content, cached);
+	if (range === null) return { ok: true, value: undefined };
+	if (cached.frontmatter !== null && cached.frontmatter !== undefined) {
+		return { ok: true, value: undefined };
+	}
+	// No cache information at all: the strict delimiter scan was the only oracle
+	// available, so the block is edited structurally rather than refused.
+	if (cached.frontmatter === undefined && cached.frontmatterPosition == null) {
+		return { ok: true, value: undefined };
+	}
+	return {
+		ok: false,
+		error: {
+			kind: 'unparseable_frontmatter',
+			message: 'the file has a frontmatter block the metadata cache could not parse',
+		},
+	};
 }
 
-/** Locates the unique wikilink token for a cache reference inside the scope. */
+/** The authored inner text of a cache reference, with either bracket convention normalized. */
+function innerTextOf(original: string): string | null {
+	const trimmed = original.startsWith('!') ? original.slice(1) : original;
+	if (trimmed.startsWith('[[') && trimmed.endsWith(']]')) {
+		return trimmed.slice(2, -2);
+	}
+	// A markdown link `[text](target)` is a different token shape this splicer does not edit.
+	if (trimmed.startsWith('[') && trimmed.includes('](')) return null;
+	return trimmed;
+}
+
+/** The scoped slice and the offset its first byte has in the whole file. */
+function scopedText(content: string, scope: LinkScope): { text: string; base: number } {
+	if (scope === 'body') return { text: content, base: 0 };
+	const start = scope.frontmatter.start.offset;
+	const end = scope.frontmatter.end.offset;
+	return { text: content.slice(start, end), base: start };
+}
+
+/**
+ * Locates the unique wikilink token for a cache reference inside the scope.
+ *
+ * The occurrence count is compared with `expectedOccurrences` (how many cache
+ * references map to the same authored text in this scope): any mismatch is
+ * `ambiguous`, and so is a match greater than one - two identical references
+ * cannot be told apart, so the edit is skipped with a report instead of guessed.
+ */
 export function locateReference(
-	_content: string,
+	content: string,
 	reference: CachedLinkReference,
-	_scope: LinkScope,
-	_expectedOccurrences = 1,
+	scope: LinkScope,
+	expectedOccurrences = 1,
 ): Result<LocatedToken, LinkEditError> {
-	return { ok: false, error: { kind: 'not_found', token: reference.original, message: 'stub' } };
+	const inner = innerTextOf(reference.original);
+	if (inner === null || inner.length === 0 || /[\r\n]/u.test(inner)) {
+		return {
+			ok: false,
+			error: {
+				kind: 'unsupported_link',
+				original: reference.original,
+				message: 'the cache reference is not a single-line wikilink token',
+			},
+		};
+	}
+	const token = `[[${inner}]]`;
+	const { text, base } = scopedText(content, scope);
+	const offsets = allOffsets(text, token);
+	if (offsets.length === 0) {
+		return {
+			ok: false,
+			error: { kind: 'not_found', token: inner, message: `no [[${inner}]] inside the scope` },
+		};
+	}
+	if (offsets.length !== expectedOccurrences || offsets.length !== 1) {
+		return {
+			ok: false,
+			error: {
+				kind: 'ambiguous',
+				token: inner,
+				found: offsets.length,
+				expected: expectedOccurrences,
+				message: `[[${inner}]] occurs ${offsets.length} times but ${expectedOccurrences} reference(s) expected; refusing to guess`,
+			},
+		};
+	}
+	const first = offsets[0];
+	if (first === undefined) {
+		return {
+			ok: false,
+			error: { kind: 'not_found', token: inner, message: `no [[${inner}]] inside the scope` },
+		};
+	}
+	const start = base + first + 2;
+	return { ok: true, value: { start, end: start + inner.length, token: inner } };
 }
 
 /** Rejects link text that could break YAML when spliced into frontmatter. */
-export function assertSafeLinkText(_text: string): Result<void, LinkEditError> {
-	return { ok: false, error: { kind: 'unsafe_link_text', text: _text, message: 'stub' } };
+export function assertSafeLinkText(text: string): Result<void, LinkEditError> {
+	if (UNSAFE_LINK_TEXT.test(text)) {
+		return {
+			ok: false,
+			error: {
+				kind: 'unsafe_link_text',
+				text,
+				message: 'link text contains a character that is unsafe inside frontmatter',
+			},
+		};
+	}
+	return { ok: true, value: undefined };
 }
 
-/** Rewrites the path segment of a token, keeping subpath and alias. */
+/**
+ * Rewrites the path segment of a token, keeping its subpath (`#heading`,
+ * `#^block`) and alias. The new path text comes from the injected Obsidian
+ * primitive, never from concatenating a vault path by hand; the alias is
+ * everything from the first `|`, exactly as Obsidian's own link grammar splits it.
+ */
 export function rewriteLinkToken(
 	token: string,
-	_newPath: string,
-	_sourcePath: string,
-	_primitives: LinkEditPrimitives,
+	newPath: string,
+	sourcePath: string,
+	primitives: LinkEditPrimitives,
 ): Result<string, LinkEditError> {
-	return { ok: true, value: token };
+	const barIndex = token.search(/\|/);
+	const aliasSuffix = barIndex === -1 ? '' : token.slice(barIndex);
+	const withoutAlias = barIndex === -1 ? token : token.slice(0, barIndex);
+	const parsed = primitives.parseLinktext(withoutAlias);
+	const generated = primitives.fileToLinktext(newPath, sourcePath, true);
+	const safe = assertSafeLinkText(generated);
+	if (!safe.ok) return safe;
+	return { ok: true, value: `${generated}${parsed.subpath}${aliasSuffix}` };
 }
 
 /** Replaces one located token, preserving every byte outside it. */
-export function spliceToken(content: string, _located: LocatedToken, _replacement: string): string {
-	return content;
+export function spliceToken(content: string, located: LocatedToken, replacement: string): string {
+	return content.slice(0, located.start) + replacement + content.slice(located.end);
 }
 
-/** Applies a frontmatter link edit by minimal splice. */
+/** The replacement must not be able to close the token or spill onto a new line. */
+function assertSpliceSafe(replacement: string): Result<void, LinkEditError> {
+	if (/[[\]\r\n]/u.test(replacement)) {
+		return {
+			ok: false,
+			error: {
+				kind: 'unsafe_link_text',
+				text: replacement,
+				message: 'the replacement link text would break the token or the line',
+			},
+		};
+	}
+	return { ok: true, value: undefined };
+}
+
+/** Applies a frontmatter link edit by minimal splice: locate inside the block, replace the token. */
 export function applyFrontmatterLinkEdit(
 	content: string,
-	_cached: FrontmatterCacheShape,
-	_from: string,
-	_to: string,
+	cached: FrontmatterCacheShape,
+	from: string,
+	to: string,
 ): Result<string, LinkEditError> {
-	return { ok: true, value: content };
+	const safe = assertSpliceSafe(to);
+	if (!safe.ok) return safe;
+	const parseable = assertFrontmatterParseable(content, cached);
+	if (!parseable.ok) return parseable;
+	const range = frontmatterRange(content, cached);
+	if (range === null) {
+		return {
+			ok: false,
+			error: { kind: 'no_frontmatter_range', message: 'the file has no frontmatter block to edit' },
+		};
+	}
+	const located = locateReference(content, { link: from, original: from }, { frontmatter: range });
+	if (!located.ok) return located;
+	return { ok: true, value: spliceToken(content, located.value, to) };
 }
 
-/** Inserts a link under a frontmatter key without re-serializing the YAML. */
+/**
+ * Inserts a link under a frontmatter key without re-serializing the YAML:
+ * a new key line when the key is absent, a new list item when the key already
+ * holds a list, and the value of an empty scalar. An occupied scalar is a
+ * typed refusal - converting a scalar to a list is a structural rewrite this
+ * minimal splicer does not perform.
+ */
 export function applyFrontmatterLinkInsert(
 	content: string,
-	_cached: FrontmatterCacheShape,
-	_key: string,
-	_linktext: string,
+	cached: FrontmatterCacheShape,
+	key: string,
+	linktext: string,
 ): Result<string, LinkEditError> {
-	return { ok: true, value: content };
+	const safe = assertSafeLinkText(linktext);
+	if (!safe.ok) return safe;
+	const parseable = assertFrontmatterParseable(content, cached);
+	if (!parseable.ok) return parseable;
+	const range = frontmatterRange(content, cached);
+	if (range === null) {
+		return {
+			ok: false,
+			error: { kind: 'no_frontmatter_range', message: 'the file has no frontmatter block to edit' },
+		};
+	}
+	const block = content.slice(range.start.offset, range.end.offset);
+	const lines = lineSpans(block);
+	const keyPattern = new RegExp(`^${escapeRegExp(key)}[ \\t]*:`, 'mu');
+	const keyMatches = [...block.matchAll(new RegExp(keyPattern.source, 'gmu'))];
+	if (keyMatches.length > 1) {
+		return {
+			ok: false,
+			error: { kind: 'key_occupied', key, message: `frontmatter key ${key} appears more than once` },
+		};
+	}
+	const value = `"[[${linktext}]]"`;
+	if (keyMatches.length === 0) {
+		// Insert a whole new line just before the closing delimiter.
+		const closing = lines[lines.length - 1];
+		if (closing === undefined || !/^---[ \t]*\r?$/u.test(closing.text)) {
+			return {
+				ok: false,
+				error: {
+					kind: 'no_frontmatter_range',
+					message: 'the frontmatter block has no closing delimiter line',
+				},
+			};
+		}
+		const at = range.start.offset + closing.start;
+		const before = content.slice(0, at);
+		const separator = before.length === 0 || before.endsWith('\n') ? '' : '\n';
+		return {
+			ok: true,
+			value: `${before}${separator}${key}: ${value}\n${content.slice(at)}`,
+		};
+	}
+
+	const keyMatch = keyMatches[0];
+	if (keyMatch === undefined) {
+		return {
+			ok: false,
+			error: { kind: 'key_occupied', key, message: `could not read the ${key} line` },
+		};
+	}
+	const keyLineIndex = lines.findIndex(
+		(line) =>
+			keyMatch.index !== undefined && keyMatch.index >= line.start && keyMatch.index <= line.end,
+	);
+	const keyLine = lines[keyLineIndex];
+	if (keyLine === undefined) {
+		return {
+			ok: false,
+			error: { kind: 'key_occupied', key, message: `could not read the ${key} line` },
+		};
+	}
+	const keyIndent = keyLine.text.length - keyLine.text.trimStart().length;
+	const valueStart = keyLine.start + keyMatch[0].length;
+	const valueEnd = keyLine.end;
+	const currentValue = block.slice(valueStart, valueEnd).trim();
+
+	// A list value: append one item after its last item line, at the first item's indent.
+	let lastItem: LineSpan | null = null;
+	let itemIndent = '';
+	for (const line of lines.slice(keyLineIndex + 1)) {
+		const indent = line.text.length - line.text.trimStart().length;
+		const trimmed = line.text.trim();
+		if (trimmed === '') continue;
+		if (indent <= keyIndent) break;
+		if (trimmed.startsWith('-')) {
+			if (lastItem === null) itemIndent = line.text.slice(0, indent);
+			lastItem = line;
+		}
+	}
+	if (lastItem !== null) {
+		const at = range.start.offset + lastItem.end;
+		return {
+			ok: true,
+			value: `${content.slice(0, at)}\n${itemIndent}- ${value}${content.slice(at)}`,
+		};
+	}
+
+	if (currentValue === '' || currentValue === '""' || currentValue === "''") {
+		return {
+			ok: true,
+			value:
+				content.slice(0, range.start.offset + valueStart) +
+				` ${value}` +
+				content.slice(range.start.offset + valueEnd),
+		};
+	}
+
+	return {
+		ok: false,
+		error: {
+			kind: 'key_occupied',
+			key,
+			message: `frontmatter key ${key} already holds a scalar; refusing to rewrite it`,
+		},
+	};
 }
 
 /** Rewrites one authored body link token. */
 export function applyBodyLinkEdit(
 	content: string,
-	_from: string,
-	_to: string,
+	from: string,
+	to: string,
 ): Result<string, LinkEditError> {
-	return { ok: true, value: content };
+	const safe = assertSpliceSafe(to);
+	if (!safe.ok) return safe;
+	const located = locateReference(content, { link: from, original: from }, 'body');
+	if (!located.ok) return located;
+	return { ok: true, value: spliceToken(content, located.value, to) };
 }
