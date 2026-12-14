@@ -188,6 +188,20 @@ describe('suggestMocs', () => {
 		expect(runWith([], mixed, communities)[0]!.suggestedTitle).toBe('MOC - ideas');
 	});
 
+	it('sanitizes a nested folder into a filename-safe title', () => {
+		const communities = oneCommunity();
+		const nested = notesOf([
+			['a.md', 'projects/sub'],
+			['b.md', 'projects/sub'],
+			['c.md', 'projects/sub'],
+			['d.md', 'ideas'],
+			['e.md', 'ideas'],
+		]);
+		// The title is the note name Phase 08 creates: '/' is a path separator,
+		// never part of a filename. The folder still decides the grouping.
+		expect(runWith([], nested, communities)[0]!.suggestedTitle).toBe('MOC - projects-sub');
+	});
+
 	it('breaks a folder tie by code units and falls back to root', () => {
 		const communities = oneCommunity();
 		const tied = notesOf([

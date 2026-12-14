@@ -59,8 +59,19 @@ function intraCommunitySimilarity(
 }
 
 /**
+ * A vault folder path is not a filename: the MOC title doubles as the note name
+ * Phase 08 creates, so path separators and the characters a filename reserves
+ * become '-'. Grouping still counts the original folder - only the label is
+ * sanitized.
+ */
+function filenameSafe(folder: string): string {
+	return folder.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '-');
+}
+
+/**
  * The MOC title: the most common folder among the members, a code-unit
- * tie-break, and 'root' for a member with no folder ('' or unknown).
+ * tie-break, 'root' for a member with no folder ('' or unknown), and a
+ * filename-safe label.
  */
 function titleFor(members: readonly string[], notes: ReadonlyMap<string, NoteFacts>): string {
 	const counts = new Map<string, number>();
@@ -79,7 +90,7 @@ function titleFor(members: readonly string[], notes: ReadonlyMap<string, NoteFac
 			bestCount = count;
 		}
 	}
-	return `MOC - ${best}`;
+	return `MOC - ${filenameSafe(best)}`;
 }
 
 /**
