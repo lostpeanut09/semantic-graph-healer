@@ -9,11 +9,14 @@ import { densityBandFor, densityOf, densityRatioOf } from '../detection/health';
 import { compareCodeUnits } from '../detection/id';
 import { computeMetrics, type AnalysisValues } from '../detection/metrics';
 import type { CentralityStats } from './betweenness';
+import type { CocitationRecord } from './cocitation';
+import type { ClusteringCoefficients, TriangleStats } from './triangles';
 import type {
 	AnalysisReport,
 	AnalysisSummary,
 	AuthorityRecord,
 	CentralityRecord,
+	ClusteringRecord,
 	PageRankMethod,
 } from './types';
 
@@ -27,6 +30,11 @@ export interface AssembleAnalysisReportInput {
 	readonly method: PageRankMethod;
 	/** Betweenness, harmonic closeness and how they were produced. */
 	readonly centrality: CentralityStats;
+	/** Triangle evidence and the coefficients derived from it. */
+	readonly triangles: TriangleStats;
+	readonly clustering: ClusteringCoefficients;
+	/** Co-citation rows as the kernel produced them; sorted here. */
+	readonly cocitation: readonly CocitationRecord[];
 	readonly now: number;
 }
 
@@ -44,7 +52,7 @@ function rankAuthorities(authorities: readonly AuthorityRecord[]): AuthorityReco
  * and emits one centrality record per note in path order.
  */
 export function assembleAnalysisReport(input: AssembleAnalysisReportInput): AnalysisReport {
-	const { graph, communities, rank, centrality, method, now } = input;
+	const { graph, communities, rank, centrality, triangles, clustering, method, now } = input;
 	const notes = graph.sortedNotes.length;
 	const logicalEdges = graph.logicalEdgeCount;
 	const analysisValues = new Map<string, AnalysisValues>();
@@ -62,6 +70,11 @@ export function assembleAnalysisReport(input: AssembleAnalysisReportInput): Anal
 		closenessHarmonic: round3(centrality.closeness[position] ?? 0),
 	}));
 	const authorities = rankAuthorities(input.authorities);
+	const clusteringRecords: ClusteringRecord[] = graph.sortedNotes.map((path, position) => ({
+		path,
+		local: round3(clustering.local[position] ?? 0),
+		triangles: triangles.perNode[position] ?? 0,
+	}));
 	const summary: AnalysisSummary = {
 		notes,
 		edges: logicalEdges,
@@ -70,6 +83,7 @@ export function assembleAnalysisReport(input: AssembleAnalysisReportInput): Anal
 		authorityCount: authorities.length,
 		pageRankMethod: method,
 		betweennessMethod: centrality.method,
+		clusteringGlobal: round3(clustering.globalCoefficient),
 		generatedAt: now,
 	};
 	return {
@@ -77,6 +91,8 @@ export function assembleAnalysisReport(input: AssembleAnalysisReportInput): Anal
 		authorities,
 		metrics: computeMetrics(graph, communities, analysisValues),
 		centrality: centralityRecords,
+		clustering: clusteringRecords,
+		cocitation: [...input.cocitation].sort((a, b) => compareCodeUnits(a.path, b.path)),
 		truncated: false,
 	};
 }

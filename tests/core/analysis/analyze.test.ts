@@ -88,6 +88,14 @@ describe('analyzeInState', () => {
 
 		expect(analyzeInState(state, { now: 7 })).toStrictEqual(analyzeInState(state, { now: 7 }));
 	});
+
+	it('reports zero clustering and no co-citation on an empty vault', () => {
+		const report = analyzeInState(createAnalysisState(), { now: 1 });
+
+		expect(report.summary.clusteringGlobal).toBe(0);
+		expect(report.clustering).toEqual([]);
+		expect(report.cocitation).toEqual([]);
+	});
 });
 
 describe('resolveAnalysisOptions', () => {

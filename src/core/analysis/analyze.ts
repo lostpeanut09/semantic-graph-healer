@@ -14,10 +14,13 @@ import {
 	type CentralityStats,
 } from './betweenness';
 import { DEFAULT_ANALYSIS_CONSTANTS, type AnalysisConstants } from './constants';
+import { computeCocitation } from './cocitation';
 import { buildDirectedCsr, buildUndirectedCsr } from './csr';
 import { degreeCentrality, pageRank, topAuthorities } from './pagerank';
 import { projectUndirected } from './projection';
+import { buildRankingLookup } from './ranking';
 import { assembleAnalysisReport } from './report';
+import { clusteringCoefficients, triangleCounts } from './triangles';
 import {
 	resolveAnalysisOptions,
 	type AnalysisOptions,
@@ -85,6 +88,21 @@ export function runAnalysis(input: AnalysisInput): AnalysisReport {
 		method: plan.method,
 	};
 
+	// Clustering reads the same undirected CSR the centrality pass already
+	// built, and co-citation ranks partners through the same lookup every
+	// candidate list uses (path -> rank over the chosen rank vector).
+	const triangles = triangleCounts(undirected);
+	const clustering = clusteringCoefficients(undirected, triangles);
+	const rankByPath = new Map<string, number>();
+	for (let position = 0; position < csr.paths.length; position++) {
+		rankByPath.set(csr.paths[position]!, rank[position]!);
+	}
+	const cocitation = computeCocitation(
+		graph,
+		buildRankingLookup(input.notes, rankByPath),
+		kernelConstants,
+	);
+
 	return assembleAnalysisReport({
 		graph,
 		communities: input.communities ?? detectCommunities(graph),
@@ -92,6 +110,9 @@ export function runAnalysis(input: AnalysisInput): AnalysisReport {
 		authorities,
 		method,
 		centrality,
+		triangles,
+		clustering,
+		cocitation,
 		now: input.now ?? resolved.now,
 	});
 }

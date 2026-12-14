@@ -9,6 +9,7 @@
  */
 import type { TopologicalMetricRecord } from '../detection/types';
 import type { BetweennessMethod } from './betweenness';
+import type { CocitationRecord } from './cocitation';
 import { DEFAULT_ANALYSIS_CONSTANTS, type AnalysisConstants } from './constants';
 
 /** How a centrality vector was produced: exact power iteration or the degree fallback. */
@@ -43,6 +44,13 @@ export interface CentralityRecord {
 	readonly closenessHarmonic: number;
 }
 
+/** One note's clustering evidence: the rounded local coefficient and its raw triangle count. */
+export interface ClusteringRecord {
+	readonly path: string;
+	readonly local: number;
+	readonly triangles: number;
+}
+
 /** One analysis pass rolled up: counters, density band and how the rank vector was produced. */
 export interface AnalysisSummary {
 	readonly notes: number;
@@ -52,6 +60,8 @@ export interface AnalysisSummary {
 	readonly authorityCount: number;
 	readonly pageRankMethod: PageRankMethod;
 	readonly betweennessMethod: BetweennessMethod;
+	/** Whole-graph clustering coefficient, rounded like every reported score. */
+	readonly clusteringGlobal: number;
 	readonly generatedAt: number;
 }
 
@@ -68,6 +78,8 @@ export interface AnalysisReport {
 	readonly authorities: readonly AuthorityRecord[];
 	readonly metrics: readonly TopologicalMetricRecord[];
 	readonly centrality: readonly CentralityRecord[];
+	readonly clustering: readonly ClusteringRecord[];
+	readonly cocitation: readonly CocitationRecord[];
 	readonly truncated: boolean;
 }
 

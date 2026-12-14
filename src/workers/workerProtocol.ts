@@ -145,6 +145,20 @@ export const detectionReportSchema = z.object({
 	detectorErrors: z.array(z.object({ detector: z.string(), message: z.string() })),
 });
 
+/** One note's clustering at the boundary: a path, a finite local coefficient and its triangle count. */
+const clusteringRecordSchema = z.object({
+	path: z.string(),
+	local: z.number().check(z.refine(Number.isFinite, { message: 'local must be finite' })),
+	triangles: z.number(),
+});
+
+/** One note's co-citation row at the boundary: ranked partners with numeric scores and the kept maximum. */
+const cocitationRecordSchema = z.object({
+	path: z.string(),
+	partners: z.array(z.object({ path: z.string(), score: z.number() })),
+	maxScore: z.number(),
+});
+
 /**
  * A complete analysis report crossing back to the host: the summary, the
  * authority cut, the metric records and the truncation flag, field for field
@@ -159,11 +173,14 @@ export const analysisReportSchema = z.object({
 		authorityCount: z.number(),
 		pageRankMethod: z.enum(['power-iteration', 'degree-fallback']),
 		betweennessMethod: betweennessMethodSchema,
+		clusteringGlobal: z.number(),
 		generatedAt: z.number(),
 	}),
 	authorities: z.array(z.object({ path: z.string(), score: z.number(), rank: z.number() })),
 	metrics: z.array(metricRecordSchema),
 	centrality: z.array(centralityRecordSchema),
+	clustering: z.array(clusteringRecordSchema),
+	cocitation: z.array(cocitationRecordSchema),
 	truncated: z.boolean(),
 });
 

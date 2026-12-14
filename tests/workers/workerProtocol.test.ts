@@ -76,11 +76,14 @@ const analysisReport: AnalysisReport = {
 		authorityCount: 1,
 		pageRankMethod: 'power-iteration',
 		betweennessMethod: 'exact',
+		clusteringGlobal: 0.5,
 		generatedAt: 99,
 	},
 	authorities: [{ path: 'a.md', score: 1, rank: 1 }],
 	metrics: [{ path: 'a.md', inDegree: 0, outDegree: 1, degree: 1, community: null, pageRank: 1 }],
 	centrality: [{ path: 'a.md', betweenness: 0.5, closenessHarmonic: 0.25 }],
+	clustering: [{ path: 'a.md', local: 0.5, triangles: 1 }],
+	cocitation: [{ path: 'a.md', partners: [{ path: 'b.md', score: 2 }], maxScore: 2 }],
 	truncated: false,
 };
 
@@ -151,6 +154,19 @@ describe('worker protocol schemas', () => {
 	it('rejects an analysis report with a string where a number belongs', () => {
 		const broken = { ...analysisReport, summary: { ...analysisReport.summary, notes: 'two' } };
 		expect(analysisReportSchema.safeParse(broken).success).toBe(false);
+	});
+
+	it('rejects an analysis report without the global clustering coefficient', () => {
+		const summary: Record<string, unknown> = { ...analysisReport.summary };
+		delete summary.clusteringGlobal;
+		expect(analysisReportSchema.safeParse({ ...analysisReport, summary }).success).toBe(false);
+	});
+
+	it('rejects a co-citation partner whose score is a string', () => {
+		const cocitation = [
+			{ ...analysisReport.cocitation[0], partners: [{ path: 'b.md', score: 'high' }] },
+		];
+		expect(analysisReportSchema.safeParse({ ...analysisReport, cocitation }).success).toBe(false);
 	});
 });
 
