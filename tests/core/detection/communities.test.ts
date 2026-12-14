@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+	aggregateLevel,
 	canonicalizeLabels,
 	detectCommunities,
 	localMoving,
+	MAX_LOUVAIN_LEVELS,
+	modularityOf,
 	type WeightedGraph,
 } from '../../../src/core/detection/communities';
+import { projectUndirected } from '../../../src/core/analysis/projection';
 import { createGraphView, type GraphView } from '../../../src/core/detection/graphView';
 import { compareCodeUnits } from '../../../src/core/detection/id';
 import type { TypedEdge } from '../../../src/model/graph';
@@ -150,41 +154,61 @@ describe('detectCommunities', () => {
 	});
 });
 
-describe('localMoving on weighted graphs', () => {
-	/**
-	 * One weighted undirected graph in the shape local moving consumes: sorted
-	 * adjacency, degrees counting self-loops twice, and total weight = degree sum.
-	 */
-	function weightedGraph(
-		nodes: readonly string[],
-		edges: readonly (readonly [string, string, number])[],
-		selfLoops: ReadonlyMap<string, number> = new Map(),
-	): WeightedGraph {
-		const adjacency = new Map<string, { target: string; weight: number }[]>(
-			nodes.map((node) => [node, []]),
-		);
-		for (const [a, b, weight] of edges) {
-			adjacency.get(a)?.push({ target: b, weight });
-			adjacency.get(b)?.push({ target: a, weight });
-		}
-		const degree = new Map<string, number>();
-		const selfLoop = new Map<string, number>();
-		for (const node of nodes) {
-			const neighbors = [...(adjacency.get(node) ?? [])].sort((x, y) =>
-				compareCodeUnits(x.target, y.target),
-			);
-			adjacency.set(node, neighbors);
-			const own = selfLoops.get(node) ?? 0;
-			selfLoop.set(node, own);
-			degree.set(
-				node,
-				neighbors.reduce((sum, entry) => sum + entry.weight, 0) + 2 * own,
-			);
-		}
-		const totalWeight = [...degree.values()].reduce((sum, value) => sum + value, 0);
-		return { adjacency, degree, selfLoop, totalWeight };
+/**
+ * One weighted undirected graph in the shape local moving consumes: sorted
+ * adjacency, degrees counting self-loops twice, and total weight = degree sum.
+ */
+function weightedGraph(
+	nodes: readonly string[],
+	edges: readonly (readonly [string, string, number])[],
+	selfLoops: ReadonlyMap<string, number> = new Map(),
+): WeightedGraph {
+	const adjacency = new Map<string, { target: string; weight: number }[]>(
+		nodes.map((node) => [node, []]),
+	);
+	for (const [a, b, weight] of edges) {
+		adjacency.get(a)?.push({ target: b, weight });
+		adjacency.get(b)?.push({ target: a, weight });
 	}
+	const degree = new Map<string, number>();
+	const selfLoop = new Map<string, number>();
+	for (const node of nodes) {
+		const neighbors = [...(adjacency.get(node) ?? [])].sort((x, y) =>
+			compareCodeUnits(x.target, y.target),
+		);
+		adjacency.set(node, neighbors);
+		const own = selfLoops.get(node) ?? 0;
+		selfLoop.set(node, own);
+		degree.set(
+			node,
+			neighbors.reduce((sum, entry) => sum + entry.weight, 0) + 2 * own,
+		);
+	}
+	const totalWeight = [...degree.values()].reduce((sum, value) => sum + value, 0);
+	return { adjacency, degree, selfLoop, totalWeight };
+}
 
+/** Level 0 as the implementation builds it: the unweighted projection, weight 1 per edge. */
+function levelZeroOf(view: GraphView): WeightedGraph {
+	const projection = projectUndirected(view);
+	const adjacency = new Map<string, readonly { target: string; weight: number }[]>();
+	for (const [note, neighbors] of projection.adjacency) {
+		adjacency.set(
+			note,
+			neighbors.map((target) => ({ target, weight: 1 })),
+		);
+	}
+	const selfLoop = new Map<string, number>();
+	for (const note of adjacency.keys()) selfLoop.set(note, 0);
+	return {
+		adjacency,
+		degree: projection.degree,
+		selfLoop,
+		totalWeight: 2 * projection.edgeCount,
+	};
+}
+
+describe('localMoving on weighted graphs', () => {
 	it('keeps two triangles apart when their internal weight dwarfs the bridge', () => {
 		// Weight 5 is not a power of two: a float gain implementation would drift.
 		const graph = weightedGraph(
@@ -240,6 +264,62 @@ describe('localMoving on weighted graphs', () => {
 			weightedGraph(['x.md', 'y.md', 'z.md', 'w.md'], [...edges].reverse()),
 		);
 		expect(reversed).toStrictEqual(forward);
+	});
+});
+
+describe('modularity and aggregation', () => {
+	const triangle = (prefix: string): readonly (readonly [string, string, number])[] => [
+		[`${prefix}0.md`, `${prefix}1.md`, 5],
+		[`${prefix}1.md`, `${prefix}2.md`, 5],
+		[`${prefix}0.md`, `${prefix}2.md`, 5],
+	];
+	const bridgedTriangles = weightedGraph(
+		['a0.md', 'a1.md', 'a2.md', 'b0.md', 'b1.md', 'b2.md'],
+		[...triangle('a'), ...triangle('b'), ['a2.md', 'b0.md', 1]],
+	);
+
+	it('scores a two-clique partition above the all-singletons partition', () => {
+		const singletons = new Map([...bridgedTriangles.adjacency.keys()].map((node) => [node, node]));
+		const twoCliques = new Map(
+			[...bridgedTriangles.adjacency.keys()].map((node) => [node, node.startsWith('a') ? 'a0.md' : 'b0.md']),
+		);
+		expect(modularityOf(bridgedTriangles, twoCliques)).toBeGreaterThan(
+			modularityOf(bridgedTriangles, singletons),
+		);
+	});
+
+	it('aggregates a partition into super-nodes whose id is the smallest member path', () => {
+		const partition = new Map(
+			[...bridgedTriangles.adjacency.keys()].map((node) => [node, node.startsWith('a') ? 'a0.md' : 'b0.md']),
+		);
+		const { graph: aggregated, members } = aggregateLevel(bridgedTriangles, partition);
+
+		expect([...members.keys()].sort(compareCodeUnits)).toEqual(['a0.md', 'b0.md']);
+		expect(members.get('a0.md')).toEqual(['a0.md', 'a1.md', 'a2.md']);
+		expect(members.get('b0.md')).toEqual(['b0.md', 'b1.md', 'b2.md']);
+		// Three internal edges of weight 5, member degrees 10 + 10 + 11, and the bridge.
+		expect(aggregated.selfLoop.get('a0.md')).toBe(15);
+		expect(aggregated.degree.get('a0.md')).toBe(31);
+		expect(aggregated.totalWeight).toBe(62);
+		expect(aggregated.adjacency.get('a0.md')).toEqual([{ target: 'b0.md', weight: 1 }]);
+	});
+
+	it('accepts an aggregation level only when it improves modularity', () => {
+		const view = viewOf(ring(200));
+		const level0 = levelZeroOf(view);
+		const level0Labels = localMoving(level0);
+		const finalLabels = new Map([...detectCommunities(view)].map(([note, label]) => [note, `c${label}`]));
+		// A ring needs more than one level: the final partition beats level 0 alone.
+		expect(modularityOf(level0, finalLabels)).toBeGreaterThan(modularityOf(level0, level0Labels));
+	});
+
+	it('exposes a bounded level cap and converges inside it', () => {
+		expect(Number.isInteger(MAX_LOUVAIN_LEVELS)).toBe(true);
+		expect(MAX_LOUVAIN_LEVELS).toBeGreaterThanOrEqual(2);
+		const labels = communitiesOf(ring(1000));
+		const distinct = [...new Set(labels.values())].sort((a, b) => a - b);
+		expect(labels.size).toBe(1000);
+		expect(distinct).toEqual(Array.from({ length: distinct.length }, (_, index) => index));
 	});
 });
 
