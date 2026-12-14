@@ -10,6 +10,7 @@
 import { detectCanvasBlackHoles } from '../core/detection/canvas';
 import { canonicalFindings } from '../core/detection/report';
 import type { DetectionOptions, DetectionReport } from '../core/detection/types';
+import type { AnalysisOptions, AnalysisReport } from '../core/analysis/types';
 import type { IndexState } from '../core/index/indexState';
 import { err, ok, toGraphError, type Result } from '../model/errors';
 import type { NoteFacts } from '../model/noteFacts';
@@ -111,6 +112,20 @@ export class DetectionService extends EventTarget {
 		this.lastReport = finalReport;
 		this.dispatchEvent(new CustomEvent(DETECTION_REPORT_EVENT, { detail: finalReport }));
 		return ok(finalReport);
+	}
+
+	/**
+	 * Index idles, then one whole analysis pass runs - exclusively when the index
+	 * provides the hook - and returns its typed Result. Same route as {@link run},
+	 * without the canvas merge: the analysis report is the worker's own output.
+	 */
+	async analyze(options?: AnalysisOptions): Promise<Result<AnalysisReport>> {
+		await this.deps.index.whenIdle();
+		const analyze = () => this.deps.runner.analyze(options);
+		const analyzed = this.deps.index.runExclusive
+			? await this.deps.index.runExclusive(analyze)
+			: await analyze();
+		return analyzed;
 	}
 
 	/**

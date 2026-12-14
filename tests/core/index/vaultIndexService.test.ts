@@ -325,6 +325,7 @@ describe('VaultIndexService startup reconciliation', () => {
 				stats: () => inline.stats(),
 				applyFacts: (notes) => inline.applyFacts(notes),
 				detect: (options) => inline.detect(options),
+				analyze: (options) => inline.analyze(options),
 				dispose: () => inline.dispose(),
 			};
 			const { service } = createService({ paths, store, runner });
@@ -441,6 +442,7 @@ describe('VaultIndexService invalidation and persistence', () => {
 				stats: () => inline.stats(),
 				applyFacts: (notes) => inline.applyFacts(notes),
 				detect: (options) => inline.detect(options),
+				analyze: (options) => inline.analyze(options),
 				dispose: () => inline.dispose(),
 			};
 			const { service, source } = createService({ runner });
@@ -505,6 +507,7 @@ describe('VaultIndexService invalidation and persistence', () => {
 				stats: () => inline.stats(),
 				applyFacts: (notes) => inline.applyFacts(notes),
 				detect: (options) => inline.detect(options),
+				analyze: (options) => inline.analyze(options),
 				dispose: () => inline.dispose(),
 			};
 			const { service, source } = createService({ paths, runner });
@@ -539,6 +542,7 @@ describe('VaultIndexService invalidation and persistence', () => {
 			stats: () => inline.stats(),
 			applyFacts: (notes) => inline.applyFacts(notes),
 			detect: (options) => inline.detect(options),
+			analyze: (options) => inline.analyze(options),
 			dispose: () => inline.dispose(),
 		};
 		const { service, source } = createService({ paths: ['a.md'], runner });
@@ -648,6 +652,7 @@ describe('VaultIndexService failure recovery', () => {
 				stats: () => inline.stats(),
 				applyFacts: (notes) => inline.applyFacts(notes),
 				detect: (options) => inline.detect(options),
+				analyze: (options) => inline.analyze(options),
 				dispose: () => inline.dispose(),
 			};
 			const { service, source } = createService({ runner });
@@ -681,6 +686,7 @@ describe('VaultIndexService failure recovery', () => {
 				stats: () => inline.stats(),
 				applyFacts: (notes) => inline.applyFacts(notes),
 				detect: (options) => inline.detect(options),
+				analyze: (options) => inline.analyze(options),
 				dispose: () => inline.dispose(),
 			};
 			const { service, source } = createService({ runner });
@@ -716,6 +722,7 @@ describe('VaultIndexService failure recovery', () => {
 				stats: () => inline.stats(),
 				applyFacts: (notes) => inline.applyFacts(notes),
 				detect: (options) => inline.detect(options),
+				analyze: (options) => inline.analyze(options),
 				dispose: () => inline.dispose(),
 			};
 			const created = createService({ paths, runner });
@@ -782,6 +789,7 @@ describe('VaultIndexService failure recovery', () => {
 				stats: () => inline.stats(),
 				applyFacts: (notes) => inline.applyFacts(notes),
 				detect: (options) => inline.detect(options),
+				analyze: (options) => inline.analyze(options),
 				dispose: () => inline.dispose(),
 			};
 			const { service, source } = createService({ runner });
@@ -874,6 +882,7 @@ describe('VaultIndexService whenIdle', () => {
 			stats: () => inline.stats(),
 			applyFacts: (notes) => inline.applyFacts(notes),
 			detect: (options) => inline.detect(options),
+			analyze: (options) => inline.analyze(options),
 			dispose: () => inline.dispose(),
 		};
 		return { runner, gates };

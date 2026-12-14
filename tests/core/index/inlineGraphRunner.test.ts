@@ -35,6 +35,7 @@ const workerRunner = (): GraphRunner => ({
 	stats: () => Promise.resolve(ok(emptyStats)),
 	applyFacts: vi.fn(() => Promise.resolve(ok(emptyStats))),
 	detect: vi.fn(() => new InlineGraphRunner().detect()),
+	analyze: vi.fn(() => new InlineGraphRunner().analyze()),
 	dispose: () => {
 		// no-op double
 	},

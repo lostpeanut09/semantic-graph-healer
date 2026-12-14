@@ -3,6 +3,7 @@
  * Result<DetectionReport>, never the worker protocol. A host rejection (dispose,
  * worker error) becomes a typed vault error instead of a throw.
  */
+import type { AnalysisOptions, AnalysisReport } from '../core/analysis/types';
 import type { DetectionOptions, DetectionReport } from '../core/detection/types';
 import { err, ok, toGraphError, type GraphError, type Result } from '../model/errors';
 import type { NoteFacts } from '../model/noteFacts';
@@ -38,6 +39,10 @@ export class WorkerGraphRunner implements GraphRunner {
 		return this.runDetect({ kind: 'detect', payload: { options: options ?? {} } });
 	}
 
+	analyze(options?: AnalysisOptions): Promise<Result<AnalysisReport>> {
+		return this.runAnalyze({ kind: 'analyze', payload: { options: options ?? {} } });
+	}
+
 	dispose(): void {
 		this.host.dispose();
 	}
@@ -67,5 +72,14 @@ export class WorkerGraphRunner implements GraphRunner {
 		if (parsed.kind === 'detected') return ok(parsed.report);
 		if (parsed.kind === 'error') return err(parsed.error);
 		return err({ kind: 'vault', message: 'unexpected stats response' });
+	}
+
+	private async runAnalyze(request: WorkerRequestInput): Promise<Result<AnalysisReport>> {
+		const response = await this.request(request);
+		if (!response.ok) return response;
+		const parsed = response.value;
+		if (parsed.kind === 'analyzed') return ok(parsed.report);
+		if (parsed.kind === 'error') return err(parsed.error);
+		return err({ kind: 'vault', message: 'unexpected non-analysis response' });
 	}
 }

@@ -291,7 +291,7 @@ export function parseWorkerResponse(raw: unknown): Result<ParsedResponse, GraphE
 		if (!parsed.success) {
 			return err({ kind: 'parse', path: 'worker:response', issues: issuesOf(parsed.error) });
 		}
-		return ok({ id, kind: 'analyzed', report: parsed.data as AnalysisReport });
+		return ok({ id, kind: 'analyzed', report: parsed.data });
 	}
 	if (!error) return parseFailure('worker:response', 'error response requires an error message');
 	return ok({ id, kind: 'error', error: { kind: 'vault', message: error.message } });

@@ -1,3 +1,4 @@
+import type { AnalysisOptions, AnalysisReport } from '../core/analysis/types';
 import type { DetectionOptions, DetectionReport } from '../core/detection/types';
 import type { Result } from '../model/errors';
 import type { TypedEdge } from '../model/graph';
@@ -26,5 +27,7 @@ export interface GraphRunner {
 	stats(): Promise<Result<GraphStats>>;
 	applyFacts(notes: readonly NoteFacts[]): Promise<Result<GraphStats>>;
 	detect(options?: DetectionOptions): Promise<Result<DetectionReport>>;
+	/** Runs the whole evidence pass over the current graph, on the same route as detect. */
+	analyze(options?: AnalysisOptions): Promise<Result<AnalysisReport>>;
 	dispose(): void;
 }
