@@ -13,7 +13,7 @@
     "lint": "eslint .",
     "knip": "knip --production",
     "test": "vitest run",
-    "test:coverage": "vitest run --coverage",
+    "test:coverage": "vitest run --coverage --exclude tests/bench/**",
     "test:scale": "vitest run --mode scale --no-file-parallelism tests/bench/indexPipeline.bench.test.ts tests/bench/detection.bench.test.ts tests/bench/analysis.bench.test.ts",
     "version:check": "node -e \"const v=require('./manifest.json').version;console.log('manifest',v);\""
   },
