@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { buildDirectedCsr } from '../../../src/core/analysis/csr';
+import { buildDirectedCsr, buildUndirectedCsr } from '../../../src/core/analysis/csr';
+import type { UndirectedProjection } from '../../../src/core/analysis/projection';
 import { createGraphView, type GraphView } from '../../../src/core/detection/graphView';
 import { compareCodeUnits } from '../../../src/core/detection/id';
 import type { TypedEdge } from '../../../src/model/graph';
@@ -108,5 +109,29 @@ describe('buildDirectedCsr', () => {
 		expect(Array.from(forward.offsets)).toEqual(Array.from(backward.offsets));
 		expect(Array.from(forward.targets)).toEqual(Array.from(backward.targets));
 		expect(Array.from(forward.outDegree)).toEqual(Array.from(backward.outDegree));
+	});
+});
+
+describe('buildUndirectedCsr', () => {
+	it('never fabricates an edge to node 0 for an out-of-view projection neighbour', () => {
+		const graph = viewOf([edge('a.md', 'b.md')]);
+		// A caller-supplied projection is an arbitrary input: its degree says two
+		// neighbours for a.md but one of them is not a note of this view.
+		const projection: UndirectedProjection = {
+			adjacency: new Map([
+				['a.md', ['b.md', 'ghost.md']],
+				['b.md', ['a.md']],
+			]),
+			degree: new Map([
+				['a.md', 2],
+				['b.md', 1],
+			]),
+			edgeCount: 1,
+		};
+		const csr = buildUndirectedCsr(graph, projection);
+		const a = csr.index.get('a.md')!;
+		const slice = Array.from(csr.targets.subarray(csr.offsets[a], csr.offsets[a + 1]));
+		expect(slice).toEqual([csr.index.get('b.md')]);
+		expect(csr.outDegree[a]).toBe(1);
 	});
 });

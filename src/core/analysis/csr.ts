@@ -77,17 +77,20 @@ export function buildUndirectedCsr(graph: GraphView, projection?: UndirectedProj
 	const outDegree = new Int32Array(n);
 	const offsets = new Int32Array(n + 1);
 	for (let v = 0; v < n; v++) {
-		const degree = projected.degree.get(paths[v]!) ?? 0;
-		outDegree[v] = degree;
-		offsets[v + 1] = offsets[v]! + degree;
+		// Count resolvable neighbours first, exactly like buildDirectedCsr: an
+		// out-of-view neighbour in a caller-supplied projection must shrink the
+		// slice, never leave a default 0 (an edge to the first note) inside it.
+		let count = 0;
+		for (const neighbour of projected.adjacency.get(paths[v]!) ?? []) {
+			if (index.has(neighbour)) count += 1;
+		}
+		outDegree[v] = count;
+		offsets[v + 1] = offsets[v]! + count;
 	}
 
 	const targets = new Int32Array(offsets[n]!);
 	for (let v = 0; v < n; v++) {
 		let cursor = offsets[v]!;
-		// The projection only ever holds notes of this view, so every neighbour
-		// resolves; the explicit skip mirrors buildDirectedCsr rather than
-		// fabricating an edge to position 0 if that promise ever broke.
 		for (const neighbour of projected.adjacency.get(paths[v]!) ?? []) {
 			const position = index.get(neighbour);
 			if (position === undefined) continue;
