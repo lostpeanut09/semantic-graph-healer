@@ -2,10 +2,17 @@
  * Co-citation: notes sharing inbound sources. Pair accumulation over each
  * source's sorted targets, guarded against hubs, capped per note and ordered
  * through the HTR helper (ANL-04).
+ *
+ * Pair accumulation costs `sum d(S)^2` over sources, bounded by the hub guard,
+ * instead of the unbounded `sum deg(p)` a per-note recomputation would walk on
+ * a hub. Each unordered pair is scored once per shared source and stored in
+ * both directions, so every note's row lists its own partners (T-06-10).
  */
-import { DEFAULT_ANALYSIS_CONSTANTS, type AnalysisConstants } from './constants';
+import { round3 } from '../detection/constants';
+import { compareCodeUnits } from '../detection/id';
 import type { GraphView } from '../detection/graphView';
-import type { RankingLookup } from './ranking';
+import { DEFAULT_ANALYSIS_CONSTANTS, type AnalysisConstants } from './constants';
+import { rankCandidates, type Candidate, type RankingLookup } from './ranking';
 
 /** One co-cited partner: its path and the number of sources shared with the note. */
 export interface CocitationPartner {
@@ -20,14 +27,63 @@ export interface CocitationRecord {
 	readonly maxScore: number;
 }
 
-/** Accumulates shared-source pairs and converts them into ranked, capped records. */
+/**
+ * Accumulates shared-source pairs in one pass over the sorted notes - sources
+ * above the hub guard or with fewer than two targets contribute nothing, and
+ * unresolved targets are already absent from the view - then converts the
+ * accumulator into records: floor by minScore, normalize by the largest
+ * surviving score, rank through `rankCandidates` (so HTR, not the raw count,
+ * decides order), cap per note, and drop empty rows. Records come out sorted by
+ * path, so insertion order never changes the list.
+ */
 export function computeCocitation(
 	graph: GraphView,
 	lookup: RankingLookup,
 	constants: AnalysisConstants = DEFAULT_ANALYSIS_CONSTANTS,
 ): CocitationRecord[] {
-	void graph;
-	void lookup;
-	void constants;
-	return [];
+	const pairs = new Map<string, Map<string, number>>();
+	const increment = (note: string, partner: string): void => {
+		let partners = pairs.get(note);
+		if (partners === undefined) {
+			partners = new Map();
+			pairs.set(note, partners);
+		}
+		partners.set(partner, (partners.get(partner) ?? 0) + 1);
+	};
+	for (const source of graph.sortedNotes) {
+		const targets = graph.out(source);
+		const degree = targets.length;
+		if (degree < 2 || degree > constants.cocitationHubGuard) continue;
+		for (let i = 0; i < degree; i++) {
+			for (let j = i + 1; j < degree; j++) {
+				// Sorted targets: targets[i] < targets[j] in code units, so the
+				// unordered pair is enumerated exactly once per source.
+				increment(targets[i]!, targets[j]!);
+				increment(targets[j]!, targets[i]!);
+			}
+		}
+	}
+
+	const records: CocitationRecord[] = [];
+	for (const [path, byPartner] of pairs) {
+		const kept = new Map(
+			[...byPartner].filter(([, score]) => score >= constants.cocitationMinScore),
+		);
+		if (kept.size === 0) continue;
+		let maxScore = 0;
+		for (const score of kept.values()) maxScore = Math.max(maxScore, score);
+		const candidates: Candidate[] = [...kept].map(([partner, score]) => ({
+			path: partner,
+			similarity: maxScore > 0 ? score / maxScore : 0,
+		}));
+		const ranked = rankCandidates(candidates, lookup).slice(0, constants.cocitationPairCap);
+		const partners = ranked.map((row) => ({
+			path: row.path,
+			score: round3(kept.get(row.path) ?? 0),
+		}));
+		let cappedMax = 0;
+		for (const partner of partners) cappedMax = Math.max(cappedMax, partner.score);
+		records.push({ path, partners, maxScore: cappedMax });
+	}
+	return records.sort((a, b) => compareCodeUnits(a.path, b.path));
 }
