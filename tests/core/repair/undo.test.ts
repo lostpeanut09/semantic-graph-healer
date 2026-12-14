@@ -243,15 +243,25 @@ describe('executor queue ownership', () => {
 				steps: [{ kind: 'append-link', file: 'B.md', linktext: 'C' }],
 			});
 			const undoing = executor.undo('batch-earlier');
-			await vi.waitFor(() => expect(fixture.writeLog()).toEqual(['start:B.md']));
+			await vi.waitFor(() => expect(fixture.writeLog().slice(-1)).toEqual(['start:B.md']));
 
 			release();
 			const [executed, undone] = await Promise.all([executing, undoing]);
 
 			expect(executed.ok).toBe(true);
 			expect(undone.ok).toBe(true);
-			const log = fixture.writeLog();
-			expect(log).toEqual(['start:B.md', 'end:B.md', 'start:C.md', 'end:C.md', 'start:A.md', 'end:A.md']);
+			expect(fixture.writeLog()).toEqual([
+				'start:A.md',
+				'end:A.md',
+				'start:C.md',
+				'end:C.md',
+				'start:B.md',
+				'end:B.md',
+				'start:C.md',
+				'end:C.md',
+				'start:A.md',
+				'end:A.md',
+			]);
 		} finally {
 			release();
 		}

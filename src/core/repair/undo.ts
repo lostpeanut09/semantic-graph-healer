@@ -4,37 +4,326 @@
  * Queue contract: call only from inside the repair queue. `executor.undo` and
  * `executor.recover` are the only entries - this module never enqueues, so an
  * undo issued while a repair runs waits for it instead of deadlocking.
+ *
+ * This module also owns the one verified write shape and the callback-scoped
+ * re-entrancy guard. The primitive is shared by forward writes, rollbacks and
+ * restores; it lives here because the executor already depends on this module
+ * for undo/recover, and the reverse import would be a cycle.
  */
 import { err, type Result } from '../../model/errors';
 import type {
 	BatchReport,
+	FileReport,
 	HistoryPort,
+	MementoBatch,
+	MementoFile,
 	MementoPort,
 	RepairError,
 	RepairVault,
 	UndoReport,
 } from './repairPlan';
 
-/** What an undo needs; deliberately no queue - the executor is the only entry. */
+/** Thrown inside a `vault.process` callback: the file changed since it was read. */
+export class PreStateMismatch extends Error {
+	constructor(readonly path: string) {
+		super(`${path} changed since it was read`);
+		this.name = 'PreStateMismatch';
+	}
+}
+
+/** Thrown inside a `vault.process` callback: the reason for the repair no longer holds. */
+export class SemanticConflict extends Error {
+	constructor(
+		readonly path: string,
+		message: string,
+	) {
+		super(message);
+		this.name = 'SemanticConflict';
+	}
+}
+
+/**
+ * Scopes the re-entrancy guard to the synchronous `vault.process` callback: a
+ * repair started from inside that window would await the queue it already holds
+ * and deadlock, so it is refused. A caller outside the window simply queues.
+ */
+export class WriteGuard {
+	private depth = 0;
+
+	get active(): boolean {
+		return this.depth > 0;
+	}
+
+	run<T>(fn: () => T): T {
+		this.depth += 1;
+		try {
+			return fn();
+		} finally {
+			this.depth -= 1;
+		}
+	}
+}
+
+/**
+ * The one verified write shape shared by forward writes, rollbacks and undo:
+ * `vault.process`, throwing inside the callback before any write on a pre-state
+ * mismatch or a failed semantic check, then re-checking what was written.
+ */
+export async function writeGuarded(
+	guard: WriteGuard | undefined,
+	vault: RepairVault,
+	path: string,
+	expected: string,
+	next: string,
+	semanticCheckFails?: (data: string) => boolean,
+): Promise<void> {
+	const written = await vault.process(path, (data) => {
+		const run = () => {
+			if (data !== expected) throw new PreStateMismatch(path);
+			if (semanticCheckFails?.(data) === true) {
+				throw new SemanticConflict(path, `the basis for repairing ${path} no longer holds`);
+			}
+			return next;
+		};
+		return guard === undefined ? run() : guard.run(run);
+	});
+	if (written !== next) throw new PreStateMismatch(path);
+}
+
+/** A human-readable message for any thrown value without leaking an exception shape. */
+export function messageOf(cause: unknown): string {
+	return cause instanceof Error ? cause.message : String(cause);
+}
+
+/** What an undo or recovery needs; deliberately no queue - the executor is the only entry. */
 export interface UndoDeps {
 	readonly memento: MementoPort;
 	readonly vault: RepairVault;
 	readonly history?: HistoryPort;
 	readonly now?: () => number;
 	readonly log?: (message: string) => void;
+	readonly guard?: WriteGuard;
 }
 
-/** Restores one applied batch atomically; a second undo explains itself. */
+/**
+ * Atomically restores one applied batch: classify every file against its
+ * before/after image, refuse all-or-none on any conflict, restore in reverse
+ * order through the same verified write shape, and mark the batch `undone` only
+ * after every restore verified. Enters no queue itself - `executor.undo` is the
+ * single entry - and a second undo writes nothing.
+ */
 export async function undoBatch(
 	batchId: string,
-	_deps: UndoDeps,
+	deps: UndoDeps,
 ): Promise<Result<UndoReport, RepairError>> {
-	return err({ kind: 'not_applied', batchId, message: 'undo is not implemented yet' });
+	const batch = await deps.memento.load(batchId);
+	if (batch === null) {
+		return err({ kind: 'not_applied', batchId, message: `no repair batch ${batchId} is recorded` });
+	}
+	if (batch.state === 'undone') {
+		return err({
+			kind: 'already_undone',
+			batchId,
+			message: `batch ${batchId} is already undone; nothing was written`,
+		});
+	}
+	if (batch.state !== 'applied') {
+		return err({
+			kind: 'not_applied',
+			batchId,
+			message: `batch ${batchId} is ${batch.state}, not applied - nothing to undo`,
+		});
+	}
+
+	const classified: {
+		file: MementoFile;
+		classification: 'already-restored' | 'restorable' | 'conflict';
+	}[] = [];
+	try {
+		for (const file of batch.files) {
+			const current = await deps.vault.read(file.path);
+			classified.push({
+				file,
+				classification:
+					current === file.before
+						? 'already-restored'
+						: current === file.after
+							? 'restorable'
+							: 'conflict',
+			});
+		}
+	} catch (cause) {
+		return err({ kind: 'vault', message: `undo could not read the batch files: ${messageOf(cause)}` });
+	}
+	const conflicts = classified.filter((entry) => entry.classification === 'conflict');
+	if (conflicts.length > 0) {
+		const report: UndoReport = {
+			batchId,
+			state: 'applied',
+			files: classified.map((entry) => ({
+				path: entry.file.path,
+				outcome: entry.classification === 'conflict' ? 'conflict' : 'not-written',
+			})),
+			message: 'undo refused: some files changed after the repair',
+		};
+		return err({
+			kind: 'conflict',
+			batchId,
+			report,
+			message: `undo refused: ${conflicts.map((entry) => entry.file.path).join(', ')} changed after the repair`,
+		});
+	}
+
+	const order = [...classified].reverse();
+	const reports: FileReport[] = [];
+	for (const [position, entry] of order.entries()) {
+		if (entry.classification === 'already-restored') {
+			reports.push({ path: entry.file.path, outcome: 'already-restored' });
+			continue;
+		}
+		try {
+			await writeGuarded(deps.guard, deps.vault, entry.file.path, entry.file.after, entry.file.before);
+			reports.push({ path: entry.file.path, outcome: 'restored' });
+		} catch (cause) {
+			reports.push({ path: entry.file.path, outcome: 'conflict', message: messageOf(cause) });
+			const untouched = order
+				.slice(position + 1)
+				.map((rest): FileReport => ({ path: rest.file.path, outcome: 'not-written' }));
+			const report: UndoReport = {
+				batchId,
+				state: 'applied',
+				files: [...reports, ...untouched],
+				message: 'undo stopped after a failed restore; the batch stays applied',
+			};
+			return err({
+				kind: 'partial',
+				batchId,
+				report,
+				message: `undo could not restore ${entry.file.path}: ${messageOf(cause)}`,
+			});
+		}
+	}
+
+	await deps.memento.markUndone(batchId);
+	const report: UndoReport = { batchId, state: 'undone', files: [...reports].reverse() };
+	deps.history?.record({
+		batchId,
+		state: 'undone',
+		at: deps.now?.() ?? Date.now(),
+		reason: batch.reason,
+		files: report.files,
+	});
+	deps.log?.(`repair ${batchId}: undone`);
+	return { ok: true, value: report };
 }
 
-/** Finishes or rolls back every batch a crash left `prepared`. */
+/** How one journaled file looks now, by exact content against its images. */
+type RecoveryClassification = 'applied' | 'not-applied' | 'conflict';
+
+/** One file's crash classification plus why it could not be read, if it could not. */
+interface ClassifiedFile {
+	readonly file: MementoFile;
+	readonly classification: RecoveryClassification;
+	readonly message?: string;
+}
+
+/**
+ * Finishes or rolls back every batch a crash left `prepared`, one batch at a
+ * time: classify each file by exact content (after -> applied, before ->
+ * not-applied, anything else -> conflict), then
+ * - all applied: mark the batch applied;
+ * - none applied and no conflict: mark it rolled-back (nothing was written);
+ * - otherwise: mark it partial, keeping applied files and never writing a file
+ *   whose content matches neither image.
+ *
+ * Enters no queue itself - `executor.recover` is the single entry.
+ */
 export async function recoverPreparedBatches(
-	_deps: UndoDeps,
+	deps: UndoDeps,
 ): Promise<Result<readonly BatchReport[], RepairError>> {
-	return { ok: true, value: [] };
+	let prepared: readonly MementoBatch[];
+	try {
+		prepared = await deps.memento.scanPrepared();
+	} catch (cause) {
+		return err({
+			kind: 'vault',
+			message: `recovery could not scan the journal: ${messageOf(cause)}`,
+		});
+	}
+	const reports: BatchReport[] = [];
+	for (const batch of prepared) {
+		reports.push(await recoverBatch(batch, deps));
+	}
+	return { ok: true, value: reports };
+}
+
+/** Classifies and persists one prepared batch; never writes a conflicted file. */
+async function recoverBatch(batch: MementoBatch, deps: UndoDeps): Promise<BatchReport> {
+	const classified: ClassifiedFile[] = [];
+	for (const file of batch.files) {
+		try {
+			const current = await deps.vault.read(file.path);
+			classified.push({
+				file,
+				classification:
+					current === file.after
+						? 'applied'
+						: current === file.before
+							? 'not-applied'
+							: 'conflict',
+			});
+		} catch (cause) {
+			// Unreadable is not restorable: report it, never write it.
+			classified.push({ file, classification: 'conflict', message: messageOf(cause) });
+		}
+	}
+	const applied = classified.filter((entry) => entry.classification === 'applied');
+	const conflicts = classified.filter((entry) => entry.classification === 'conflict');
+
+	let report: BatchReport;
+	if (conflicts.length === 0 && applied.length === classified.length) {
+		report = {
+			batchId: batch.batchId,
+			state: 'applied',
+			files: classified.map((entry) => ({ path: entry.file.path, outcome: 'written' })),
+		};
+		await deps.memento.markApplied(batch.batchId);
+	} else if (conflicts.length === 0 && applied.length === 0) {
+		report = {
+			batchId: batch.batchId,
+			state: 'rolled-back',
+			files: classified.map((entry) => ({
+				path: entry.file.path,
+				outcome: 'already-restored',
+			})),
+		};
+		await deps.memento.markRolledBack(batch.batchId, report);
+	} else {
+		report = {
+			batchId: batch.batchId,
+			state: 'partial',
+			files: classified.map((entry) => ({
+				path: entry.file.path,
+				outcome:
+					entry.classification === 'applied'
+						? 'written'
+						: entry.classification === 'not-applied'
+							? 'already-restored'
+							: 'conflict',
+				...(entry.message === undefined ? {} : { message: entry.message }),
+			})),
+			message: 'crash recovery: the batch mixes applied, untouched and conflicted files',
+		};
+		await deps.memento.markPartial(batch.batchId, report);
+	}
+	deps.history?.record({
+		batchId: batch.batchId,
+		state: report.state,
+		at: deps.now?.() ?? Date.now(),
+		reason: batch.reason,
+		files: report.files,
+		message: report.message,
+	});
+	deps.log?.(`repair ${batch.batchId}: recovered ${report.state}`);
+	return report;
 }

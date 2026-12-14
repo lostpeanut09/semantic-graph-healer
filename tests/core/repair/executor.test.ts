@@ -6,7 +6,8 @@ import { VaultIndexService } from '../../../src/core/index/vaultIndexService';
 import { fnv1aHex } from '../../../src/model/hash';
 import { err } from '../../../src/model/errors';
 import type { TypedEdge } from '../../../src/model/graph';
-import { RepairExecutor, WriteGuard } from '../../../src/core/repair/executor';
+import { RepairExecutor } from '../../../src/core/repair/executor';
+import { WriteGuard } from '../../../src/core/repair/undo';
 import { planForSuggestion } from '../../../src/core/repair/planner';
 import {
 	MEMENTO_SCHEMA_VERSION,
@@ -93,7 +94,7 @@ function createHarness(options: { guard?: WriteGuard } = {}) {
 
 /** Fails the test instead of hanging forever when a lock is nested. */
 async function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
-	let timer: ReturnType<typeof setTimeout> | undefined;
+	let timer: number | undefined;
 	try {
 		return await Promise.race([
 			work,
