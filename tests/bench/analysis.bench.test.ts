@@ -40,6 +40,22 @@ const ANALYSIS_BUDGET_MS: Readonly<Record<number, number>> = {
 	100_000: 196_800,
 };
 
+/**
+ * The default suite runs this bench beside 80+ other files, so wall-clock
+ * budgets calibrated in a serialized run are not reproducible there (the 10k
+ * median already moved from 3530 to 6803 ms under contention). The calibrated
+ * absolute budgets gate `npm run test:scale` (serialized); the parallel suite
+ * keeps a contention ceiling so a real multi-fold regression still fails
+ * instead of a scheduling hiccup.
+ */
+const PARALLEL_CONTENTION_FACTOR = 3;
+
+/** The budget enforced in the mode this run is in. */
+function budgetFor(scale: number): number {
+	const calibrated = ANALYSIS_BUDGET_MS[scale] ?? Number.POSITIVE_INFINITY;
+	return SCALE_MODE ? calibrated : calibrated * PARALLEL_CONTENTION_FACTOR;
+}
+
 /** Upserts per applyDelta: the index pass's own batch size, so the bench builds like production. */
 const BATCH_SIZE = 500;
 
@@ -85,7 +101,7 @@ describe('analysis scale', () => {
 					expect(analyzeInState(state, { now: FIXED_NOW })).toBe(report);
 				}
 				const measured = median(runs);
-				const budget = ANALYSIS_BUDGET_MS[scale] ?? Number.POSITIVE_INFINITY;
+				const budget = budgetFor(scale);
 				const message =
 					`${scale} notes: analyze [${runs.map((ms) => ms.toFixed(1)).join(', ')}] ms, ` +
 					`median ${measured.toFixed(1)} ms (budget ${budget})`;
