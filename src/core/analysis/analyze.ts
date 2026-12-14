@@ -157,13 +157,18 @@ export function runAnalysis(input: AnalysisInput): AnalysisReport {
 	const authorities = topAuthorities(csr, rank, constants.pageRank.authorityShare, constants.roundTo);
 
 	// Centrality runs once per pass: one undirected projection, one CSR, one
-	// plan and one sorted pivot set feeding both kernels (T-06-04).
+	// plan and one sorted pivot set feeding both kernels (T-06-04). The guard
+	// measures the projection the BFS actually walks: for one-way links that is
+	// twice the directed ratio, so passing the directed density would make the
+	// guard up to 2x less sensitive than its threshold implies.
 	const notes = csr.paths.length;
 	const projection = projectUndirected(graph);
+	const undirectedDensity =
+		notes > 1 ? projection.edgeCount / ((notes * (notes - 1)) / 2) : 0;
 	const plan = resolveCentralityPlan(
 		notes,
 		projection.edgeCount,
-		densityRatioOf(notes, graph.logicalEdgeCount),
+		undirectedDensity,
 		constants,
 	);
 	const pivots = selectPivots(notes, plan.pivots, constants.pivotSeed);

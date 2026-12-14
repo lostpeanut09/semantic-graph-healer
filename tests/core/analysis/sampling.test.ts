@@ -180,15 +180,15 @@ describe('resolveCentralityPlan', () => {
 
 describe('centrality in the analysis report', () => {
 	it('carries one finite centrality record per note and the method in the summary', () => {
-		// A 20-note ring stays under the density guard, so the exact pass runs.
-		const ring = Array.from({ length: 20 }, (_, position) =>
-			edge(`n${position}.md`, `n${(position + 1) % 20}.md`),
+		// A 40-note ring: undirected density 40/780 stays under the guard, so the exact pass runs.
+		const ring = Array.from({ length: 40 }, (_, position) =>
+			edge(`n${position}.md`, `n${(position + 1) % 40}.md`),
 		);
 		const entries = ring.map(
 			(record): readonly [string, readonly TypedEdge[]] => [record.source, [record]],
 		);
 		const report = analyzeInState(stateWith(entries), { now: 1 });
-		expect(report.centrality).toHaveLength(20);
+		expect(report.centrality).toHaveLength(40);
 		for (const record of report.centrality) {
 			expect(Number.isFinite(record.betweenness)).toBe(true);
 			expect(Number.isFinite(record.closenessHarmonic)).toBe(true);
@@ -196,6 +196,20 @@ describe('centrality in the analysis report', () => {
 		// A ring is vertex-transitive: every note carries the same scores.
 		expect(new Set(report.centrality.map((record) => record.betweenness)).size).toBe(1);
 		expect(report.summary.betweennessMethod).toBe('exact');
+	});
+
+	it('guards on the undirected density the BFS actually walks', () => {
+		// A one-way 20-note ring: directed density 20/380 = 0.053, but the BFS runs
+		// over the undirected projection, 20/190 = 0.105 - above the guard.
+		const ring = Array.from({ length: 20 }, (_, position) =>
+			edge(`n${position}.md`, `n${(position + 1) % 20}.md`),
+		);
+		const entries = ring.map(
+			(record): readonly [string, readonly TypedEdge[]] => [record.source, [record]],
+		);
+		const report = analyzeInState(stateWith(entries), { now: 1 });
+		expect(report.summary.betweennessMethod).toBe('skipped-dense');
+		for (const record of report.centrality) expect(record.betweenness).toBe(0);
 	});
 
 	it('tags the dense guard as skipped-dense with zeroed records', () => {
