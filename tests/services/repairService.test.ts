@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { SerialQueue } from '../../src/infra/serialQueue';
 import { RepairExecutor } from '../../src/core/repair/executor';
 import { planForSuggestion } from '../../src/core/repair/planner';
+import { normalizePair } from '../../src/core/repair/ignore';
 import { fnv1aHex } from '../../src/model/hash';
 import {
 	MEMENTO_SCHEMA_VERSION,
@@ -100,11 +101,19 @@ function createHarness(options: HarnessOptions = {}) {
 		now: () => 42,
 	});
 	const ignored = new Set<string>();
+	const pairKey = (a: string, b: string): string | null => {
+		const normalized = normalizePair(a, b);
+		return normalized.ok ? normalized.value : null;
+	};
 	const ignore = {
 		add: vi.fn(async (a: string, b: string) => {
-			ignored.add(`${a}|${b}`);
+			const key = pairKey(a, b);
+			if (key !== null) ignored.add(key);
 		}),
-		has: (a: string, b: string) => ignored.has(`${a}|${b}`),
+		has: (a: string, b: string) => {
+			const key = pairKey(a, b);
+			return key !== null && ignored.has(key);
+		},
 	};
 	const edges = vi.fn((_path: string): readonly TypedEdge[] => []);
 	const whenIdle = vi.fn(async () => undefined);

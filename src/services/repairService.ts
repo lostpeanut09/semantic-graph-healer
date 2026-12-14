@@ -11,7 +11,7 @@
  */
 import type { Suggestion } from '../core/detection/types';
 import type { RepairExecutor } from '../core/repair/executor';
-import type { IgnoreError } from '../core/repair/ignore';
+import { normalizePair, type IgnoreError } from '../core/repair/ignore';
 import type {
 	BatchReport,
 	HistoryEntry,
@@ -66,39 +66,171 @@ export interface RepairHistory {
 	readonly persisted: readonly MementoBatch[];
 }
 
+/**
+ * Orchestrates the repair write path without ever writing itself:
+ * - `review` turns a suggestion into a validated plan preview (zero writes);
+ * - `apply` requires the modal's token, waits for the index to idle once and
+ *   delegates the whole batch to the executor's queue;
+ * - `undo`, `recover`, `ignorePair` and `history` expose the rest of the loop.
+ */
 export class RepairService extends EventTarget {
 	constructor(private readonly deps: RepairServiceDeps) {
 		super();
 	}
 
+	private clock(): number {
+		return this.deps.now?.() ?? Date.now();
+	}
+
+	/**
+	 * A vault-flavoured RepairError from any thrown value. `toGraphError` always
+	 * yields the vault variant at runtime; the union is narrowed so the message
+	 * is read without a cast.
+	 */
+	private vaultError(cause: unknown): { kind: 'vault'; message: string } {
+		const error = toGraphError(cause);
+		if (error.kind === 'vault') return { kind: 'vault', message: error.message };
+		return { kind: 'vault', message: `${error.kind}: ${error.path}` };
+	}
+
+	/**
+	 * Validates one suggestion into a plan without writing anything. When the
+	 * caller supplies the current file list, a plan that targets a vanished note
+	 * is a typed `not_found` instead of a modal for a stale path (T-07-16).
+	 */
 	async review(suggestion: Suggestion): Promise<Result<RepairPlan, RepairError>> {
-		return this.deps.planner(suggestion, { edges: this.deps.edges });
+		const planned = await this.deps.planner(suggestion, { edges: this.deps.edges });
+		if (!planned.ok) return planned;
+		if (this.deps.files !== undefined) {
+			const known = new Set(this.deps.files());
+			const missing = planned.value.steps.find((step) => !known.has(step.file));
+			if (missing !== undefined) {
+				return {
+					ok: false,
+					error: {
+						kind: 'not_found',
+						path: missing.file,
+						message: `the plan targets ${missing.file}, which is no longer in the vault`,
+					},
+				};
+			}
+		}
+		return planned;
 	}
 
-	async apply(plan: RepairPlan, _token: ConfirmationToken): Promise<Result<BatchReport, RepairError>> {
-		return {
-			ok: true,
-			value: { batchId: plan.batchId, planId: plan.id, state: 'applied', files: [] },
-		};
+	/**
+	 * Applies one plan only with the confirmation token the modal produces. The
+	 * token is checked before the index or the queue is touched, so a bypass
+	 * performs no write at all (T-07-14); the index idles once and is never held
+	 * exclusively across the executor call.
+	 */
+	async apply(
+		plan: RepairPlan,
+		token: ConfirmationToken,
+	): Promise<Result<BatchReport, RepairError>> {
+		if (token?.confirmedByUser !== true) {
+			return {
+				ok: false,
+				error: {
+					kind: 'confirmation_required',
+					planId: plan.id,
+					message: 'a repair needs the confirmation token from the modal',
+				},
+			};
+		}
+		this.deps.log?.(`repair ${plan.batchId}: applying ${plan.steps.length} step(s)`);
+		try {
+			// The index settles before the plan is executed; the repair queue is the
+			// only write lock, so no exclusive section is taken around the batch.
+			await this.deps.index.whenIdle();
+			const applied = await this.deps.executor.execute(plan);
+			if (!applied.ok) {
+				if ('report' in applied.error) this.publish(applied.error.report);
+				return applied;
+			}
+			this.publish(applied.value);
+			return applied;
+		} catch (cause) {
+			// A vault rejection is a typed Result at this boundary, never a throw.
+			return { ok: false, error: this.vaultError(cause) };
+		}
 	}
 
+	/** Undoes one applied batch through the executor's queue; a second undo explains itself. */
 	async undo(batchId: string): Promise<Result<UndoReport, RepairError>> {
-		return { ok: true, value: { batchId, state: 'undone', files: [] } };
+		try {
+			const undone = await this.deps.executor.undo(batchId);
+			if (undone.ok) this.publish(undone.value);
+			return undone;
+		} catch (cause) {
+			return { ok: false, error: this.vaultError(cause) };
+		}
 	}
 
-	async ignorePair(_a: string, _b: string): Promise<Result<void, IgnorePairFailure>> {
-		return { ok: true, value: undefined };
+	/**
+	 * Persists one ignored pair through the injected store. The pair is
+	 * canonicalized first, so a self pair or empty path is a typed rejection and
+	 * the store is never touched.
+	 */
+	async ignorePair(a: string, b: string): Promise<Result<void, IgnorePairFailure>> {
+		const normalized = normalizePair(a, b);
+		if (!normalized.ok) return { ok: false, error: normalized.error };
+		try {
+			await this.deps.ignore.add(a, b);
+			return { ok: true, value: undefined };
+		} catch (cause) {
+			return { ok: false, error: this.vaultError(cause) };
+		}
 	}
 
-	isIgnoredPair(_a: string, _b: string): boolean {
-		return false;
+	/** Whether the pair was permanently ignored (canonical undirected match). */
+	isIgnoredPair(a: string, b: string): boolean {
+		return this.deps.ignore.has(a, b);
 	}
 
+	/**
+	 * The history surface as data for the later dashboard: this session's
+	 * entries plus the persisted journal record behind each one. A batch whose
+	 * record was evicted is simply absent from `persisted`.
+	 */
 	async history(): Promise<RepairHistory> {
-		return { at: this.deps.now?.() ?? Date.now(), session: this.deps.history.list(), persisted: [] };
+		const session = this.deps.history.list();
+		const persisted: MementoBatch[] = [];
+		const seen = new Set<string>();
+		for (const entry of session) {
+			if (seen.has(entry.batchId)) continue;
+			seen.add(entry.batchId);
+			const batch = await this.deps.memento.load(entry.batchId);
+			if (batch !== null) persisted.push(batch);
+		}
+		return { at: this.clock(), session, persisted };
 	}
 
+	/**
+	 * Classifies every batch a crash left `prepared` through the executor. A
+	 * mixed or conflicted batch is published so the caller can surface it - the
+	 * service never silently marks one applied.
+	 */
 	async recover(): Promise<Result<readonly BatchReport[], RepairError>> {
-		return { ok: true, value: [] };
+		try {
+			const recovered = await this.deps.executor.recover();
+			if (!recovered.ok) return recovered;
+			for (const report of recovered.value) {
+				if (
+					report.state === 'partial' ||
+					report.files.some((file) => file.outcome === 'conflict')
+				) {
+					this.publish(report);
+				}
+			}
+			return recovered;
+		} catch (cause) {
+			return { ok: false, error: this.vaultError(cause) };
+		}
+	}
+
+	/** Publishes one batch report app-wide; the detail is the same report the caller gets. */
+	private publish(report: BatchReport): void {
+		this.dispatchEvent(new CustomEvent(REPAIR_REPORT_EVENT, { detail: report }));
 	}
 }
