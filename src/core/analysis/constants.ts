@@ -35,6 +35,10 @@ export interface AnalysisConstants {
 	};
 	/** Decimals kept when a score crosses a record boundary. */
 	readonly roundTo: number;
+	/** Distance-2 expansion hub guard: a neighbour above this degree is not expanded (T-06-13). */
+	readonly predictionHubGuard: number;
+	/** Candidate cap after ordering by (common-neighbour count desc, path asc). */
+	readonly predictionMaxScored: number;
 	/** Co-citation source hub guard: a source with more out-links contributes no pairs (T-06-10). */
 	readonly cocitationHubGuard: number;
 	/** Co-citation partner cap per note, applied after ranking. */
@@ -61,6 +65,8 @@ export const DEFAULT_ANALYSIS_CONSTANTS: AnalysisConstants = Object.freeze({
 		errorDelta: 0.05,
 	}),
 	roundTo: 3,
+	predictionHubGuard: 500,
+	predictionMaxScored: 200,
 	cocitationHubGuard: 50,
 	cocitationPairCap: 50,
 	cocitationMinScore: 1,
