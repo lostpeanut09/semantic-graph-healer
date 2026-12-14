@@ -234,7 +234,16 @@ describe('analysisReportSchema centrality mirror', () => {
 		similarities: [],
 		predictions: [],
 		mocSuggestions: [],
-		truncated: false,
+		truncated: {
+			authorities: false,
+			centrality: false,
+			clustering: false,
+			cocitation: false,
+			mocSuggestions: false,
+			predictions: false,
+			similarities: false,
+			metrics: false,
+		},
 	};
 
 	it('accepts a report with centrality records and the betweenness method', () => {

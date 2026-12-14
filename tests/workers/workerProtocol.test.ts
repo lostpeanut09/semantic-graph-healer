@@ -106,7 +106,16 @@ const analysisReport: AnalysisReport = {
 			},
 		},
 	],
-	truncated: false,
+	truncated: {
+		authorities: false,
+		centrality: false,
+		clustering: false,
+		cocitation: false,
+		mocSuggestions: false,
+		predictions: false,
+		similarities: false,
+		metrics: false,
+	},
 };
 
 describe('worker protocol schemas', () => {

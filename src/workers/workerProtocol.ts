@@ -226,7 +226,9 @@ export const analysisReportSchema = z.object({
 	similarities: z.array(similarityRecordSchema),
 	predictions: z.array(predictionRecordSchema),
 	mocSuggestions: z.array(mocSuggestionSchema),
-	truncated: z.boolean(),
+	// One flag per transport list; a partial record is valid (only the lists that
+	// were actually bounded need a flag), but every value must be a boolean.
+	truncated: z.record(z.string(), z.boolean()),
 });
 
 /** The request envelope; `payload` is validated per kind below. */

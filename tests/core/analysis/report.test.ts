@@ -75,7 +75,7 @@ describe('truncateByBudget', () => {
 		expect(truncateByBudget(rows, 3, rankOf)).toEqual({ rows, truncated: false });
 	});
 
-	it('drops the lowest-ranked row and keeps the ranked order', () => {
+	it('drops the lowest-ranked row and keeps the survivors in list order', () => {
 		const rows = [
 			{ score: 1, path: 'b' },
 			{ score: 3, path: 'a' },
@@ -83,7 +83,8 @@ describe('truncateByBudget', () => {
 			{ score: 2, path: 'c' },
 		];
 		const result = truncateByBudget(rows, 3, rankOf);
-		expect(result.rows.map((row) => row.path)).toEqual(['a', 'c', 'b']);
+		// d (score 0) is dropped; the survivors keep the order they arrived in.
+		expect(result.rows.map((row) => row.path)).toEqual(['b', 'a', 'c']);
 		expect(result.truncated).toBe(true);
 	});
 

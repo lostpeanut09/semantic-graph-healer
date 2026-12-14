@@ -71,6 +71,23 @@ export interface PredictionRecord {
 	readonly candidates: readonly PredictionCandidate[];
 }
 
+/**
+ * Transport row budgets, one per report list: the bound a per-note cap cannot
+ * provide, applied once at assembly. Every list is truncated by the same
+ * `(score desc, path asc)` rule, and the metric records have their own budget
+ * because they are one record per note, not one per candidate (A8, T-06-23).
+ */
+export interface TransportBudgets {
+	readonly authorities: number;
+	readonly centrality: number;
+	readonly clustering: number;
+	readonly cocitation: number;
+	readonly mocSuggestions: number;
+	readonly predictions: number;
+	readonly similarities: number;
+	readonly metrics: number;
+}
+
 /** One analysis pass rolled up: counters, density band and how the rank vector was produced. */
 export interface AnalysisSummary {
 	readonly notes: number;
@@ -87,7 +104,7 @@ export interface AnalysisSummary {
 
 /**
  * One whole analysis pass as plain data: the summary, the authority cut, the
- * per-note metric records and whether any list was truncated.
+ * per-note metric records and one truncation flag per list.
  *
  * Later plans extend this with their own lists (centrality, clustering,
  * co-citation, similarities, predictions, MOC suggestions); nothing is
@@ -104,7 +121,8 @@ export interface AnalysisReport {
 	readonly predictions: readonly PredictionRecord[];
 	/** One create-moc suggestion per 5+ member community; Phase 08 executes them. */
 	readonly mocSuggestions: readonly MocSuggestion[];
-	readonly truncated: boolean;
+	/** One flag per transport list: true only when that list's budget dropped rows. */
+	readonly truncated: Readonly<Record<string, boolean>>;
 }
 
 /** Damping is a probability: the clamp range is part of the contract, not a tunable. */

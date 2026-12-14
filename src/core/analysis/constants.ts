@@ -3,6 +3,7 @@
  * injected through function arguments - no algorithm module imports a number
  * directly (the same rule the detection core follows).
  */
+import type { TransportBudgets } from './types';
 
 /** Every tunable number the analysis kernels read; injected, never imported as a literal. */
 export interface AnalysisConstants {
@@ -89,4 +90,20 @@ export const DEFAULT_ANALYSIS_CONSTANTS: AnalysisConstants = Object.freeze({
 	cocitationMinScore: 1,
 	mocMinMembers: 5,
 	mocMemberCap: 500,
+});
+
+/**
+ * The shipped transport budgets (A8): 200k rows for every per-note record list,
+ * 10k MOC suggestions (one per qualifying community) and 100k metric records
+ * (one per note). The per-note caps bound one row; only these bound the report.
+ */
+export const DEFAULT_TRANSPORT_BUDGETS: TransportBudgets = Object.freeze({
+	authorities: 200_000,
+	centrality: 200_000,
+	clustering: 200_000,
+	cocitation: 200_000,
+	mocSuggestions: 10_000,
+	predictions: 200_000,
+	similarities: 200_000,
+	metrics: 100_000,
 });

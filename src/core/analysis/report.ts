@@ -10,6 +10,7 @@ import { compareCodeUnits } from '../detection/id';
 import { computeMetrics, type AnalysisValues } from '../detection/metrics';
 import type { CentralityStats } from './betweenness';
 import type { CocitationRecord } from './cocitation';
+import { DEFAULT_TRANSPORT_BUDGETS } from './constants';
 import type { MocSuggestion } from './moc';
 import type { ClusteringCoefficients, TriangleStats } from './triangles';
 import type {
@@ -21,6 +22,7 @@ import type {
 	PageRankMethod,
 	PredictionRecord,
 	SimilarityRecord,
+	TransportBudgets,
 } from './types';
 
 /** Everything the report is assembled from: the graph, its partition, the rank vector and centrality. */
@@ -44,21 +46,39 @@ export interface AssembleAnalysisReportInput {
 	readonly predictions: readonly PredictionRecord[];
 	/** MOC rows as the suggester produced them; re-sorted and rounded here. */
 	readonly mocSuggestions: readonly MocSuggestion[];
+	/** Transport row budgets; the shipped defaults when omitted. */
+	readonly budgets?: TransportBudgets;
 	readonly now: number;
 }
 
+/** Hostile input is not a score: a non-finite rank coerces to 0, like every other kernel. */
+function finiteScore(value: number): number {
+	return Number.isFinite(value) ? value : 0;
+}
+
 /**
- * Truncates one list to its transport budget. The selection order is the
- * one documented order - `(score desc, path asc)` - so the same input always
- * drops the same rows (T-06-24), and the flag is true only when rows were
- * actually dropped.
+ * Truncates one list to its transport budget. The selection order is the one
+ * documented order - `(score desc, path asc)` - so the same input always drops
+ * the same rows (T-06-24); the surviving rows keep the list's own order, and
+ * the flag is true only when rows were actually dropped.
  */
 export function truncateByBudget<T>(
 	rows: readonly T[],
-	_budget: number,
-	_rankOf: (row: T) => { score: number; path: string },
+	budget: number,
+	rankOf: (row: T) => { score: number; path: string },
 ): { rows: readonly T[]; truncated: boolean } {
-	return { rows, truncated: false };
+	const limit = Number.isFinite(budget) && budget > 0 ? Math.floor(budget) : 0;
+	if (rows.length <= limit) return { rows: [...rows], truncated: false };
+	const ranked = rows
+		.map((row, index) => ({ index, ...rankOf(row) }))
+		.sort(
+			(a, b) =>
+				finiteScore(b.score) - finiteScore(a.score) ||
+				compareCodeUnits(a.path, b.path) ||
+				a.index - b.index,
+		);
+	const kept = new Set(ranked.slice(0, limit).map((entry) => entry.index));
+	return { rows: rows.filter((_, index) => kept.has(index)), truncated: true };
 }
 
 /** Score-descending, path-ascending authority order - the cut is never re-sorted elsewhere. */
@@ -71,11 +91,13 @@ function rankAuthorities(authorities: readonly AuthorityRecord[]): AuthorityReco
 /**
  * Assembles the canonical report: rounds every score at the record boundary,
  * sorts the authority cut, fills the summary (the density band from the exact
- * ratio, never the rounded one), mirrors centrality into the metric records
- * and emits one centrality record per note in path order.
+ * ratio, never the rounded one), mirrors centrality into the metric records,
+ * emits one centrality record per note and then applies one transport row
+ * budget per list - the only truncation point in the pass (T-06-23).
  */
 export function assembleAnalysisReport(input: AssembleAnalysisReportInput): AnalysisReport {
 	const { graph, communities, rank, centrality, triangles, clustering, method, now } = input;
+	const budgets = input.budgets ?? DEFAULT_TRANSPORT_BUDGETS;
 	const notes = graph.sortedNotes.length;
 	const logicalEdges = graph.logicalEdgeCount;
 	const analysisValues = new Map<string, AnalysisValues>();
@@ -129,22 +151,70 @@ export function assembleAnalysisReport(input: AssembleAnalysisReportInput): Anal
 		edges: logicalEdges,
 		density: densityOf(notes, logicalEdges),
 		densityBand: densityBandFor(densityRatioOf(notes, logicalEdges)).id,
+		// The cut's full size: the summary rolls up the graph, while
+		// `truncated.authorities` says what the transport budget dropped.
 		authorityCount: authorities.length,
 		pageRankMethod: method,
 		betweennessMethod: centrality.method,
 		clusteringGlobal: round3(clustering.globalCoefficient),
 		generatedAt: now,
 	};
+	// One budget per list, applied after every per-note cap: a cap bounds one
+	// row, the budget bounds the report (A8, Pitfall 6). Each list ranks by the
+	// score it is already ordered by - the record's own headline value.
+	const authorityCut = truncateByBudget(authorities, budgets.authorities, (row) => ({
+		score: row.score,
+		path: row.path,
+	}));
+	const centralityCut = truncateByBudget(centralityRecords, budgets.centrality, (row) => ({
+		score: row.betweenness,
+		path: row.path,
+	}));
+	const clusteringCut = truncateByBudget(clusteringRecords, budgets.clustering, (row) => ({
+		score: row.local,
+		path: row.path,
+	}));
+	const cocitationCut = truncateByBudget(
+		[...input.cocitation].sort((a, b) => compareCodeUnits(a.path, b.path)),
+		budgets.cocitation,
+		(row) => ({ score: row.maxScore, path: row.path }),
+	);
+	const similarityCut = truncateByBudget(similarityRows, budgets.similarities, (row) => ({
+		score: row.partners[0]?.score ?? 0,
+		path: row.path,
+	}));
+	const predictionCut = truncateByBudget(predictionRows, budgets.predictions, (row) => ({
+		score: row.candidates[0]?.blended ?? 0,
+		path: row.path,
+	}));
+	const mocCut = truncateByBudget(mocRows, budgets.mocSuggestions, (row) => ({
+		score: row.score,
+		path: row.suggestedTitle,
+	}));
+	const metricsCut = truncateByBudget(
+		computeMetrics(graph, communities, analysisValues),
+		budgets.metrics,
+		(row) => ({ score: row.pageRank ?? row.betweenness ?? row.degree, path: row.path }),
+	);
 	return {
 		summary,
-		authorities,
-		metrics: computeMetrics(graph, communities, analysisValues),
-		centrality: centralityRecords,
-		clustering: clusteringRecords,
-		cocitation: [...input.cocitation].sort((a, b) => compareCodeUnits(a.path, b.path)),
-		similarities: similarityRows,
-		predictions: predictionRows,
-		mocSuggestions: mocRows,
-		truncated: false,
+		authorities: authorityCut.rows,
+		metrics: metricsCut.rows,
+		centrality: centralityCut.rows,
+		clustering: clusteringCut.rows,
+		cocitation: cocitationCut.rows,
+		similarities: similarityCut.rows,
+		predictions: predictionCut.rows,
+		mocSuggestions: mocCut.rows,
+		truncated: {
+			authorities: authorityCut.truncated,
+			centrality: centralityCut.truncated,
+			clustering: clusteringCut.truncated,
+			cocitation: cocitationCut.truncated,
+			mocSuggestions: mocCut.truncated,
+			predictions: predictionCut.truncated,
+			similarities: similarityCut.truncated,
+			metrics: metricsCut.truncated,
+		},
 	};
 }
