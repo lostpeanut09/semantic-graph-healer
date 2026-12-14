@@ -72,7 +72,7 @@ function candidatesFor(
 ): ExpandedCandidate[] {
 	const projection = projectionOf(edges);
 	const neighbours = projection.adjacency.get(note) ?? [];
-	return expandCandidates(neighbours, projection, constants);
+	return expandCandidates(note, neighbours, projection, constants);
 }
 
 /** `count` notes named `prefix00`, `prefix01`, ... zero-padded so code-unit order is numeric. */
@@ -153,7 +153,10 @@ describe('expandCandidates', () => {
 	});
 
 	it('returns an empty array for a note with no second-order candidates', () => {
-		expect(candidatesFor('lonely.md', [], ['lonely.md'])).toEqual([]);
+		const lonely = projectionOf([], ['lonely.md']);
+		expect(
+			expandCandidates('lonely.md', lonely.adjacency.get('lonely.md') ?? [], lonely),
+		).toEqual([]);
 		const triangle = [edge('u.md', 'a.md'), edge('u.md', 'b.md'), edge('a.md', 'b.md')];
 		// Every second-order note of u is already its neighbour in a triangle.
 		expect(candidatesFor('u.md', triangle)).toEqual([]);
