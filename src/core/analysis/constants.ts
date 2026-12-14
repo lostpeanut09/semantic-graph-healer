@@ -35,6 +35,12 @@ export interface AnalysisConstants {
 	};
 	/** Decimals kept when a score crosses a record boundary. */
 	readonly roundTo: number;
+	/** Co-citation source hub guard: a source with more out-links contributes no pairs (T-06-10). */
+	readonly cocitationHubGuard: number;
+	/** Co-citation partner cap per note, applied after ranking. */
+	readonly cocitationPairCap: number;
+	/** Lowest accumulated pair score kept in a record. */
+	readonly cocitationMinScore: number;
 }
 
 /** The shipped defaults: PageRank semantics from networkx plus the project's own guards. */
@@ -55,4 +61,7 @@ export const DEFAULT_ANALYSIS_CONSTANTS: AnalysisConstants = Object.freeze({
 		errorDelta: 0.05,
 	}),
 	roundTo: 3,
+	cocitationHubGuard: 50,
+	cocitationPairCap: 50,
+	cocitationMinScore: 1,
 });
