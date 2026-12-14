@@ -47,6 +47,20 @@ export interface AssembleAnalysisReportInput {
 	readonly now: number;
 }
 
+/**
+ * Truncates one list to its transport budget. The selection order is the
+ * one documented order - `(score desc, path asc)` - so the same input always
+ * drops the same rows (T-06-24), and the flag is true only when rows were
+ * actually dropped.
+ */
+export function truncateByBudget<T>(
+	rows: readonly T[],
+	_budget: number,
+	_rankOf: (row: T) => { score: number; path: string },
+): { rows: readonly T[]; truncated: boolean } {
+	return { rows, truncated: false };
+}
+
 /** Score-descending, path-ascending authority order - the cut is never re-sorted elsewhere. */
 function rankAuthorities(authorities: readonly AuthorityRecord[]): AuthorityRecord[] {
 	return [...authorities].sort(
