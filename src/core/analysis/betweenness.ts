@@ -29,6 +29,8 @@ export interface CentralityStats {
  * loop. `sigma` is a Float64Array on purpose: shortest-path counts multiply and
  * overflow int32 on adversarial diamonds (a chain of 31 diamonds already
  * exceeds 2^31), and an overflowed ratio is NaN, not a slightly wrong score.
+ * Float64 overflows much later, and `shortestPathStats` rescales sigma before
+ * it can reach Infinity.
  */
 export interface BrandesScratch {
 	/** BFS distance per vertex; -1 marks unreached. Reset per pivot. */
@@ -55,6 +57,14 @@ export function createBrandesScratch(n: number): BrandesScratch {
 }
 
 /**
+ * Sigma is rescaled by this factor whenever one path count crosses it. Only the
+ * ratios `sigma[v] / sigma[w]` between adjacent BFS layers are ever consumed,
+ * and a uniform scale factor cancels from every ratio, so the estimator stays
+ * exact while the raw counts stay finite (Float64 overflows near 2^1024).
+ */
+const SIGMA_RESCALE_THRESHOLD = 1e300;
+
+/**
  * One Brandes BFS from `source`: fills `scratch.dist`, `scratch.sigma` and
  * `scratch.delta` in place, then returns the distance sum and the dependency
  * vector.
@@ -63,6 +73,14 @@ export function createBrandesScratch(n: number): BrandesScratch {
  * O(n) per pop). The pivot starts with sigma 1, never 0. Accumulation walks the
  * discovery order backwards and pushes `(sigma[v] / sigma[w]) * (1 + delta[w])`
  * into every predecessor `v` with `dist[v] === dist[w] - 1`.
+ *
+ * Path counts multiply per diamond and would reach Infinity on a long enough
+ * chain, poisoning every later ratio with Infinity * 0 = NaN; whenever one count
+ * crosses {@link SIGMA_RESCALE_THRESHOLD} the whole vector is divided by it,
+ * which leaves every ratio unchanged. That scale can push the earliest layers
+ * below the smallest subnormal, so a zero sigma contributes nothing rather than
+ * dividing by zero, and the `dist[v] >= 0` guard keeps unreached vertices
+ * (dist -1) out of the source's accumulation.
  */
 export function shortestPathStats(
 	csr: Csr,
@@ -91,7 +109,16 @@ export function shortestPathStats(
 				dist[w] = nextDistance;
 				queue[tail++] = w;
 			}
-			if (dist[w] === nextDistance) sigma[w] = sigma[w]! + sigma[v]!;
+			if (dist[w] === nextDistance) {
+				sigma[w] = sigma[w]! + sigma[v]!;
+				// Keep every ratio exact: a uniform divisor cancels from
+				// sigma[v] / sigma[w], and the vector never reaches Infinity.
+				if (sigma[w]! > SIGMA_RESCALE_THRESHOLD) {
+					for (let index = 0; index < sigma.length; index++) {
+						sigma[index] = sigma[index]! / SIGMA_RESCALE_THRESHOLD;
+					}
+				}
+			}
 		}
 	}
 
@@ -102,10 +129,17 @@ export function shortestPathStats(
 
 	for (let position = orderLength - 1; position >= 0; position--) {
 		const w = order[position]!;
-		const coefficient = (1 + delta[w]!) / sigma[w]!;
+		// A rescaled-away sigma is 0: then no shortest path routes through this
+		// vertex at Float64 precision, so it contributes nothing instead of
+		// dividing by zero.
+		const coefficient = sigma[w]! > 0 ? (1 + delta[w]!) / sigma[w]! : 0;
 		for (let edge = csr.offsets[w]!; edge < csr.offsets[w + 1]!; edge++) {
 			const v = csr.targets[edge]!;
-			if (dist[v] === dist[w]! - 1) delta[v] = delta[v]! + sigma[v]! * coefficient;
+			// dist[v] >= 0 matters: on the source (dist 0) the -1 test would
+			// otherwise match unreached vertices, whose sigma is 0.
+			if (dist[v]! >= 0 && dist[v] === dist[w]! - 1) {
+				delta[v] = delta[v]! + sigma[v]! * coefficient;
+			}
 		}
 	}
 

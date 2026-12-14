@@ -90,6 +90,33 @@ describe('brandesBetweenness', () => {
 		const csr = csrOf([edge('a.md', 'b.md')]);
 		expect(Array.from(brandesBetweenness(csr, allPivots(csr)))).toEqual([0, 0]);
 	});
+
+	it('stays finite when the shortest-path counts overflow Float64', () => {
+		// Each diamond doubles the number of shortest paths from the first apex:
+		// 1200 diamonds is 2^1200 paths, far beyond the Float64 range, so the raw
+		// sigma would be Infinity and every ratio Infinity * 0 = NaN. A second
+		// component keeps some vertices unreached from each pivot, which is where
+		// a poisoned coefficient would otherwise leak NaN into their records.
+		const diamonds = 1200;
+		const edges: TypedEdge[] = [];
+		for (let i = 0; i < diamonds; i++) {
+			const top = `d${i}.md`;
+			const left = `l${i}.md`;
+			const right = `r${i}.md`;
+			const bottom = `d${i + 1}.md`;
+			edges.push(edge(top, left), edge(top, right), edge(left, bottom), edge(right, bottom));
+		}
+		edges.push(edge('x.md', 'y.md'));
+		const csr = csrOf(edges);
+		// 1200 diamonds add three notes each (apex, two middles) plus the final apex,
+		// the second component and its two notes.
+		expect(csr.paths.length).toBe(3 * diamonds + 3);
+		const values = brandesBetweenness(csr, allPivots(csr));
+		for (const value of values) {
+			expect(Number.isFinite(value)).toBe(true);
+			expect(value).toBeGreaterThanOrEqual(0);
+		}
+	});
 });
 
 describe('harmonicCloseness', () => {
