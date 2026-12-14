@@ -284,7 +284,12 @@ describe('SemanticGraphHealerPlugin', () => {
 			app.workspace.setLayoutReady__();
 
 			await vi.waitFor(() => expect(notice).toHaveBeenCalled());
-			expect(notice.mock.calls[0]?.[0]).toContain('(1 notes)');
+			// The repair pipeline also notifies (session-only undo without persistence), so the
+			// worker-mode Notice is located by its text instead of assuming it is the first one.
+			const messages = notice.mock.calls.map(([message]) =>
+				typeof message === 'string' ? message : (message.textContent ?? ''),
+			);
+			expect(messages.some((message) => message.includes('(1 notes)'))).toBe(true);
 		});
 
 		it('disposes the worker exactly once through the registered cleanup on unload', async () => {
@@ -399,7 +404,9 @@ describe('SemanticGraphHealerPlugin', () => {
 			await vi.waitFor(() => expect(plugin.repairService).toBeDefined());
 
 			expect(plugin.repairStore).toBeNull();
-			const messages = notice.mock.calls.map(([message]) => String(message));
+			const messages = notice.mock.calls.map(([message]) =>
+				typeof message === 'string' ? message : (message.textContent ?? ''),
+			);
 			expect(messages.some((message) => message.includes('session-only'))).toBe(true);
 		});
 
@@ -429,7 +436,9 @@ describe('SemanticGraphHealerPlugin', () => {
 			app.workspace.setLayoutReady__();
 
 			await vi.waitFor(() => {
-				const messages = notice.mock.calls.map(([message]) => String(message));
+				const messages = notice.mock.calls.map(([message]) =>
+				typeof message === 'string' ? message : (message.textContent ?? ''),
+			);
 				expect(messages.some((message) => message.includes('Repair recovery'))).toBe(true);
 			});
 		});

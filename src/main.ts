@@ -1,7 +1,8 @@
-import { FileSystemAdapter, Notice, Platform, Plugin } from 'obsidian';
+import { FileSystemAdapter, Notice, Platform, Plugin, TFile, parseLinktext } from 'obsidian';
 import { NativeCanvasSource } from './adapters/nativeCanvasSource';
+import { linktextPath, resolveLinkpath } from './adapters/linkPaths';
 import { NativeMetadataSource } from './adapters/nativeMetadataSource';
-import { buildCommands, buildDetectionCommand } from './commands';
+import { buildCommands, buildDetectionCommand, buildRepairCommand } from './commands';
 import {
 	INDEX_PROGRESS_EVENT,
 	INDEX_STATE_EVENT,
@@ -13,19 +14,54 @@ import { InlineGraphRunner } from './core/index/inlineGraphRunner';
 import { routeGraphRunner } from './core/index/thresholds';
 import { VaultIndexService } from './core/index/vaultIndexService';
 import type { DetectionReport } from './core/detection/types';
+import { compareCodeUnits } from './core/detection/id';
+import { DEFAULT_REPAIR_CONSTANTS } from './core/repair/constants';
+import { RepairExecutor } from './core/repair/executor';
+import { IGNORE_MAX_PAIRS, isIgnored, mergePairs, normalizePair } from './core/repair/ignore';
+import {
+	applyBodyLinkEdit,
+	applyBodyLinkRemove,
+	applyFrontmatterLinkEdit,
+	applyFrontmatterLinkInsert,
+	applyFrontmatterLinkRemove,
+	applyFrontmatterValueRewrite,
+} from './core/repair/linkEdit';
+import { planForSuggestion, REPAIR_PLANNERS } from './core/repair/planner';
+import type { MetadataOracle } from './core/repair/tripleRelink';
+import {
+	appendManagedLink,
+	type BatchReport,
+	type MementoPort,
+	type RepairPlan,
+	type RepairStep,
+	type RepairVault,
+} from './core/repair/repairPlan';
 import { openIndexDb, vaultDbName, type IndexStore } from './infra/indexedDbIndex';
 import { LruCache } from './infra/lruCache';
+import { MementoStore, openRepairDb, repairDbName } from './infra/mementoStore';
 import { SerialQueue } from './infra/serialQueue';
 import { WorkerGraphRunner } from './infra/workerGraphRunner';
 import { WorkerHost } from './infra/workerHost';
-import type { TypedEdge } from './model/graph';
+import { mergeEdges, type TypedEdge } from './model/graph';
 import type { GraphRunner } from './ports/graphEngine';
 import { CapabilityMatrix } from './services/capabilityMatrix';
 import { DETECTION_REPORT_EVENT, DetectionService } from './services/detectionService';
 import { KeychainService, migrateApiKeyToKeychain, sanitizeApiKeySecretId } from './services/keychainService';
 import { createPluginLogger, type HealerLogger } from './services/logger';
+import {
+	InMemoryMemento,
+	REPAIR_REPORT_EVENT,
+	RepairService,
+	SessionHistory,
+} from './services/repairService';
 import { SemanticGraphHealerSettingTab } from './settings';
 import { DEFAULT_SETTINGS, parseJsonSafe, settingsSchema, type PluginSettings } from './types';
+import {
+	RepairConfirmationModal,
+	type ConfirmationToken,
+	type RepairSummary,
+	type RepairSummaryFile,
+} from './ui/repairConfirmationModal';
 import { ANALYSIS_WORKER_SOURCE } from './workers/workerSource';
 
 /**
@@ -55,6 +91,13 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 	private detectionService: DetectionService | null = null;
 	private indexCache!: LruCache<string, TypedEdge[]>;
 	private indexQueue!: SerialQueue;
+	// The repair writer queue: separate from indexQueue and the sole owner of repair
+	// writes; the index chain is only awaited, never held across a repair (07-08 lock rule).
+	repairQueue!: SerialQueue;
+	// Public so the lifecycle guard can observe the repair pipeline the plugin owns.
+	repairService!: RepairService;
+	// Kept so onunload closes it only after the last journal write settles.
+	repairStore: MementoStore | null = null;
 	// Kept so onunload can close the connection after the last write settles.
 	private indexStore: IndexStore | null = null;
 	private workerModeNotified = false;
@@ -95,6 +138,9 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 			sizeOf: (edges) => JSON.stringify(edges).length,
 		});
 		this.indexQueue = new SerialQueue();
+		// One queue per subsystem: the repair queue owns every repair write and is
+		// never the index queue (a repair holds the writer for its whole batch).
+		this.repairQueue = new SerialQueue();
 		this.addSettingTab(new SemanticGraphHealerSettingTab(this.app, this, this.keychain));
 		for (const cmd of buildCommands(this.capabilityMatrix)) {
 			this.addCommand(cmd);
@@ -107,6 +153,12 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 					? `Detection: ${result.value.findings.length} findings across ${result.value.graph.nodes} notes`
 					: `Detection failed (${result.error.kind})`;
 			}),
+		);
+		this.addCommand(
+			buildRepairCommand(
+				() => this.reviewRepairSuggestion(),
+				(summary) => new RepairConfirmationModal(this.app).confirm(summary),
+			),
 		);
 		this.app.workspace.onLayoutReady(() => {
 			this.metadataSource.start();
@@ -132,6 +184,29 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 		// Close only after the last write settled: a leaked connection would block the
 		// next session's schema upgrade. close() itself waits for in-flight transactions.
 		void flushed.finally(() => this.indexStore?.close()).catch(() => undefined);
+
+		// The same ordering for the repair journal: every queued journal transition
+		// settles first, then the database closes (T-07-17).
+		let repairFlushed: Promise<void> = Promise.resolve();
+		try {
+			repairFlushed = this.flushRepair();
+		} catch {
+			// A synchronous failure here must not escape the unload hook either.
+		}
+		void repairFlushed.finally(() => this.repairStore?.close()).catch(() => undefined);
+	}
+
+	/**
+	 * Fire-and-forget journal flush: the repair queue is the sole owner of repair
+	 * writes, so its idle promise covers every pending memento transition. Both
+	 * settle paths are observed - a failed write must not block the close.
+	 */
+	private flushRepair(): Promise<void> {
+		const idle = this.repairQueue?.idle() ?? Promise.resolve();
+		return idle.then(
+			() => undefined,
+			() => undefined,
+		);
 	}
 
 	/**
@@ -205,6 +280,10 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 		void this.indexService.start().catch((error: unknown) => {
 			this.logger.error(`Index pass failed: ${error instanceof Error ? error.message : String(error)}`);
 		});
+
+		// The repair pipeline opens its journal beside the index store and recovers a
+		// crashed batch before any repair can be issued.
+		await this.setupRepairPipeline(basePath);
 	}
 
 	/** Republishes the service state app-wide and fires the one-time worker-mode Notice. */
@@ -216,4 +295,287 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 			new Notice(`Index analysis is running in a background worker (${notes} notes)`);
 		}
 	}
+
+	// ---------------------------------------------------------------------------
+	// Repair pipeline: one service surface over the executor's single write path
+	// ---------------------------------------------------------------------------
+
+	/**
+	 * Builds the repair pipeline after the index one: the journal (durable when the
+	 * index is persisted, in memory otherwise), the executor over its own queue,
+	 * the service and the crash recovery. Every collaborator is a real
+	 * implementation; only the edges provider reads the metadata cache.
+	 */
+	private async setupRepairPipeline(basePath: string): Promise<void> {
+		const memento = await this.openRepairJournal(basePath);
+		const history = new SessionHistory();
+		const executor = new RepairExecutor({
+			queue: this.repairQueue,
+			memento,
+			history,
+			vault: this.repairVault(),
+			now: () => Date.now(),
+			log: (message) => this.logger.debug(message),
+		});
+		this.repairService = new RepairService({
+			executor,
+			planner: (suggestion, deps) =>
+				planForSuggestion(suggestion, {}, {
+					vault: this.repairVault(),
+					links: this.repairLinks(),
+					metadata: this.repairMetadata(),
+					edges: deps.edges,
+					constants: DEFAULT_REPAIR_CONSTANTS,
+				}),
+			memento,
+			history,
+			ignore: {
+				add: (a, b) => this.ignorePair(a, b),
+				has: (a, b) => isIgnored(this.settings.repair.ignoredPairs, a, b),
+			},
+			// The one runtime producer of the merged typed-edge store: the conflict
+			// gate reads NativeMetadataSource's edges through the storage merge.
+			edges: (path) => {
+				const result = this.metadataSource.edgesForPath(path);
+				return result.ok ? mergeEdges(result.value, []) : [];
+			},
+			// Only the idle wait: the repair queue owns writes, the index chain is never held.
+			index: { whenIdle: () => this.indexService.whenIdle() },
+			files: () => this.app.vault.getMarkdownFiles().map((file) => file.path),
+			now: () => Date.now(),
+			log: (message) => this.logger.debug(message),
+		});
+		this.repairService.addEventListener(REPAIR_REPORT_EVENT, (event) => {
+			this.app.workspace.trigger(REPAIR_REPORT_EVENT, (event as CustomEvent<BatchReport>).detail);
+		});
+		await this.recoverRepairJournal();
+	}
+
+	/**
+	 * Opens the repair journal beside the index store: the same persistence
+	 * setting gates it. Without a durable journal the service still works through
+	 * the in-memory memento, and the Notice states the consequence - undo becomes
+	 * session-only.
+	 */
+	private async openRepairJournal(basePath: string): Promise<MementoPort> {
+		if (!this.settings.thresholds.persistIndex) {
+			new Notice('Repair history is not persisted; undo is session-only');
+			return new InMemoryMemento();
+		}
+		const store = await openRepairDb(repairDbName(basePath, Platform.isWin), {
+			maxBatches: DEFAULT_REPAIR_CONSTANTS.memento.maxBatches,
+			maxBytes: DEFAULT_REPAIR_CONSTANTS.memento.maxBytes,
+			log: (message) => this.logger.warn(message),
+		});
+		if (store === null) {
+			new Notice('Repair history could not be opened; undo is session-only');
+			return new InMemoryMemento();
+		}
+		this.repairStore = store;
+		return store;
+	}
+
+	/**
+	 * Classifies every batch a crash left prepared and surfaces the outcome: a
+	 * conflicted or mixed batch is a Notice, a degraded database or a dropped
+	 * record is a Notice - never a silent drop.
+	 */
+	private async recoverRepairJournal(): Promise<void> {
+		const recovered = await this.repairService.recover();
+		if (!recovered.ok) {
+			new Notice(`Repair recovery failed (${recovered.error.kind})`);
+			return;
+		}
+		for (const report of recovered.value) {
+			if (report.state === 'partial' || report.files.some((file) => file.outcome === 'conflict')) {
+				new Notice(`Repair recovery: ${report.state} - ${report.message ?? report.batchId}`);
+			}
+		}
+		if (this.repairStore !== null && this.repairStore.status !== 'active') {
+			new Notice('Repair history is unavailable; undo is session-only');
+		}
+		const dropped = this.repairStore?.dropped.length ?? 0;
+		if (dropped > 0) {
+			new Notice(`Repair history: ${dropped} invalid record(s) were dropped`);
+		}
+	}
+
+	/** Merges one canonical pair into the synced ignore list and saves the settings. */
+	private async ignorePair(a: string, b: string): Promise<void> {
+		const normalized = normalizePair(a, b);
+		if (!normalized.ok) {
+			throw new Error(
+				normalized.error.kind === 'self_pair'
+					? `cannot ignore ${normalized.error.path} with itself`
+					: 'cannot ignore an empty path',
+			);
+		}
+		const merged = mergePairs(
+			this.settings.repair.ignoredPairs,
+			[normalized.value],
+			IGNORE_MAX_PAIRS,
+			() => Date.now(),
+		);
+		this.settings = { ...this.settings, repair: { ignoredPairs: merged.pairs } };
+		await this.saveData(this.settings);
+	}
+
+	/**
+	 * The command's review closure: the active note's first repairable finding from
+	 * the last detection report (canonical kind-then-id order), planned into a
+	 * summary plus the apply callback. Null means "nothing to repair" - the command
+	 * says so and opens no modal.
+	 */
+	private async reviewRepairSuggestion(): Promise<{
+		summary: RepairSummary;
+		apply: (token: ConfirmationToken) => Promise<string>;
+	} | null> {
+		const report = this.detectionService?.getLastReport() ?? null;
+		if (report === null || this.repairService === undefined) return null;
+		const active = this.app.workspace.getActiveFile();
+		if (active === null) return null;
+		const supported = new Set(REPAIR_PLANNERS.map((planner) => planner.kind));
+		const finding = report.findings
+			.filter(
+				(candidate) =>
+					candidate.notes.includes(active.path) && supported.has(candidate.suggestion.kind),
+			)
+			.sort(
+				(a, b) =>
+					compareCodeUnits(a.suggestion.kind, b.suggestion.kind) || compareCodeUnits(a.id, b.id),
+			)[0];
+		if (finding === undefined) return null;
+		const planned = await this.repairService.review(finding.suggestion);
+		if (!planned.ok) {
+			this.logger.debug(`repair review rejected ${finding.suggestion.kind}: ${planned.error.kind}`);
+			return null;
+		}
+		const plan = planned.value;
+		const summary = await this.summarizePlan(plan);
+		return {
+			summary,
+			apply: async (token) => {
+				const applied = await this.repairService.apply(plan, token);
+				if (applied.ok) {
+					return `Repair ${applied.value.state}: ${applied.value.files.length} file(s)`;
+				}
+				return `Repair failed (${applied.error.kind})`;
+			},
+		};
+	}
+
+	/** The modal's preview: per-file before/after line counts and one count per step kind. */
+	private async summarizePlan(plan: RepairPlan): Promise<RepairSummary> {
+		const files: RepairSummaryFile[] = [];
+		for (const step of plan.steps) {
+			const before = await this.readNote(step.file);
+			files.push({
+				path: step.file,
+				kind: step.kind,
+				beforeLines: lineCount(before),
+				afterLines: lineCount(previewAfter(step, before)),
+				destructive: plan.reason.destructive === true,
+			});
+		}
+		const countsByKind: Record<string, number> = {};
+		for (const step of plan.steps) {
+			countsByKind[step.kind] = (countsByKind[step.kind] ?? 0) + 1;
+		}
+		return { title: `Repair: ${plan.reason.suggestionKind}`, files, countsByKind };
+	}
+
+	/** Current note content for the preview; a vanished or unreadable note previews as empty. */
+	private async readNote(path: string): Promise<string> {
+		const file = this.app.vault.getFileByPath(path);
+		if (file === null) return '';
+		try {
+			return await this.app.vault.read(file);
+		} catch {
+			return '';
+		}
+	}
+
+	/** The vault as the executor's port: `process` is the only write primitive. */
+	private repairVault(): RepairVault {
+		const vault = this.app.vault;
+		const requireFile = (path: string) => {
+			const file = vault.getFileByPath(path);
+			if (file === null) throw new Error(`no file at ${path}`);
+			return file;
+		};
+		return {
+			getFile: (path) => vault.getFileByPath(path),
+			read: (path) => vault.read(requireFile(path)),
+			process: (path, fn) => vault.process(requireFile(path), fn),
+		};
+	}
+
+	/** Obsidian's own link primitives behind the planner's resolver port (D-07). */
+	private repairLinks(): {
+		parseLinktext(link: string): { path: string; subpath: string };
+		linktextPath(link: string): string;
+		resolveLinkpath(linkpath: string, sourcePath: string): string | null;
+		fileToLinktext(targetPath: string, sourcePath: string): string;
+	} {
+		return {
+			parseLinktext: (link) => parseLinktext(link),
+			linktextPath: (link) => linktextPath(link),
+			resolveLinkpath: (linkpath, sourcePath) =>
+				resolveLinkpath(this.app.metadataCache, linkpath, sourcePath)?.path ?? null,
+			fileToLinktext: (targetPath, sourcePath) => {
+				const target = this.app.vault.getAbstractFileByPath(targetPath);
+				return target instanceof TFile
+					? this.app.metadataCache.fileToLinktext(target, sourcePath)
+					: targetPath;
+			},
+		};
+	}
+
+	/** The metadata cache behind the planner's oracle port. */
+	private repairMetadata(): MetadataOracle {
+		return {
+			getFileCache: (path) => {
+				const file = this.app.vault.getAbstractFileByPath(path);
+				return file instanceof TFile ? this.app.metadataCache.getFileCache(file) : null;
+			},
+		};
+	}
+}
+
+/** Line count of one note image; the confirmation summary's only unit. */
+function lineCount(content: string): number {
+	return content.split('\n').length;
+}
+
+/**
+ * The after-image of one step for the confirmation preview, computed with the
+ * exact primitives the executor uses. The switch mirrors the executor's step
+ * dispatch: a new step kind fails typecheck here instead of previewing nothing.
+ */
+function previewAfter(step: RepairStep, before: string): string {
+	switch (step.kind) {
+		case 'append-link':
+			return appendManagedLink(before, step.linktext);
+		case 'frontmatter-link-edit':
+			return orSame(applyFrontmatterLinkEdit(before, {}, step.from, step.to), before);
+		case 'frontmatter-link-insert':
+			return orSame(applyFrontmatterLinkInsert(before, {}, step.key, step.linktext), before);
+		case 'body-link-edit':
+			return orSame(applyBodyLinkEdit(before, step.from, step.to), before);
+		case 'frontmatter-value-rewrite':
+			return orSame(applyFrontmatterValueRewrite(before, {}, step.key, step.from, step.to), before);
+		case 'frontmatter-link-remove':
+			return orSame(applyFrontmatterLinkRemove(before, {}, step.key, step.linktext), before);
+		case 'body-link-remove':
+			return orSame(applyBodyLinkRemove(before, step.linktext), before);
+		default: {
+			const unhandled: never = step;
+			return unhandled;
+		}
+	}
+}
+
+/** A preview that cannot apply keeps the pre-image: the modal shows "no change", never a guess. */
+function orSame(result: { ok: true; value: string } | { ok: false }, before: string): string {
+	return result.ok ? result.value : before;
 }

@@ -18,6 +18,7 @@ import type {
 	HistoryPort,
 	MementoBatch,
 	MementoPort,
+	MementoState,
 	RepairError,
 	RepairPlan,
 	UndoReport,
@@ -64,6 +65,72 @@ export interface RepairHistory {
 	readonly at: number;
 	readonly session: readonly HistoryEntry[];
 	readonly persisted: readonly MementoBatch[];
+}
+
+/** Session-only history entries kept before the oldest are dropped. */
+const SESSION_HISTORY_LIMIT = 100;
+
+/**
+ * The journal used when persistence is off or its database could not open: the
+ * same port, a Map instead of IndexedDB. Undo still works for this session, but
+ * nothing survives a reload - the caller's Notice says exactly that.
+ */
+export class InMemoryMemento implements MementoPort {
+	private readonly batches = new Map<string, MementoBatch>();
+
+	async prepare(batch: MementoBatch): Promise<void> {
+		this.batches.set(batch.batchId, { ...batch, files: [...batch.files] });
+	}
+
+	async markApplied(batchId: string): Promise<void> {
+		this.transition(batchId, 'applied');
+	}
+
+	async markUndone(batchId: string): Promise<void> {
+		this.transition(batchId, 'undone');
+	}
+
+	async markRolledBack(batchId: string, report: BatchReport): Promise<void> {
+		this.transition(batchId, 'rolled-back', report.message);
+	}
+
+	async markPartial(batchId: string, report: BatchReport): Promise<void> {
+		this.transition(batchId, 'partial', report.message);
+	}
+
+	async scanPrepared(): Promise<readonly MementoBatch[]> {
+		return [...this.batches.values()].filter((batch) => batch.state === 'prepared');
+	}
+
+	async load(batchId: string): Promise<MementoBatch | null> {
+		return this.batches.get(batchId) ?? null;
+	}
+
+	/** A record that is no longer held is a no-op: the vault write already happened. */
+	private transition(batchId: string, state: MementoState, lastError?: string): void {
+		const batch = this.batches.get(batchId);
+		if (batch === undefined) return;
+		this.batches.set(batchId, {
+			...batch,
+			state,
+			lastAccessedAt: Date.now(),
+			...(lastError === undefined ? {} : { lastError }),
+		});
+	}
+}
+
+/** Session history for the history surface; the journal is the durable half. */
+export class SessionHistory implements HistoryPort {
+	private readonly entries: HistoryEntry[] = [];
+
+	record(entry: HistoryEntry): void {
+		this.entries.push(entry);
+		if (this.entries.length > SESSION_HISTORY_LIMIT) this.entries.shift();
+	}
+
+	list(): readonly HistoryEntry[] {
+		return this.entries;
+	}
 }
 
 /**
