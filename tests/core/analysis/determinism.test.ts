@@ -7,7 +7,7 @@
  * iteration order, float accumulation order or an unseeded sampler), so this
  * file compares the full report object with toStrictEqual rather than a field.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { resolveCentralityPlan, selectPivots } from '../../../src/core/analysis/betweenness';
 import { DEFAULT_ANALYSIS_CONSTANTS, type AnalysisConstants } from '../../../src/core/analysis/constants';
 import { projectUndirected } from '../../../src/core/analysis/projection';
@@ -26,6 +26,10 @@ import { generateSyntheticVault } from '../../fixtures/syntheticVault';
 
 /** The injected clock: every report timestamp is pinned, so only real differences remain. */
 const FIXED_NOW = Date.parse('2026-12-13T12:00:00.000Z');
+
+// The 1000-note exact centrality pass is seconds under plain runs and several
+// times that under coverage instrumentation: the default 5 s cap is too tight.
+vi.setConfig({ testTimeout: 60_000 });
 
 /** One note entry as the fixture emits it. */
 type Entry = readonly [string, readonly TypedEdge[]];
