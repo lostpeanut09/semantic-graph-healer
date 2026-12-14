@@ -61,14 +61,40 @@ export interface AnalysisReport {
 	readonly truncated: boolean;
 }
 
-/** RED stub: returns the raw caller values, trusting the payload. */
+/** Damping is a probability: the clamp range is part of the contract, not a tunable. */
+const DAMPING_RANGE = { min: 0, max: 1 } as const;
+
+/** Iteration cap bounds: at least one pass, never an unbounded payload value. */
+const MAX_ITERATIONS_RANGE = { min: 1, max: 1000 } as const;
+
+/** Clamps one numeric option into `[min, max]`; a non-finite value falls back to the default. */
+function clampOption(value: number | undefined, fallback: number, min: number, max: number): number {
+	if (value === undefined || !Number.isFinite(value)) return fallback;
+	return Math.min(max, Math.max(min, value));
+}
+
+/**
+ * Merges caller options over the injected constants and clamps every numeric
+ * field into its documented range - a damping of 2 becomes 1, a negative
+ * iteration cap becomes 1 - so no kernel ever reads an unbounded payload value.
+ */
 export function resolveAnalysisOptions(
 	options: AnalysisOptions | undefined,
 	constants: AnalysisConstants = DEFAULT_ANALYSIS_CONSTANTS,
 ): ResolvedAnalysisOptions {
 	return {
-		pageRankDamping: options?.pageRankDamping ?? constants.pageRank.damping,
-		pageRankMaxIterations: options?.pageRankMaxIterations ?? constants.pageRank.maxIterations,
+		pageRankDamping: clampOption(
+			options?.pageRankDamping,
+			constants.pageRank.damping,
+			DAMPING_RANGE.min,
+			DAMPING_RANGE.max,
+		),
+		pageRankMaxIterations: clampOption(
+			options?.pageRankMaxIterations,
+			constants.pageRank.maxIterations,
+			MAX_ITERATIONS_RANGE.min,
+			MAX_ITERATIONS_RANGE.max,
+		),
 		now: options?.now ?? Date.now(),
 	};
 }

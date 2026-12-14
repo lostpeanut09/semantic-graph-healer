@@ -36,17 +36,20 @@ export function computeMetrics(
 	communities: ReadonlyMap<string, number>,
 	analysisValues?: ReadonlyMap<string, AnalysisValues>,
 ): TopologicalMetricRecord[] {
-	// RED stub: the analysis values are accepted but never spread into the record.
-	void analysisValues;
 	return graph.sortedNotes.map((path) => {
 		const inDegree = graph.inDegree(path);
 		const outDegree = graph.outDegree(path);
+		const values = analysisValues?.get(path);
 		return {
 			path,
 			inDegree,
 			outDegree,
 			degree: inDegree + outDegree,
 			community: communities.get(path) ?? null,
+			// A kernel fills only what it computed: absent values leave the record at
+			// exactly the five required keys instead of adding undefined fields.
+			...(values?.pageRank !== undefined ? { pageRank: values.pageRank } : {}),
+			...(values?.betweenness !== undefined ? { betweenness: values.betweenness } : {}),
 		};
 	});
 }

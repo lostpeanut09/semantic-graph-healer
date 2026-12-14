@@ -175,6 +175,12 @@ export function handleRequest(state: AnalysisState, request: ParsedRequest): Par
 			return { id: request.id, kind: 'ok', stats: applyFactsToState(state, request.payload.notes) };
 		case 'detect':
 			return { id: request.id, kind: 'detected', report: detectInState(state, request.payload.options) };
+		case 'analyze':
+			return {
+				id: request.id,
+				kind: 'analyzed',
+				report: analyzeInState(state, request.payload.options),
+			};
 		default: {
 			// Unreachable for a validated request; kept so an unvalidated caller fails typed.
 			const impossible = request as { id: number; kind: string };

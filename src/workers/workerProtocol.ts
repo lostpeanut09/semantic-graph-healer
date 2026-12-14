@@ -13,7 +13,7 @@ import { typedEdgeSchema } from '../model/schemas';
 import type { GraphDelta, GraphStats } from '../ports/graphEngine';
 
 /** Protocol version shared by the host and the analysis worker; bump on any message-shape change. */
-export const WORKER_PROTOCOL_VERSION = 2;
+export const WORKER_PROTOCOL_VERSION = 3;
 
 /** One note's full edge contribution; the path is the note being (re)indexed. */
 export const noteDeltaSchema = z.object({ path: z.string(), edges: z.array(typedEdgeSchema) });
@@ -63,11 +63,12 @@ export const detectionOptionsSchema = z.object({
 	lastMetadataEventAt: z.optional(z.nullable(z.number())),
 });
 
-/** RED stub: accepts anything; the real option fields land with the analyze kind. */
-export const analysisOptionsSchema = z.object({});
-
-/** RED stub: accepts anything; the real report mirror lands with the analyzed kind. */
-export const analysisReportSchema = z.object({});
+/** Every AnalysisOptions field, each optional; mirrors the analysis contract. */
+export const analysisOptionsSchema = z.object({
+	pageRankDamping: z.optional(z.number()),
+	pageRankMaxIterations: z.optional(z.number()),
+	now: z.optional(z.number()),
+});
 
 /** One finding as data: stable id, kind, confidence, affected notes, explanation, repair. */
 const findingSchema = z.object({
@@ -128,34 +129,56 @@ export const detectionReportSchema = z.object({
 	detectorErrors: z.array(z.object({ detector: z.string(), message: z.string() })),
 });
 
+/**
+ * A complete analysis report crossing back to the host: the summary, the
+ * authority cut, the metric records and the truncation flag, field for field
+ * (T-06-28: a spoofed or half-formed report must never resolve a caller).
+ */
+export const analysisReportSchema = z.object({
+	summary: z.object({
+		notes: z.number(),
+		edges: z.number(),
+		density: z.number(),
+		densityBand: z.string(),
+		authorityCount: z.number(),
+		pageRankMethod: z.enum(['power-iteration', 'degree-fallback']),
+		generatedAt: z.number(),
+	}),
+	authorities: z.array(z.object({ path: z.string(), score: z.number(), rank: z.number() })),
+	metrics: z.array(metricRecordSchema),
+	truncated: z.boolean(),
+});
+
 /** The request envelope; `payload` is validated per kind below. */
 export const workerRequestSchema = z.object({
 	id: z.number(),
-	kind: z.enum(['ping', 'apply', 'stats', 'facts', 'detect']),
+	kind: z.enum(['ping', 'apply', 'stats', 'facts', 'detect', 'analyze']),
 	payload: z.optional(z.unknown()),
 });
 
-/** The response envelope; `stats`/`report`/`error` are required per kind below. */
+/** The response envelope; `stats`/`report`/`error` are validated per kind below. */
 export const workerResponseSchema = z.object({
 	id: z.number(),
-	kind: z.enum(['ok', 'detected', 'error']),
+	kind: z.enum(['ok', 'detected', 'analyzed', 'error']),
 	stats: z.optional(graphStatsSchema),
-	report: z.optional(detectionReportSchema),
+	report: z.optional(z.unknown()),
 	error: z.optional(z.object({ kind: z.literal('vault'), message: z.string() })),
 });
 
-/** A host-to-worker request after boundary validation: index, stats, facts, or detect. */
+/** A host-to-worker request after boundary validation: index, stats, facts, detect or analyze. */
 export type ParsedRequest =
 	| { id: number; kind: 'ping'; payload: null }
 	| { id: number; kind: 'apply'; payload: GraphDelta }
 	| { id: number; kind: 'stats'; payload: null }
 	| { id: number; kind: 'facts'; payload: { notes: NoteFacts[] } }
-	| { id: number; kind: 'detect'; payload: { options: DetectionOptions } };
+	| { id: number; kind: 'detect'; payload: { options: DetectionOptions } }
+	| { id: number; kind: 'analyze'; payload: { options: AnalysisOptions } };
 
 /** A worker-to-host response after boundary validation: stats, a report, or a typed error. */
 export type ParsedResponse =
 	| { id: number; kind: 'ok'; stats: GraphStats }
 	| { id: number; kind: 'detected'; report: DetectionReport }
+	| { id: number; kind: 'analyzed'; report: AnalysisReport }
 	| { id: number; kind: 'error'; error: GraphError };
 
 function issuesOf(error: {
@@ -172,7 +195,8 @@ function parseFailure(path: string, message: string): Result<never, GraphError> 
  * Validates a raw worker request. The envelope is checked first, then the kind's
  * payload: `ping`/`stats` carry nothing, `apply` must be a well-formed delta
  * (which bounds every edge through typedEdgeSchema), `facts` a batch of note
- * facts, and `detect` an options object (a bare options object is wrapped).
+ * facts, `detect` an options object, and `analyze` an analysis options object
+ * (a bare options object is wrapped for both).
  */
 export function parseWorkerRequest(raw: unknown): Result<ParsedRequest, GraphError> {
 	const envelope = workerRequestSchema.safeParse(raw);
@@ -218,13 +242,28 @@ export function parseWorkerRequest(raw: unknown): Result<ParsedRequest, GraphErr
 			}
 			return ok({ id, kind: 'detect', payload: { options: parsed.data } });
 		}
+		case 'analyze': {
+			// Same shape as detect: the canonical payload is { options }, a bare
+			// options object is accepted, and an explicit null still fails (IN-05).
+			const options =
+				typeof payload === 'object' && payload !== null && !Array.isArray(payload)
+					? (payload as { options?: unknown }).options
+					: undefined;
+			const candidate = options === undefined ? payload : options;
+			const parsed = analysisOptionsSchema.safeParse(candidate === undefined ? {} : candidate);
+			if (!parsed.success) {
+				return err({ kind: 'parse', path: 'worker:request', issues: issuesOf(parsed.error) });
+			}
+			return ok({ id, kind: 'analyze', payload: { options: parsed.data } });
+		}
 	}
 }
 
 /**
  * Validates a raw worker response. An `ok` response must carry stats, a
- * `detected` response its report and an `error` response a message, so the host
- * never reads a half-formed envelope (05-RESEARCH Pitfall 16).
+ * `detected` or `analyzed` response its kind's report and an `error` response a
+ * message, so the host never reads a half-formed envelope (05-RESEARCH Pitfall
+ * 16, T-06-28).
  */
 export function parseWorkerResponse(raw: unknown): Result<ParsedResponse, GraphError> {
 	const envelope = workerResponseSchema.safeParse(raw);
@@ -238,9 +277,21 @@ export function parseWorkerResponse(raw: unknown): Result<ParsedResponse, GraphE
 	}
 	if (kind === 'detected') {
 		if (!report) return parseFailure('worker:response', 'detected response requires report');
+		const parsed = detectionReportSchema.safeParse(report);
+		if (!parsed.success) {
+			return err({ kind: 'parse', path: 'worker:response', issues: issuesOf(parsed.error) });
+		}
 		// The schema validates the full structure; the cast only narrows its
 		// string fields to the DetectorId/SuggestionKind unions the model declares.
-		return ok({ id, kind: 'detected', report: report as DetectionReport });
+		return ok({ id, kind: 'detected', report: parsed.data as DetectionReport });
+	}
+	if (kind === 'analyzed') {
+		if (!report) return parseFailure('worker:response', 'analyzed response requires report');
+		const parsed = analysisReportSchema.safeParse(report);
+		if (!parsed.success) {
+			return err({ kind: 'parse', path: 'worker:response', issues: issuesOf(parsed.error) });
+		}
+		return ok({ id, kind: 'analyzed', report: parsed.data as AnalysisReport });
 	}
 	if (!error) return parseFailure('worker:response', 'error response requires an error message');
 	return ok({ id, kind: 'error', error: { kind: 'vault', message: error.message } });
