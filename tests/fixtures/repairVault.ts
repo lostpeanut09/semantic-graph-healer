@@ -31,6 +31,10 @@ export interface RepairVaultFixture {
 	contents(): Record<string, string>;
 	/** Writes through the vault immediately, exactly like a concurrent editor. */
 	externalModify(path: string, content: string): Promise<void>;
+	/** Deletes a note through the vault, exactly like a concurrent editor. */
+	externalDelete(path: string): Promise<void>;
+	/** Current mtime of one note, to prove a failed write did not touch it. */
+	mtime(path: string): number;
 	/** Runs `hook` right before the `position`-th (1-based) `process` call. */
 	beforeWrite(position: number, hook: () => Promise<void>): void;
 	/** Makes the `position`-th (1-based) `process` call reject. */
@@ -93,6 +97,10 @@ export function createRepairVault(options: RepairVaultOptions = {}): RepairVault
 		externalModify: async (path, content) => {
 			await app.vault.modify(requireFile(path), content);
 		},
+		externalDelete: async (path) => {
+			await app.vault.delete(requireFile(path));
+		},
+		mtime: (path) => requireFile(path).stat.mtime,
 		beforeWrite: (position, hook) => {
 			hooks.set(position, hook);
 		},

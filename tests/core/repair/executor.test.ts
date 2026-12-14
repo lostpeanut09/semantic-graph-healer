@@ -1,18 +1,26 @@
 import { describe, expect, it, vi } from 'vitest';
 import { SerialQueue } from '../../../src/infra/serialQueue';
+import { LruCache } from '../../../src/infra/lruCache';
+import { InlineGraphRunner } from '../../../src/core/index/inlineGraphRunner';
+import { VaultIndexService } from '../../../src/core/index/vaultIndexService';
 import { fnv1aHex } from '../../../src/model/hash';
-import { RepairExecutor } from '../../../src/core/repair/executor';
+import { err, type Result } from '../../../src/model/errors';
+import type { TypedEdge } from '../../../src/model/graph';
+import type { IMetadataSource } from '../../../src/ports/metadataSource';
+import { RepairExecutor, WriteGuard } from '../../../src/core/repair/executor';
 import {
 	MEMENTO_SCHEMA_VERSION,
+	appendManagedLink,
 	planForSuggestion,
 	type BatchReport,
 	type HistoryEntry,
 	type HistoryPort,
 	type MementoBatch,
 	type MementoPort,
+	type RepairError,
 	type RepairPlan,
 } from '../../../src/core/repair/repairPlan';
-import { createRepairVault } from '../../fixtures/repairVault';
+import { createRepairVault, type RepairVaultFixture } from '../../fixtures/repairVault';
 
 /** In-memory journal implementing the port; the durable store is a later plan. */
 class MemoryMemento implements MementoPort {
@@ -69,7 +77,7 @@ class MemoryHistory implements HistoryPort {
 	}
 }
 
-function createHarness() {
+function createHarness(options: { guard?: WriteGuard } = {}) {
 	const fixture = createRepairVault();
 	const queue = new SerialQueue();
 	const memento = new MemoryMemento();
@@ -80,8 +88,48 @@ function createHarness() {
 		history,
 		vault: fixture.vault,
 		now: () => 42,
+		...(options.guard === undefined ? {} : { guard: options.guard }),
 	});
 	return { fixture, queue, memento, history, executor };
+}
+
+/** Fails the test instead of hanging forever when a lock is nested. */
+async function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		return await Promise.race([
+			work,
+			new Promise<T>((_, reject) => {
+				timer = setTimeout(() => reject(new Error(`timed out after ${ms}ms - a lock was nested`)), ms);
+			}),
+		]);
+	} finally {
+		if (timer !== undefined) clearTimeout(timer);
+	}
+}
+
+/**
+ * The batch invariant after any failure: every file is exactly its before image,
+ * exactly its after image, or reported conflict - and `applied` implies every file
+ * equals its after image.
+ */
+function assertBatchInvariant(input: {
+	fixture: RepairVaultFixture;
+	report: BatchReport;
+	before: Readonly<Record<string, string>>;
+	after: Readonly<Record<string, string>>;
+}): void {
+	for (const file of input.report.files) {
+		if (file.outcome === 'conflict') continue;
+		expect([input.before[file.path], input.after[file.path]]).toContain(
+			input.fixture.content(file.path),
+		);
+	}
+	if (input.report.state === 'applied') {
+		for (const file of input.report.files) {
+			expect(input.fixture.content(file.path)).toBe(input.after[file.path]);
+		}
+	}
 }
 
 /** Hand-built plan for the multi-step cases the single-step planner cannot produce. */
@@ -175,7 +223,11 @@ describe('RepairExecutor', () => {
 		it('aborts without clobbering an external edit and reports the file rolled back', async () => {
 			const { fixture, executor, memento, history } = createHarness();
 			const external = '# A\n\nEdited outside the plugin.\n';
-			fixture.beforeWrite(1, () => fixture.externalModify('A.md', external));
+			let mtimeAfterEdit = 0;
+			fixture.beforeWrite(1, async () => {
+				await fixture.externalModify('A.md', external);
+				mtimeAfterEdit = fixture.mtime('A.md');
+			});
 
 			const result = await executor.execute(appendPlan('A.md', 'B', 'batch-external'));
 
@@ -183,6 +235,9 @@ describe('RepairExecutor', () => {
 			if (result.ok) return;
 			expect(result.error).toMatchObject({ kind: 'pre_state_mismatch', path: 'A.md' });
 			expect(fixture.content('A.md')).toBe(external);
+			// The callback threw before returning data: no write, no mtime bump (07-RESEARCH Pitfall 6).
+			expect(fixture.mtime('A.md')).toBe(mtimeAfterEdit);
+			expect(fixture.writeLog()).toEqual(['start:A.md']);
 			expect(await memento.load('batch-external')).toMatchObject({ state: 'rolled-back' });
 			expect(memento.reports.get('batch-external')?.files).toEqual(
 				expect.arrayContaining([
@@ -287,6 +342,116 @@ describe('RepairExecutor', () => {
 				release();
 			}
 		});
+
+		it('rejects a nested execute started inside the write callback window with writer_busy', async () => {
+			const guard = new WriteGuard();
+			const { fixture, executor } = createHarness({ guard });
+
+			const nested = guard.run(() => executor.execute(appendPlan('C.md', 'B', 'batch-nested')));
+			const result = await nested;
+
+			expect(result.ok).toBe(false);
+			if (result.ok) return;
+			expect(result.error).toMatchObject({ kind: 'writer_busy' });
+			expect(fixture.processCalls()).toBe(0);
+		});
+
+		it('re-fetches each file per step and aborts with a typed not_found when it vanished', async () => {
+			const { fixture, executor, memento } = createHarness();
+			const beforeA = fixture.content('A.md');
+			fixture.beforeWrite(1, async () => {
+				await fixture.externalDelete('C.md');
+			});
+			const plan: RepairPlan = {
+				id: 'plan-vanish',
+				batchId: 'batch-vanish',
+				reason: { suggestionKind: 'add-reciprocal' },
+				steps: [
+					{ kind: 'append-link', file: 'A.md', linktext: 'B' },
+					{ kind: 'append-link', file: 'C.md', linktext: 'B' },
+				],
+			};
+
+			const result = await executor.execute(plan);
+
+			expect(result.ok).toBe(false);
+			if (result.ok) return;
+			expect(result.error).toMatchObject({ kind: 'not_found', path: 'C.md' });
+			expect(fixture.content('A.md')).toBe(beforeA);
+			expect(await memento.load('batch-vanish')).toMatchObject({ state: 'rolled-back' });
+		});
+
+		it('restores steps 1..k-1 byte-exactly and keeps the invariant when step k fails', async () => {
+			const { fixture, executor, memento } = createHarness();
+			const before = { 'A.md': fixture.content('A.md'), 'C.md': fixture.content('C.md'), 'B.md': fixture.content('B.md') };
+			const after = {
+				'A.md': appendManagedLink(before['A.md'], 'B'),
+				'C.md': appendManagedLink(before['C.md'], 'B'),
+				'B.md': appendManagedLink(before['B.md'], 'A'),
+			};
+			fixture.failWriteAt(2);
+			const plan: RepairPlan = {
+				id: 'plan-three',
+				batchId: 'batch-three',
+				reason: { suggestionKind: 'add-reciprocal' },
+				steps: [
+					{ kind: 'append-link', file: 'A.md', linktext: 'B' },
+					{ kind: 'append-link', file: 'C.md', linktext: 'B' },
+					{ kind: 'append-link', file: 'B.md', linktext: 'A' },
+				],
+			};
+
+			const result = await executor.execute(plan);
+
+			expect(result.ok).toBe(false);
+			if (result.ok) return;
+			expect(fixture.content('A.md')).toBe(before['A.md']);
+			expect(fixture.content('C.md')).toBe(before['C.md']);
+			expect(fixture.content('B.md')).toBe(before['B.md']);
+			const stored = await memento.load('batch-three');
+			expect(stored).toMatchObject({ state: 'rolled-back' });
+			const report = memento.reports.get('batch-three');
+			expect(report?.files.map((file) => file.path).sort()).toEqual(['A.md', 'B.md', 'C.md']);
+			if (report === undefined) return;
+			assertBatchInvariant({ fixture, report, before, after });
+		});
+	});
+
+	describe('lock ownership', () => {
+		it('runs an index exclusive section and a repair concurrently without deadlocking', async () => {
+			const { fixture, executor } = createHarness();
+			const index = new VaultIndexService({
+				source: {
+					get dirtyPaths() {
+						return new Set<string>();
+					},
+					edgesForPath: (path) => err({ kind: 'not_found', path }),
+					factsForPath: (path) => err({ kind: 'not_found', path }),
+					drainDirtyPaths: () => [],
+				},
+				store: null,
+				runner: new InlineGraphRunner(),
+				cache: new LruCache<string, TypedEdge[]>({
+					maxEntries: 4,
+					maxBytes: 1024,
+					sizeOf: () => 1,
+				}),
+				queue: new SerialQueue(),
+				files: () => [],
+				thresholds: { workerThreshold: 10, maxBatchSize: 10, persistIndex: false },
+			});
+
+			const exclusive = index.runExclusive(async () => {
+				await Promise.resolve();
+				return 'index' as const;
+			});
+			const repair = executor.execute(appendPlan('A.md', 'B', 'batch-lock'));
+			const [indexed, repaired] = await withTimeout(Promise.all([exclusive, repair]), 2000);
+
+			expect(indexed).toBe('index');
+			expect(repaired.ok).toBe(true);
+			expect(fixture.content('A.md')).toContain('[[B]]');
+		});
 	});
 
 	describe('undo', () => {
@@ -341,6 +506,23 @@ describe('RepairExecutor', () => {
 			expect(undone.error.kind).toBe('conflict');
 			expect(fixture.content('A.md')).toBe(edited);
 			expect(await memento.load(plan.batchId)).toMatchObject({ state: 'applied' });
+		});
+
+		it('rejects a nested undo started inside the write callback window with writer_busy', async () => {
+			const guard = new WriteGuard();
+			const { fixture, executor } = createHarness({ guard });
+			const plan = appendPlan('A.md', 'B', 'batch-nested-undo');
+			const executed = await executor.execute(plan);
+			expect(executed.ok).toBe(true);
+			const afterRepair = fixture.content('A.md');
+
+			const nested = guard.run(() => executor.undo(plan.batchId));
+			const result = await nested;
+
+			expect(result.ok).toBe(false);
+			if (result.ok) return;
+			expect(result.error).toMatchObject({ kind: 'writer_busy' });
+			expect(fixture.content('A.md')).toBe(afterRepair);
 		});
 	});
 });
