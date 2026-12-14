@@ -9,6 +9,7 @@
  */
 import type { Csr } from './csr';
 import type { AnalysisConstants } from './constants';
+import { mulberry32 } from './random';
 
 /**
  * How a centrality vector was produced. Part of the record, never a comment: a
@@ -192,22 +193,61 @@ export interface CentralityPlan {
 	readonly method: BetweennessMethod;
 }
 
-/** RED stub: the Hoeffding union bound lands in the GREEN step. */
-export function samplingErrorBound(_k: number, _n: number, _delta: number): number {
-	return 0;
+/**
+ * The Hoeffding union bound on one vertex's betweenness error at `k` sampled
+ * pivots: each per-pivot dependency lies in `[0, n - 1]`, so with probability
+ * at least `1 - delta`, `|estimate - truth| <= (n - 1) * sqrt(ln(2n/delta) / 2k)`
+ * (union bound over n vertices). Loose but checkable - it is what makes
+ * "sampling within error bound" a test rather than a hope.
+ */
+export function samplingErrorBound(k: number, n: number, delta: number): number {
+	if (n <= 1) return 0;
+	// No pivots means no information: the honest bound is unbounded, not zero.
+	if (k <= 0) return Number.POSITIVE_INFINITY;
+	return (n - 1) * Math.sqrt(Math.log((2 * n) / delta) / (2 * k));
 }
 
-/** RED stub: the seeded pivot draw lands in the GREEN step. */
-export function selectPivots(_n: number, _k: number, _seed: number): Int32Array {
-	return new Int32Array(0);
+/**
+ * Draws `min(n, k)` distinct pivot indices with a seeded partial Fisher-Yates
+ * (mulberry32), then sorts them ascending: the same seed yields the same pivots
+ * and float accumulation order is fixed (Pitfall 3).
+ */
+export function selectPivots(n: number, k: number, seed: number): Int32Array {
+	const count = Math.max(0, Math.min(n, Math.floor(k)));
+	const pool = new Int32Array(n);
+	for (let position = 0; position < n; position++) pool[position] = position;
+	const random = mulberry32(seed);
+	for (let draw = 0; draw < count; draw++) {
+		const swap = draw + Math.floor(random() * (n - draw));
+		const held = pool[draw]!;
+		pool[draw] = pool[swap]!;
+		pool[swap] = held;
+	}
+	const pivots = pool.slice(0, count);
+	// TypedArray.sort is numeric by default.
+	pivots.sort();
+	return pivots;
 }
 
-/** RED stub: the guard and work-budget planner lands in the GREEN step. */
+/**
+ * Decides what the centrality pass may do (T-06-04). Above the density guard
+ * the pass is skipped entirely; at or below the exact threshold every note is
+ * a pivot (the agreed budget - the work cap exists to bound the *sampled*
+ * pass, not to demote the exact one); above it the pivot cap applies, and the
+ * work budget `pivots * (n + m)` cuts k deterministically when exceeded.
+ */
 export function resolveCentralityPlan(
-	_n: number,
-	_m: number,
-	_densityRatio: number,
-	_constants: AnalysisConstants,
+	n: number,
+	m: number,
+	densityRatio: number,
+	constants: AnalysisConstants,
 ): CentralityPlan {
-	return { pivots: 0, method: 'skipped-dense' };
+	const { exactThreshold, pivotCap, densityGuard, workBudget } = constants.centrality;
+	if (densityRatio > densityGuard) return { pivots: 0, method: 'skipped-dense' };
+	if (n <= exactThreshold) return { pivots: n, method: 'exact' };
+	let pivots = Math.min(n, pivotCap);
+	if (pivots * (n + m) > workBudget) {
+		pivots = Math.max(1, Math.floor(workBudget / Math.max(n + m, 1)));
+	}
+	return { pivots, method: `sampled(${pivots})` };
 }

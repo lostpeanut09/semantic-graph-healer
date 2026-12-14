@@ -8,6 +8,7 @@
  * depend on it without a cycle.
  */
 import type { TopologicalMetricRecord } from '../detection/types';
+import type { BetweennessMethod } from './betweenness';
 import { DEFAULT_ANALYSIS_CONSTANTS, type AnalysisConstants } from './constants';
 
 /** How a centrality vector was produced: exact power iteration or the degree fallback. */
@@ -35,6 +36,13 @@ export interface ResolvedAnalysisOptions {
 	readonly now: number;
 }
 
+/** One note's centrality as the report transports it: rounded at this boundary, never in the kernel. */
+export interface CentralityRecord {
+	readonly path: string;
+	readonly betweenness: number;
+	readonly closenessHarmonic: number;
+}
+
 /** One analysis pass rolled up: counters, density band and how the rank vector was produced. */
 export interface AnalysisSummary {
 	readonly notes: number;
@@ -43,6 +51,7 @@ export interface AnalysisSummary {
 	readonly densityBand: string;
 	readonly authorityCount: number;
 	readonly pageRankMethod: PageRankMethod;
+	readonly betweennessMethod: BetweennessMethod;
 	readonly generatedAt: number;
 }
 
@@ -58,6 +67,7 @@ export interface AnalysisReport {
 	readonly summary: AnalysisSummary;
 	readonly authorities: readonly AuthorityRecord[];
 	readonly metrics: readonly TopologicalMetricRecord[];
+	readonly centrality: readonly CentralityRecord[];
 	readonly truncated: boolean;
 }
 

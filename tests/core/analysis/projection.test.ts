@@ -130,7 +130,7 @@ describe('buildUndirectedCsr', () => {
 		for (let v = 0; v < csr.paths.length; v++) {
 			for (let e = csr.offsets[v]!; e < csr.offsets[v + 1]!; e++) {
 				const w = csr.targets[e]!;
-				const back = Array.from(csr.targets.subarray(csr.offsets[w]!, csr.offsets[w + 1]!));
+				const back = Array.from(csr.targets.subarray(csr.offsets[w], csr.offsets[w + 1]));
 				expect(back).toContain(v);
 			}
 		}

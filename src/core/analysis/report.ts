@@ -1,15 +1,23 @@
 /**
  * Analysis report assembly: the kernels' outputs become one canonical
- * plain-data report - summary, authority cut, metric records, truncation.
+ * plain-data report - summary, authority cut, metric records, centrality
+ * records, truncation.
  */
 import { round3 } from '../detection/constants';
 import type { GraphView } from '../detection/graphView';
 import { densityBandFor, densityOf, densityRatioOf } from '../detection/health';
 import { compareCodeUnits } from '../detection/id';
 import { computeMetrics, type AnalysisValues } from '../detection/metrics';
-import type { AnalysisReport, AnalysisSummary, AuthorityRecord, PageRankMethod } from './types';
+import type { CentralityStats } from './betweenness';
+import type {
+	AnalysisReport,
+	AnalysisSummary,
+	AuthorityRecord,
+	CentralityRecord,
+	PageRankMethod,
+} from './types';
 
-/** Everything the report is assembled from: the graph, its partition and the rank vector. */
+/** Everything the report is assembled from: the graph, its partition, the rank vector and centrality. */
 export interface AssembleAnalysisReportInput {
 	readonly graph: GraphView;
 	readonly communities: ReadonlyMap<string, number>;
@@ -17,6 +25,8 @@ export interface AssembleAnalysisReportInput {
 	readonly rank: Float64Array;
 	readonly authorities: readonly AuthorityRecord[];
 	readonly method: PageRankMethod;
+	/** Betweenness, harmonic closeness and how they were produced. */
+	readonly centrality: CentralityStats;
 	readonly now: number;
 }
 
@@ -30,17 +40,27 @@ function rankAuthorities(authorities: readonly AuthorityRecord[]): AuthorityReco
 /**
  * Assembles the canonical report: rounds every score at the record boundary,
  * sorts the authority cut, fills the summary (the density band from the exact
- * ratio, never the rounded one) and extends the metric records with the rank.
+ * ratio, never the rounded one), mirrors centrality into the metric records
+ * and emits one centrality record per note in path order.
  */
 export function assembleAnalysisReport(input: AssembleAnalysisReportInput): AnalysisReport {
-	const { graph, communities, rank, method, now } = input;
+	const { graph, communities, rank, centrality, method, now } = input;
 	const notes = graph.sortedNotes.length;
 	const logicalEdges = graph.logicalEdgeCount;
 	const analysisValues = new Map<string, AnalysisValues>();
 	for (const [position, path] of graph.sortedNotes.entries()) {
 		const value = rank[position];
-		if (value !== undefined) analysisValues.set(path, { pageRank: round3(value) });
+		const betweenness = centrality.betweenness[position];
+		analysisValues.set(path, {
+			...(value !== undefined ? { pageRank: round3(value) } : {}),
+			...(betweenness !== undefined ? { betweenness: round3(betweenness) } : {}),
+		});
 	}
+	const centralityRecords: CentralityRecord[] = graph.sortedNotes.map((path, position) => ({
+		path,
+		betweenness: round3(centrality.betweenness[position] ?? 0),
+		closenessHarmonic: round3(centrality.closeness[position] ?? 0),
+	}));
 	const authorities = rankAuthorities(input.authorities);
 	const summary: AnalysisSummary = {
 		notes,
@@ -49,12 +69,14 @@ export function assembleAnalysisReport(input: AssembleAnalysisReportInput): Anal
 		densityBand: densityBandFor(densityRatioOf(notes, logicalEdges)).id,
 		authorityCount: authorities.length,
 		pageRankMethod: method,
+		betweennessMethod: centrality.method,
 		generatedAt: now,
 	};
 	return {
 		summary,
 		authorities,
 		metrics: computeMetrics(graph, communities, analysisValues),
+		centrality: centralityRecords,
 		truncated: false,
 	};
 }

@@ -5,6 +5,7 @@
  * and the worker bundle never imports zod (A4).
  */
 import * as z from 'zod/mini';
+import type { BetweennessMethod } from '../core/analysis/betweenness';
 import type { AnalysisOptions, AnalysisReport } from '../core/analysis/types';
 import type { DetectionOptions, DetectionReport } from '../core/detection/types';
 import { err, ok, type GraphError, type Result } from '../model/errors';
@@ -91,6 +92,21 @@ const metricRecordSchema = z.object({
 	betweenness: z.optional(z.number()),
 });
 
+/** How centrality was produced; mirrors BetweennessMethod (exact, sampled(k), skipped). */
+const betweennessMethodSchema = z.custom<BetweennessMethod>(
+	(value) => typeof value === 'string' && /^(exact|skipped-dense|sampled\(\d+\))$/.test(value),
+	'betweennessMethod must be exact, skipped-dense or sampled(k)',
+);
+
+/** One note's centrality at the boundary: a path and two finite rounded scores. */
+const centralityRecordSchema = z.object({
+	path: z.string(),
+	betweenness: z.number().check(z.refine(Number.isFinite, { message: 'betweenness must be finite' })),
+	closenessHarmonic: z
+		.number()
+		.check(z.refine(Number.isFinite, { message: 'closenessHarmonic must be finite' })),
+});
+
 /**
  * A complete detection report crossing back to the host: the shape
  * `runDetection` produces, field for field (T-05-12: a spoofed or half-formed
@@ -142,10 +158,12 @@ export const analysisReportSchema = z.object({
 		densityBand: z.string(),
 		authorityCount: z.number(),
 		pageRankMethod: z.enum(['power-iteration', 'degree-fallback']),
+		betweennessMethod: betweennessMethodSchema,
 		generatedAt: z.number(),
 	}),
 	authorities: z.array(z.object({ path: z.string(), score: z.number(), rank: z.number() })),
 	metrics: z.array(metricRecordSchema),
+	centrality: z.array(centralityRecordSchema),
 	truncated: z.boolean(),
 });
 

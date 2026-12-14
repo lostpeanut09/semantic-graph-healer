@@ -75,10 +75,12 @@ const analysisReport: AnalysisReport = {
 		densityBand: 'hyperlinked',
 		authorityCount: 1,
 		pageRankMethod: 'power-iteration',
+		betweennessMethod: 'exact',
 		generatedAt: 99,
 	},
 	authorities: [{ path: 'a.md', score: 1, rank: 1 }],
 	metrics: [{ path: 'a.md', inDegree: 0, outDegree: 1, degree: 1, community: null, pageRank: 1 }],
+	centrality: [{ path: 'a.md', betweenness: 0.5, closenessHarmonic: 0.25 }],
 	truncated: false,
 };
 

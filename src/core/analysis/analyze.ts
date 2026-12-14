@@ -1,14 +1,22 @@
 /**
  * One analysis pass: project the graph once, choose the rank method from the
- * density guard, run the kernel and hand everything to the report assembler.
+ * density guard, run the kernels and hand everything to the report assembler.
  */
 import type { NoteFacts } from '../../model/noteFacts';
 import { detectCommunities } from '../detection/communities';
 import type { GraphView } from '../detection/graphView';
 import { densityRatioOf } from '../detection/health';
+import {
+	brandesBetweenness,
+	harmonicCloseness,
+	resolveCentralityPlan,
+	selectPivots,
+	type CentralityStats,
+} from './betweenness';
 import { DEFAULT_ANALYSIS_CONSTANTS, type AnalysisConstants } from './constants';
-import { buildDirectedCsr } from './csr';
+import { buildDirectedCsr, buildUndirectedCsr } from './csr';
 import { degreeCentrality, pageRank, topAuthorities } from './pagerank';
+import { projectUndirected } from './projection';
 import { assembleAnalysisReport } from './report';
 import {
 	resolveAnalysisOptions,
@@ -30,7 +38,8 @@ export interface AnalysisInput {
 /**
  * Runs the whole evidence pass: one CSR projection, the density-guarded rank
  * choice (degree fallback above the ratio, power iteration below), the
- * deterministic authority cut and one assembled report.
+ * deterministic authority cut, one centrality computation (shared projection,
+ * one plan, one pivot set feeding both kernels) and one assembled report.
  */
 export function runAnalysis(input: AnalysisInput): AnalysisReport {
 	const graph = input.graph;
@@ -55,12 +64,32 @@ export function runAnalysis(input: AnalysisInput): AnalysisReport {
 	const rank =
 		method === 'degree-fallback' ? degreeCentrality(csr) : pageRank(csr, kernelConstants);
 	const authorities = topAuthorities(csr, rank, constants.pageRank.authorityShare);
+
+	// Centrality runs once per pass: one undirected projection, one CSR, one
+	// plan and one sorted pivot set feeding both kernels (T-06-04).
+	const notes = csr.paths.length;
+	const projection = projectUndirected(graph);
+	const plan = resolveCentralityPlan(
+		notes,
+		projection.edgeCount,
+		densityRatioOf(notes, graph.logicalEdgeCount),
+		constants,
+	);
+	const pivots = selectPivots(notes, plan.pivots, constants.pivotSeed);
+	const undirected = buildUndirectedCsr(graph, projection);
+	const centrality: CentralityStats = {
+		betweenness: brandesBetweenness(undirected, pivots),
+		closeness: harmonicCloseness(undirected, pivots),
+		method: plan.method,
+	};
+
 	return assembleAnalysisReport({
 		graph,
 		communities: detectCommunities(graph),
 		rank,
 		authorities,
 		method,
+		centrality,
 		now: input.now ?? resolved.now,
 	});
 }

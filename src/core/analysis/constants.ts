@@ -20,6 +20,19 @@ export interface AnalysisConstants {
 	};
 	/** Seed for every deterministic sampler (betweenness/closeness pivots). */
 	readonly pivotSeed: number;
+	/** Betweenness/closeness sampling and its guards (T-06-04). */
+	readonly centrality: {
+		/** At or below this note count every note is a pivot: exact Brandes. */
+		readonly exactThreshold: number;
+		/** Hard cap on sampled pivots above the threshold. */
+		readonly pivotCap: number;
+		/** Density ratio above which the centrality pass is skipped entirely. */
+		readonly densityGuard: number;
+		/** Cap on `pivots * (n + m)` work in the sampled pass. */
+		readonly workBudget: number;
+		/** Failure probability the Hoeffding union bound is stated at. */
+		readonly errorDelta: number;
+	};
 	/** Decimals kept when a score crosses a record boundary. */
 	readonly roundTo: number;
 }
@@ -34,5 +47,12 @@ export const DEFAULT_ANALYSIS_CONSTANTS: AnalysisConstants = Object.freeze({
 		densityFallback: 0.1,
 	}),
 	pivotSeed: 0x5eed,
+	centrality: Object.freeze({
+		exactThreshold: 5000,
+		pivotCap: 500,
+		densityGuard: 0.1,
+		workBudget: 50_000_000,
+		errorDelta: 0.05,
+	}),
 	roundTo: 3,
 });
