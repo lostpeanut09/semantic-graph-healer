@@ -25,16 +25,18 @@ const SCALE_MODE = (import.meta as { env?: { MODE?: string } }).env?.MODE === 's
 const SCALES: readonly number[] = SCALE_MODE ? [1_000, 10_000, 100_000] : [1_000, 10_000];
 
 /**
- * Budgets in ms, calibrated on 2026-12-14 from measured runs on the reference
- * machine with 1.5x headroom over the median, rounded to the nearest 100 ms.
- * Measured medians: 1k 444.3 ms, 10k 3529.5 ms, 100k 131169.1 ms (the 100k
- * median is dominated by the Louvain partition, ~66 s of it, plus every
- * kernel and report assembly). A red bench prints its three runs beside the
- * budget so the overrun is named, never silent.
+ * Budgets in ms, calibrated on 2026-12-14 with 1.5x headroom over the measured
+ * median, rounded to the nearest 100 ms. 1k/10k are calibrated in the default
+ * (parallel) suite where they actually run: medians 773.1 / 6802.7 ms - the
+ * same bench serialized measures 479.1 / 4164.8 ms, so contention costs ~1.7x
+ * and a tighter budget would flake. The 100k budget is calibrated on the
+ * serialized scale run: median 131169.1 ms, dominated by the Louvain partition
+ * (~66 s) plus every kernel and report assembly. A red bench prints its three
+ * runs beside the budget so the overrun is named, never silent.
  */
 const ANALYSIS_BUDGET_MS: Readonly<Record<number, number>> = {
-	1_000: 700,
-	10_000: 5_300,
+	1_000: 1_200,
+	10_000: 10_200,
 	100_000: 196_800,
 };
 
