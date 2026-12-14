@@ -15,6 +15,9 @@ import { projectUndirected, type UndirectedProjection } from '../analysis/projec
 /** Hard cap on local-moving sweeps; a sweep with no move ends the loop earlier. */
 export const MAX_COMMUNITY_PASSES = 100;
 
+/** Hard cap on aggregation levels; a level that does not improve modularity ends the loop earlier. */
+export const MAX_LOUVAIN_LEVELS = 10;
+
 /**
  * A weighted undirected graph as local moving reads it: sorted adjacency, the
  * weighted degree (self-loops counted twice), the self-loop weight per node and
@@ -146,16 +149,144 @@ export function localMoving(
 }
 
 /**
+ * Newman modularity of one partition, accumulated in doubled integer terms and
+ * scaled once at the end: `Q = sum(2·l_c·2m − d_c²) / (2m)²`. Used only for the
+ * level-stop comparison, never to decide a move.
+ */
+export function modularityOf(graph: WeightedGraph, labels: ReadonlyMap<string, string>): number {
+	const twoM = graph.totalWeight;
+	if (twoM === 0) return 0;
+	const internalTwice = new Map<string, number>();
+	const degreeSum = new Map<string, number>();
+	for (const node of graph.adjacency.keys()) {
+		const label = labels.get(node) ?? node;
+		internalTwice.set(label, (internalTwice.get(label) ?? 0) + 2 * (graph.selfLoop.get(node) ?? 0));
+		degreeSum.set(label, (degreeSum.get(label) ?? 0) + (graph.degree.get(node) ?? 0));
+	}
+	for (const [node, edges] of graph.adjacency) {
+		const label = labels.get(node) ?? node;
+		for (const edge of edges) {
+			if ((labels.get(edge.target) ?? edge.target) !== label) continue;
+			internalTwice.set(label, (internalTwice.get(label) ?? 0) + edge.weight);
+		}
+	}
+	let numerator = 0;
+	for (const [label, degree] of degreeSum) {
+		numerator += (internalTwice.get(label) ?? 0) * twoM - degree * degree;
+	}
+	return numerator / (twoM * twoM);
+}
+
+/**
+ * Collapses one partition into super-nodes: id = smallest member path, adjacency
+ * weights summed across communities, self-loop = internal weight, weighted degree
+ * = sum of member degrees (self-loops counted twice), members sorted by code units.
+ */
+export function aggregateLevel(
+	graph: WeightedGraph,
+	labels: ReadonlyMap<string, string>,
+): { graph: WeightedGraph; members: ReadonlyMap<string, readonly string[]> } {
+	const members = new Map<string, string[]>();
+	for (const node of graph.adjacency.keys()) {
+		const label = labels.get(node) ?? node;
+		const list = members.get(label);
+		if (list === undefined) members.set(label, [node]);
+		else list.push(node);
+	}
+	for (const list of members.values()) list.sort(compareCodeUnits);
+	const supernodeOf = new Map<string, string>();
+	for (const [label, list] of members) supernodeOf.set(label, list[0] ?? label);
+
+	const adjacency = new Map<string, Map<string, number>>();
+	const selfLoopTwice = new Map<string, number>();
+	const degree = new Map<string, number>();
+	for (const id of supernodeOf.values()) {
+		adjacency.set(id, new Map());
+		selfLoopTwice.set(id, 0);
+		degree.set(id, 0);
+	}
+	for (const [node, edges] of graph.adjacency) {
+		const id = supernodeOf.get(labels.get(node) ?? node) ?? node;
+		degree.set(id, (degree.get(id) ?? 0) + (graph.degree.get(node) ?? 0));
+		selfLoopTwice.set(id, (selfLoopTwice.get(id) ?? 0) + 2 * (graph.selfLoop.get(node) ?? 0));
+		for (const edge of edges) {
+			const targetId = supernodeOf.get(labels.get(edge.target) ?? edge.target) ?? edge.target;
+			if (targetId === id) {
+				// Each internal edge is seen from both ends: two half-weights make one weight.
+				selfLoopTwice.set(id, (selfLoopTwice.get(id) ?? 0) + edge.weight);
+				continue;
+			}
+			adjacency.get(id)?.set(targetId, (adjacency.get(id)?.get(targetId) ?? 0) + edge.weight);
+		}
+	}
+
+	const weightedAdjacency = new Map<string, readonly { target: string; weight: number }[]>();
+	const selfLoop = new Map<string, number>();
+	for (const [id, row] of adjacency) {
+		weightedAdjacency.set(
+			id,
+			[...row]
+				.map(([target, weight]) => ({ target, weight }))
+				.sort((a, b) => compareCodeUnits(a.target, b.target)),
+		);
+		selfLoop.set(id, (selfLoopTwice.get(id) ?? 0) / 2);
+	}
+	const totalWeight = [...degree.values()].reduce((sum, value) => sum + value, 0);
+	// Members are keyed by the super-node id, not the old label, so a caller can map
+	// an original note straight to its current node.
+	const aggregatedMembers = new Map<string, readonly string[]>();
+	for (const [label, list] of members) aggregatedMembers.set(supernodeOf.get(label) ?? label, list);
+	return {
+		graph: { adjacency: weightedAdjacency, degree, selfLoop, totalWeight },
+		members: aggregatedMembers,
+	};
+}
+
+/**
  * The modularity partition of the note projection.
  *
- * Level 0 is the unweighted projection; local moving runs on weighted graphs so
- * the same exact integer comparison serves every aggregation level (06-RESEARCH
- * Louvain aggregation). The final labels are canonical: contiguous 0..k-1 by
- * smallest member path.
+ * Level 0 is the unweighted projection; each further level aggregates the
+ * accepted partition and runs local moving again, and a level is kept only when
+ * its modularity is strictly higher (and only below MAX_LOUVAIN_LEVELS). The
+ * final labels are canonical: contiguous 0..k-1 by smallest member path.
  */
 export function detectCommunities(graph: GraphView): Map<string, number> {
 	const projection = projectUndirected(graph);
-	return canonicalizeLabels(localMoving(levelZero(projection)));
+	let current = levelZero(projection);
+	let labels = localMoving(current);
+	let best = modularityOf(current, labels);
+	let membership = new Map<string, string>();
+	for (const note of graph.sortedNotes) membership.set(note, note);
+
+	let level = 0;
+	while (level + 1 < MAX_LOUVAIN_LEVELS) {
+		const aggregated = aggregateLevel(current, labels);
+		const aggregatedLabels = localMoving(aggregated.graph);
+		const modularity = modularityOf(aggregated.graph, aggregatedLabels);
+		// Only a strictly better partition is accepted: an equal level is dropped.
+		if (!(modularity > best)) break;
+		best = modularity;
+
+		const supernodeOf = new Map<string, string>();
+		for (const [id, list] of aggregated.members) {
+			for (const member of list) supernodeOf.set(member, id);
+		}
+		const nextMembership = new Map<string, string>();
+		for (const [note, currentId] of membership) {
+			nextMembership.set(note, supernodeOf.get(currentId) ?? currentId);
+		}
+		membership = nextMembership;
+		current = aggregated.graph;
+		labels = aggregatedLabels;
+		level += 1;
+	}
+
+	const finalLabels = new Map<string, string>();
+	for (const note of graph.sortedNotes) {
+		const supernode = membership.get(note) ?? note;
+		finalLabels.set(note, labels.get(supernode) ?? supernode);
+	}
+	return canonicalizeLabels(finalLabels);
 }
 
 /**
