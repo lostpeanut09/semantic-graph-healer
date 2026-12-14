@@ -8,6 +8,7 @@
  * allocates inside the pivot loop (T-06-04, T-06-06).
  */
 import type { Csr } from './csr';
+import type { AnalysisConstants } from './constants';
 
 /**
  * How a centrality vector was produced. Part of the record, never a comment: a
@@ -183,4 +184,30 @@ export function harmonicCloseness(
 	const scale = n / pivots.length / (n - 1);
 	for (let v = 0; v < n; v++) closeness[v] = harmonic[v]! * scale;
 	return closeness;
+}
+
+/** What the sampled pass is allowed to do: how many pivots and the method tag they imply. */
+export interface CentralityPlan {
+	readonly pivots: number;
+	readonly method: BetweennessMethod;
+}
+
+/** RED stub: the Hoeffding union bound lands in the GREEN step. */
+export function samplingErrorBound(_k: number, _n: number, _delta: number): number {
+	return 0;
+}
+
+/** RED stub: the seeded pivot draw lands in the GREEN step. */
+export function selectPivots(_n: number, _k: number, _seed: number): Int32Array {
+	return new Int32Array(0);
+}
+
+/** RED stub: the guard and work-budget planner lands in the GREEN step. */
+export function resolveCentralityPlan(
+	_n: number,
+	_m: number,
+	_densityRatio: number,
+	_constants: AnalysisConstants,
+): CentralityPlan {
+	return { pivots: 0, method: 'skipped-dense' };
 }
