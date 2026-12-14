@@ -4,20 +4,18 @@ import { LruCache } from '../../../src/infra/lruCache';
 import { InlineGraphRunner } from '../../../src/core/index/inlineGraphRunner';
 import { VaultIndexService } from '../../../src/core/index/vaultIndexService';
 import { fnv1aHex } from '../../../src/model/hash';
-import { err, type Result } from '../../../src/model/errors';
+import { err } from '../../../src/model/errors';
 import type { TypedEdge } from '../../../src/model/graph';
-import type { IMetadataSource } from '../../../src/ports/metadataSource';
 import { RepairExecutor, WriteGuard } from '../../../src/core/repair/executor';
+import { planForSuggestion } from '../../../src/core/repair/planner';
 import {
 	MEMENTO_SCHEMA_VERSION,
 	appendManagedLink,
-	planForSuggestion,
 	type BatchReport,
 	type HistoryEntry,
 	type HistoryPort,
 	type MementoBatch,
 	type MementoPort,
-	type RepairError,
 	type RepairPlan,
 } from '../../../src/core/repair/repairPlan';
 import { createRepairVault, type RepairVaultFixture } from '../../fixtures/repairVault';
@@ -100,11 +98,14 @@ async function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
 		return await Promise.race([
 			work,
 			new Promise<T>((_, reject) => {
-				timer = setTimeout(() => reject(new Error(`timed out after ${ms}ms - a lock was nested`)), ms);
+				timer = window.setTimeout(
+					() => reject(new Error(`timed out after ${ms}ms - a lock was nested`)),
+					ms,
+				);
 			}),
 		]);
 	} finally {
-		if (timer !== undefined) clearTimeout(timer);
+		if (timer !== undefined) window.clearTimeout(timer);
 	}
 }
 

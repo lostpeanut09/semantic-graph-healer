@@ -8,8 +8,6 @@
  * structural `RepairVault` port, so the memento schema stays usable off the DOM.
  */
 import * as z from 'zod/mini';
-import type { Suggestion } from '../detection/types';
-import { err, type Result } from '../../model/errors';
 import { fnv1aHex } from '../../model/hash';
 
 // ---------------------------------------------------------------------------
@@ -112,6 +110,7 @@ export type FileOutcome =
 	| 'rolled-back'
 	| 'conflict'
 	| 'pre-state-mismatch'
+	| 'not-found'
 	| 'not-written';
 
 /** One file's outcome in a batch report. */
@@ -145,6 +144,7 @@ export type UndoReport = BatchReport;
 export type RepairError =
 	| { kind: 'unknown_suggestion'; suggestionKind: string; message?: string }
 	| { kind: 'pre_state_mismatch'; path: string; message: string }
+	| { kind: 'not_found'; path: string; message: string }
 	| { kind: 'already_undone'; batchId: string; message: string }
 	| { kind: 'confirmation_required'; planId: string; message?: string }
 	| { kind: 'conflict'; batchId: string; report: BatchReport; message: string }
@@ -221,65 +221,4 @@ export function appendManagedLink(content: string, linktext: string): string {
 	const line = managedLinkLine(linktext);
 	const separator = content.length === 0 || content.endsWith('\n') ? '' : '\n';
 	return `${content}${separator}${line}\n`;
-}
-
-// ---------------------------------------------------------------------------
-// Planning
-// ---------------------------------------------------------------------------
-
-/** The only payload this planner trusts, validated at the detection boundary. */
-const addReciprocalPayloadSchema = z.object({ from: z.string(), to: z.string() });
-
-/** Link text for a vault path: `notes/B.md` -> `notes/B` (the form Obsidian resolves). */
-export function linktextForPath(path: string): string {
-	const normalized = path.replace(/^\.\//, '');
-	return normalized.endsWith('.md') ? normalized.slice(0, -'.md'.length) : normalized;
-}
-
-let idCounter = 0;
-
-/** Stable-shape unique id; injectable in tests through {@link PlanIds}. */
-export function nextRepairId(prefix: 'plan' | 'batch'): string {
-	idCounter += 1;
-	return `${prefix}-${Date.now().toString(36)}-${idCounter.toString(36)}`;
-}
-
-/** Injectable ids for deterministic tests; production callers omit them. */
-export interface PlanIds {
-	readonly id?: string;
-	readonly batchId?: string;
-}
-
-/**
- * Maps one detection suggestion to a validated plan. Unknown kinds and malformed
- * payloads are typed rejections, never a throw and never a silently empty plan.
- */
-export function planForSuggestion(
-	suggestion: Suggestion,
-	ids: PlanIds = {},
-): Result<RepairPlan, RepairError> {
-	if (suggestion.kind !== 'add-reciprocal') {
-		return err({ kind: 'unknown_suggestion', suggestionKind: suggestion.kind });
-	}
-	const payload = addReciprocalPayloadSchema.safeParse(suggestion.payload);
-	if (!payload.success) {
-		return err({
-			kind: 'unknown_suggestion',
-			suggestionKind: suggestion.kind,
-			message: 'the add-reciprocal payload does not carry string from/to paths',
-		});
-	}
-	const plan: RepairPlan = {
-		id: ids.id ?? nextRepairId('plan'),
-		batchId: ids.batchId ?? nextRepairId('batch'),
-		reason: { suggestionKind: suggestion.kind },
-		steps: [
-			{
-				kind: 'append-link',
-				file: payload.data.from,
-				linktext: linktextForPath(payload.data.to),
-			},
-		],
-	};
-	return { ok: true, value: repairPlanSchema.parse(plan) };
 }

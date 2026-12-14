@@ -37,6 +37,14 @@ class PreStateMismatch extends Error {
 	}
 }
 
+/** Thrown when a path vanished between steps: the TFile is re-fetched per step, never reused. */
+class FileNotFound extends Error {
+	constructor(readonly path: string) {
+		super(`${path} no longer exists`);
+		this.name = 'FileNotFound';
+	}
+}
+
 /** Thrown inside a `vault.process` callback: the reason for the repair no longer holds. */
 class SemanticConflict extends Error {
 	constructor(
@@ -78,6 +86,8 @@ export interface RepairExecutorDeps {
 	readonly vault: RepairVault;
 	readonly now?: () => number;
 	readonly log?: (message: string) => void;
+	/** Test seam: the exact guard the executor will check (one shared instance in production). */
+	readonly guard?: WriteGuard;
 }
 
 /** A step that already wrote, with both images needed for a reverse rollback. */
@@ -90,9 +100,11 @@ interface WrittenStep {
 /** The executor: the only owner of the repair writer queue. */
 export class RepairExecutor {
 	private readonly inFlightPaths = new Set<string>();
-	private readonly writeCallback = new WriteGuard();
+	private readonly writeCallback: WriteGuard;
 
-	constructor(private readonly deps: RepairExecutorDeps) {}
+	constructor(private readonly deps: RepairExecutorDeps) {
+		this.writeCallback = deps.guard ?? new WriteGuard();
+	}
 
 	/** True while a write callback or a batch write is in flight. */
 	isBusy(): boolean {
@@ -181,14 +193,12 @@ export class RepairExecutor {
 
 		const written: WrittenStep[] = [];
 		for (const entry of entries) {
-			if (this.deps.vault.getFile(entry.step.file) === null) {
-				return this.abortBatch(plan, batch.files, written, {
-					kind: 'vault',
-					path: entry.step.file,
-					message: `${entry.step.file} no longer exists`,
-				});
-			}
 			try {
+				// Re-fetched by path per step: a rename/delete mid-batch is detected here,
+				// never masked by a stale TFile captured before the first write.
+				if (this.deps.vault.getFile(entry.step.file) === null) {
+					throw new FileNotFound(entry.step.file);
+				}
 				await this.writeVerified(
 					entry.step.file,
 					entry.file.before,
@@ -270,7 +280,10 @@ export class RepairExecutor {
 	): Promise<Result<BatchReport, RepairError>> {
 		const rollbackReports = await this.rollback(written);
 		const byPath = new Map(rollbackReports.map((report) => [report.path, report]));
-		const failedPath = cause instanceof PreStateMismatch || cause instanceof SemanticConflict ? cause.path : undefined;
+		const failedPath =
+			cause instanceof PreStateMismatch || cause instanceof SemanticConflict || cause instanceof FileNotFound
+				? cause.path
+				: undefined;
 		const fileReports = files.map((file): FileReport => {
 			const rolled = byPath.get(file.path);
 			if (rolled !== undefined) return rolled;
@@ -304,6 +317,9 @@ export class RepairExecutor {
 		}
 		if (cause instanceof PreStateMismatch) {
 			return err({ kind: 'pre_state_mismatch', path: cause.path, message: cause.message });
+		}
+		if (cause instanceof FileNotFound) {
+			return err({ kind: 'not_found', path: cause.path, message: cause.message });
 		}
 		if (cause instanceof SemanticConflict) {
 			return err({ kind: 'conflict', batchId: plan.batchId, report, message: cause.message });
@@ -496,6 +512,7 @@ async function writeGuarded(
 
 function outcomeFor(cause: unknown): FileReport['outcome'] {
 	if (cause instanceof PreStateMismatch) return 'pre-state-mismatch';
+	if (cause instanceof FileNotFound) return 'not-found';
 	if (cause instanceof SemanticConflict) return 'conflict';
 	return 'not-written';
 }

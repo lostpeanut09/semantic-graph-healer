@@ -1,0 +1,88 @@
+import { describe, expect, it } from 'vitest';
+import { compareCodeUnits } from '../../../src/core/detection/id';
+import type { Suggestion, SuggestionKind } from '../../../src/core/detection/types';
+import {
+	REPAIR_PLANNERS,
+	linktextForPath,
+	planForSuggestion,
+} from '../../../src/core/repair/planner';
+import { repairPlanSchema } from '../../../src/core/repair/repairPlan';
+
+/** One valid suggestion per registered kind; a later kind adds its sample here. */
+const SAMPLES: Partial<Record<SuggestionKind, Suggestion>> = {
+	'add-reciprocal': { kind: 'add-reciprocal', payload: { from: 'notes/A.md', to: 'notes/B.md' } },
+};
+
+describe('planForSuggestion', () => {
+	it('turns an add-reciprocal suggestion into one append-link step', () => {
+		const result = planForSuggestion({
+			kind: 'add-reciprocal',
+			payload: { from: 'A.md', to: 'B.md' },
+		});
+
+		expect(result.ok).toBe(true);
+		if (!result.ok) return;
+		expect(result.value.reason.suggestionKind).toBe('add-reciprocal');
+		expect(result.value.steps).toEqual([
+			{ kind: 'append-link', file: 'A.md', linktext: 'B' },
+		]);
+	});
+
+	it('honours injected ids so tests and history entries are deterministic', () => {
+		const result = planForSuggestion(
+			{ kind: 'add-reciprocal', payload: { from: 'A.md', to: 'B.md' } },
+			{ id: 'plan-fixed', batchId: 'batch-fixed' },
+		);
+
+		expect(result.ok).toBe(true);
+		if (!result.ok) return;
+		expect(result.value).toMatchObject({ id: 'plan-fixed', batchId: 'batch-fixed' });
+	});
+
+	it('rejects an unknown suggestion kind with a typed error', () => {
+		const result = planForSuggestion({ kind: 'split-moc', payload: {} });
+
+		expect(result.ok).toBe(false);
+		if (result.ok) return;
+		expect(result.error).toMatchObject({
+			kind: 'unknown_suggestion',
+			suggestionKind: 'split-moc',
+		});
+	});
+
+	it('rejects a malformed payload instead of throwing', () => {
+		const result = planForSuggestion({ kind: 'add-reciprocal', payload: { from: 42 } });
+
+		expect(result.ok).toBe(false);
+		if (result.ok) return;
+		expect(result.error.kind).toBe('unknown_suggestion');
+	});
+});
+
+describe('REPAIR_PLANNERS', () => {
+	it('registers each kind exactly once and is frozen', () => {
+		const kinds = REPAIR_PLANNERS.map((planner) => planner.kind);
+		expect(new Set(kinds).size).toBe(kinds.length);
+		expect(Object.isFrozen(REPAIR_PLANNERS)).toBe(true);
+	});
+
+	it('returns a schema-valid plan with code-unit-ordered steps for every registered kind', () => {
+		for (const planner of REPAIR_PLANNERS) {
+			const sample = SAMPLES[planner.kind];
+			if (sample === undefined) continue;
+			const result = planForSuggestion(sample);
+			expect(result.ok).toBe(true);
+			if (!result.ok) continue;
+			expect(repairPlanSchema.safeParse(result.value).success).toBe(true);
+			const files = result.value.steps.map((step) => step.file);
+			expect(files).toEqual([...files].sort(compareCodeUnits));
+		}
+	});
+});
+
+describe('linktextForPath', () => {
+	it('drops the markdown extension and a leading ./ but keeps folders', () => {
+		expect(linktextForPath('./notes/B.md')).toBe('notes/B');
+		expect(linktextForPath('B')).toBe('B');
+	});
+});
