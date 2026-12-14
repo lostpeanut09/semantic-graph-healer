@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { canonicalizeLabels, detectCommunities } from '../../../src/core/detection/communities';
+import {
+	canonicalizeLabels,
+	detectCommunities,
+	localMoving,
+	type WeightedGraph,
+} from '../../../src/core/detection/communities';
 import { createGraphView, type GraphView } from '../../../src/core/detection/graphView';
 import { compareCodeUnits } from '../../../src/core/detection/id';
 import type { TypedEdge } from '../../../src/model/graph';
@@ -142,6 +147,99 @@ describe('detectCommunities', () => {
 		);
 		// Insertion order cannot matter at scale either.
 		expect(communitiesOf([...ring(10_000)].reverse())).toStrictEqual(labels);
+	});
+});
+
+describe('localMoving on weighted graphs', () => {
+	/**
+	 * One weighted undirected graph in the shape local moving consumes: sorted
+	 * adjacency, degrees counting self-loops twice, and total weight = degree sum.
+	 */
+	function weightedGraph(
+		nodes: readonly string[],
+		edges: readonly (readonly [string, string, number])[],
+		selfLoops: ReadonlyMap<string, number> = new Map(),
+	): WeightedGraph {
+		const adjacency = new Map<string, { target: string; weight: number }[]>(
+			nodes.map((node) => [node, []]),
+		);
+		for (const [a, b, weight] of edges) {
+			adjacency.get(a)?.push({ target: b, weight });
+			adjacency.get(b)?.push({ target: a, weight });
+		}
+		const degree = new Map<string, number>();
+		const selfLoop = new Map<string, number>();
+		for (const node of nodes) {
+			const neighbors = [...(adjacency.get(node) ?? [])].sort((x, y) =>
+				compareCodeUnits(x.target, y.target),
+			);
+			adjacency.set(node, neighbors);
+			const own = selfLoops.get(node) ?? 0;
+			selfLoop.set(node, own);
+			degree.set(
+				node,
+				neighbors.reduce((sum, entry) => sum + entry.weight, 0) + 2 * own,
+			);
+		}
+		const totalWeight = [...degree.values()].reduce((sum, value) => sum + value, 0);
+		return { adjacency, degree, selfLoop, totalWeight };
+	}
+
+	it('keeps two triangles apart when their internal weight dwarfs the bridge', () => {
+		// Weight 5 is not a power of two: a float gain implementation would drift.
+		const graph = weightedGraph(
+			['a0.md', 'a1.md', 'a2.md', 'b0.md', 'b1.md', 'b2.md'],
+			[
+				['a0.md', 'a1.md', 5],
+				['a1.md', 'a2.md', 5],
+				['a0.md', 'a2.md', 5],
+				['b0.md', 'b1.md', 5],
+				['b1.md', 'b2.md', 5],
+				['b0.md', 'b2.md', 5],
+				['a2.md', 'b0.md', 1],
+			],
+		);
+		const labels = localMoving(graph);
+		expect(new Set(labels.values()).size).toBe(2);
+		expect(labels.get('a0.md')).toBe(labels.get('a2.md'));
+		expect(labels.get('b0.md')).toBe(labels.get('b2.md'));
+		expect(labels.get('a0.md')).not.toBe(labels.get('b0.md'));
+	});
+
+	it('terminates in one sweep on a one-node graph with a self-loop', () => {
+		const graph = weightedGraph(['solo.md'], [], new Map([['solo.md', 4]]));
+		expect(localMoving(graph, { maxPasses: 1 })).toStrictEqual(
+			new Map([['solo.md', 'solo.md']]),
+		);
+	});
+
+	it('keeps a heavy self-loop node out of a strongly linked pair', () => {
+		// The self-loop inflates hub's degree, so the 2m - Sigma*k penalty of joining
+		// the pair outweighs the one light link: a heavy self-loop is hard to pull out.
+		const graph = weightedGraph(
+			['hub.md', 'c0.md', 'c1.md'],
+			[
+				['c0.md', 'c1.md', 100],
+				['hub.md', 'c0.md', 1],
+			],
+			new Map([['hub.md', 100]]),
+		);
+		const labels = localMoving(graph);
+		expect(labels.get('hub.md')).not.toBe(labels.get('c0.md'));
+	});
+
+	it('is order-independent on non-power-of-two weights', () => {
+		const edges = [
+			['x.md', 'y.md', 3],
+			['y.md', 'z.md', 7],
+			['x.md', 'z.md', 3],
+			['z.md', 'w.md', 5],
+		] as const;
+		const forward = localMoving(weightedGraph(['x.md', 'y.md', 'z.md', 'w.md'], edges));
+		const reversed = localMoving(
+			weightedGraph(['x.md', 'y.md', 'z.md', 'w.md'], [...edges].reverse()),
+		);
+		expect(reversed).toStrictEqual(forward);
 	});
 });
 
