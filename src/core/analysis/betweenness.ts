@@ -113,7 +113,7 @@ export function shortestPathStats(
 				sigma[w] = sigma[w]! + sigma[v]!;
 				// Keep every ratio exact: a uniform divisor cancels from
 				// sigma[v] / sigma[w], and the vector never reaches Infinity.
-				if (sigma[w]! > SIGMA_RESCALE_THRESHOLD) {
+				if (sigma[w] > SIGMA_RESCALE_THRESHOLD) {
 					for (let index = 0; index < sigma.length; index++) {
 						sigma[index] = sigma[index]! / SIGMA_RESCALE_THRESHOLD;
 					}

@@ -58,6 +58,9 @@ function intraCommunitySimilarity(
 	return clamp01(linked.size / denominator);
 }
 
+/** Characters no note filename may carry: path separators plus the platform-reserved set. */
+const RESERVED_FILENAME = /[\\/:*?"<>|]/g;
+
 /**
  * A vault folder path is not a filename: the MOC title doubles as the note name
  * Phase 08 creates, so path separators and the characters a filename reserves
@@ -65,7 +68,12 @@ function intraCommunitySimilarity(
  * sanitized.
  */
 function filenameSafe(folder: string): string {
-	return folder.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '-');
+	// Control characters are mapped by code point, so the regexes stay free of a
+	// control-character range.
+	const printable = Array.from(folder, (char) =>
+		char.codePointAt(0)! < 0x20 ? '-' : char,
+	).join('');
+	return printable.replace(RESERVED_FILENAME, '-');
 }
 
 /**
