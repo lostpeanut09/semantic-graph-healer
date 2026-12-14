@@ -118,21 +118,21 @@ describe('clusteringCoefficients', () => {
 		const csr = undirectedOf(triangleEdges());
 		const coefficients = clusteringCoefficients(csr, triangleCounts(csr));
 		expect(Array.from(coefficients.local)).toEqual([1, 1, 1]);
-		expect(coefficients.global).toBe(1);
+		expect(coefficients.globalCoefficient).toBe(1);
 	});
 
 	it('reports every local coefficient 0 and global 0 on a path', () => {
 		const csr = undirectedOf(pathEdges());
 		const coefficients = clusteringCoefficients(csr, triangleCounts(csr));
 		expect(Array.from(coefficients.local)).toEqual([0, 0, 0]);
-		expect(coefficients.global).toBe(0);
+		expect(coefficients.globalCoefficient).toBe(0);
 	});
 
 	it('reports exactly 0.75 global on the square with one diagonal', () => {
 		const csr = undirectedOf(squareWithDiagonalEdges());
 		const coefficients = clusteringCoefficients(csr, triangleCounts(csr));
 		// 3 * 2 triangles / 8 triples
-		expect(coefficients.global).toBe(0.75);
+		expect(coefficients.globalCoefficient).toBe(0.75);
 		for (const value of coefficients.local) expect(Number.isFinite(value)).toBe(true);
 	});
 
@@ -149,8 +149,8 @@ describe('clusteringCoefficients', () => {
 	it('returns finite zeros on the empty graph instead of NaN', () => {
 		const csr = undirectedOf([]);
 		const coefficients = clusteringCoefficients(csr, triangleCounts(csr));
-		expect(coefficients.global).toBe(0);
-		expect(Number.isFinite(coefficients.global)).toBe(true);
+		expect(coefficients.globalCoefficient).toBe(0);
+		expect(Number.isFinite(coefficients.globalCoefficient)).toBe(true);
 		expect(coefficients.local.length).toBe(0);
 	});
 });
