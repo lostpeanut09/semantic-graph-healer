@@ -80,7 +80,17 @@ const analysisReport: AnalysisReport = {
 		generatedAt: 99,
 	},
 	authorities: [{ path: 'a.md', score: 1, rank: 1 }],
-	metrics: [{ path: 'a.md', inDegree: 0, outDegree: 1, degree: 1, community: null, pageRank: 1 }],
+	metrics: [
+		{
+			path: 'a.md',
+			inDegree: 0,
+			outDegree: 1,
+			degree: 1,
+			community: null,
+			pageRank: 1,
+			betweenness: 0.5,
+		},
+	],
 	centrality: [{ path: 'a.md', betweenness: 0.5, closenessHarmonic: 0.25 }],
 	clustering: [{ path: 'a.md', local: 0.5, triangles: 1 }],
 	cocitation: [{ path: 'a.md', partners: [{ path: 'b.md', score: 2 }], maxScore: 2 }],
@@ -226,6 +236,36 @@ describe('worker protocol schemas', () => {
 		expect(
 			analysisReportSchema.safeParse({ ...analysisReport, mocSuggestions: [incomplete] }).success,
 		).toBe(false);
+	});
+});
+
+describe('analysis report plain-data contract', () => {
+	it('round-trips through structuredClone deep-equal and stays schema-valid', () => {
+		const clone = structuredClone(analysisReport);
+		expect(clone).toEqual(analysisReport);
+		expect(analysisReportSchema.safeParse(clone).success).toBe(true);
+	});
+
+	it('rejects a Map where a list belongs, without throwing', () => {
+		const withMap = {
+			...analysisReport,
+			authorities: new Map([['a.md', { path: 'a.md', score: 1, rank: 1 }]]),
+		};
+		expect(analysisReportSchema.safeParse(withMap).success).toBe(false);
+	});
+
+	it('rejects a function where a score belongs, without throwing', () => {
+		const first = analysisReport.predictions[0]!;
+		const withFunction = {
+			...analysisReport,
+			predictions: [{ ...first, candidates: [{ ...first.candidates[0], blended: () => 1 }] }],
+		};
+		expect(analysisReportSchema.safeParse(withFunction).success).toBe(false);
+	});
+
+	it('accepts a partial truncated record with fewer rows than its flag implies', () => {
+		const partial = { ...analysisReport, predictions: [], truncated: { predictions: true } };
+		expect(analysisReportSchema.safeParse(partial).success).toBe(true);
 	});
 });
 
