@@ -3,6 +3,7 @@
  * component lookups and an injected weights object (the vector-weighted
  * variant), clamped at the boundary and ordered deterministically.
  */
+import { clamp01, round3 } from '../detection/constants';
 import { compareCodeUnits } from '../detection/id';
 
 /** One candidate: the note path and its raw similarity to the source. */
@@ -29,20 +30,43 @@ export interface RankedCandidate extends Candidate {
 	readonly score: number;
 }
 
-/** The locked HTR weights (ANL-07). */
+/** The locked HTR weights (ANL-07): similarity-heavy, centrality second. */
 export const DEFAULT_HTR_WEIGHTS: HtrWeights = Object.freeze({
-	similarity: 0,
-	folderDepth: 0,
-	centrality: 0,
+	similarity: 0.5,
+	folderDepth: 0.2,
+	centrality: 0.3,
 });
 
-/** RED stub: returns every candidate unscored and unsorted. */
+/** Hostile input is not a score: a non-finite number coerces to 0. */
+function finiteOrZero(value: number): number {
+	return Number.isFinite(value) ? value : 0;
+}
+
+/**
+ * Scores every candidate with HTR and returns one deterministic order:
+ * `(score desc, path asc)`.
+ *
+ * Every component is coerced from non-finite to 0 and clamped to 0..1, the
+ * weights are coerced the same way, and the weighted sum is rounded once at
+ * this record boundary - so no input produces a NaN score and equal scores
+ * never reorder between runs (T-06-19, T-06-20).
+ */
 export function rankCandidates(
 	candidates: readonly Candidate[],
 	lookup: RankingLookup,
 	weights: HtrWeights = DEFAULT_HTR_WEIGHTS,
 ): RankedCandidate[] {
-	void lookup;
-	void weights;
-	return candidates.map((item) => ({ ...item, score: 0 })).sort((a, b) => compareCodeUnits(a.path, b.path));
+	const similarityWeight = finiteOrZero(weights.similarity);
+	const folderDepthWeight = finiteOrZero(weights.folderDepth);
+	const centralityWeight = finiteOrZero(weights.centrality);
+	return candidates
+		.map((candidate) => ({
+			...candidate,
+			score: round3(
+				similarityWeight * clamp01(finiteOrZero(candidate.similarity)) +
+					folderDepthWeight * clamp01(finiteOrZero(lookup.folderDepthScore(candidate.path))) +
+					centralityWeight * clamp01(finiteOrZero(lookup.centralityScore(candidate.path))),
+			),
+		}))
+		.sort((a, b) => b.score - a.score || compareCodeUnits(a.path, b.path));
 }
