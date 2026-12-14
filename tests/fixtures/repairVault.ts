@@ -98,7 +98,7 @@ export function createRepairVault(options: RepairVaultOptions = {}): RepairVault
 			await app.vault.modify(requireFile(path), content);
 		},
 		externalDelete: async (path) => {
-			await app.vault.delete(requireFile(path));
+			await app.fileManager.trashFile(requireFile(path));
 		},
 		mtime: (path) => requireFile(path).stat.mtime,
 		beforeWrite: (position, hook) => {
