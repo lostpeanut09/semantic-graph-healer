@@ -33,6 +33,8 @@ export interface AnalysisInput {
 	readonly constants?: AnalysisConstants;
 	/** Explicit clock stamp; wins over `options.now` so a test pins every timestamp. */
 	readonly now?: number;
+	/** Precomputed partition; the worker injects its memoized one, tests may omit it. */
+	readonly communities?: ReadonlyMap<string, number>;
 }
 
 /**
@@ -85,7 +87,7 @@ export function runAnalysis(input: AnalysisInput): AnalysisReport {
 
 	return assembleAnalysisReport({
 		graph,
-		communities: detectCommunities(graph),
+		communities: input.communities ?? detectCommunities(graph),
 		rank,
 		authorities,
 		method,

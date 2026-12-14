@@ -4,8 +4,9 @@
  */
 import { runAnalysis } from '../core/analysis/analyze';
 import type { AnalysisOptions, AnalysisReport } from '../core/analysis/types';
+import { detectCommunities } from '../core/detection/communities';
 import { createDetectionContext } from '../core/detection/context';
-import { createGraphView } from '../core/detection/graphView';
+import { createGraphView, type GraphView } from '../core/detection/graphView';
 import { runDetection } from '../core/detection/registry';
 import type { DetectionOptions, DetectionReport } from '../core/detection/types';
 import type { TypedEdge } from '../model/graph';
@@ -44,6 +45,27 @@ function countersOf(state: AnalysisState): AnalysisCounters {
 		countersByState.set(state, counters);
 	}
 	return counters;
+}
+
+/**
+ * Revisions are derived bookkeeping like the counters: `version` moves only on a
+ * graph delta (topology), `factsRevision` only on a facts batch - a metadata
+ * change must never invalidate the topology-keyed partition.
+ */
+interface StateRevision {
+	version: number;
+	factsRevision: number;
+}
+
+const revisionByState = new WeakMap<AnalysisState, StateRevision>();
+
+function revisionOf(state: AnalysisState): StateRevision {
+	let revision = revisionByState.get(state);
+	if (!revision) {
+		revision = { version: 0, factsRevision: 0 };
+		revisionByState.set(state, revision);
+	}
+	return revision;
 }
 
 /** Creates an empty AnalysisState with its derived counters initialized lazily. */
@@ -119,6 +141,8 @@ export function applyDelta(state: AnalysisState, delta: GraphDelta): GraphStats 
 		removeNote(state, counters, upsert.path);
 		addNote(state, counters, upsert.path, upsert.edges);
 	}
+	// Only a delta moves topology: the partition cache keys on this version.
+	if (delta.deletes.length > 0 || delta.upserts.length > 0) revisionOf(state).version += 1;
 	return graphStats(state);
 }
 
@@ -128,6 +152,8 @@ export function applyDelta(state: AnalysisState, delta: GraphDelta): GraphStats 
  */
 export function applyFactsToState(state: AnalysisState, notes: readonly NoteFacts[]): GraphStats {
 	for (const note of notes) state.noteFacts.set(note.path, note);
+	// Facts never move topology, but the report consumes them: its cache keys on this.
+	if (notes.length > 0) revisionOf(state).factsRevision += 1;
 	return graphStats(state);
 }
 
@@ -137,15 +163,50 @@ export function graphStats(state: AnalysisState): GraphStats {
 	return { nodes: counters.nodes, edges: counters.edges, unresolved: counters.unresolved };
 }
 
+/** The last partition per state, keyed by the graph version it was computed from. */
+const partitionByState = new WeakMap<
+	AnalysisState,
+	{ version: number; partition: Map<string, number> }
+>();
+
+/**
+ * The memoized community partition for the state's current graph version.
+ *
+ * Facts never invalidate it: the partition depends on topology only. A topology
+ * change bumps the version in `applyDelta`, so the next call recomputes.
+ */
+export function partitionFor(state: AnalysisState, graph: GraphView): ReadonlyMap<string, number> {
+	const { version } = revisionOf(state);
+	const cached = partitionByState.get(state);
+	if (cached !== undefined && cached.version === version) return cached.partition;
+	const partition = detectCommunities(graph);
+	partitionByState.set(state, { version, partition });
+	return partition;
+}
+
+/** The last analysis report per state, keyed by both revisions and the caller options. */
+const reportByState = new WeakMap<
+	AnalysisState,
+	{ version: number; factsRevision: number; optionsKey: string; report: AnalysisReport }
+>();
+
+/** Options are part of the report cache key: a different stamp or damping must recompute. */
+function optionsKeyOf(options: AnalysisOptions | undefined): string {
+	return `${options?.pageRankDamping ?? ''}|${options?.pageRankMaxIterations ?? ''}|${options?.now ?? ''}`;
+}
+
 /**
  * Runs one detection pass over the current state - the single code path shared
  * by the worker's detect handler and the inline runner. An injected `now` stamp
- * wins; otherwise the clock is read here.
+ * wins; otherwise the clock is read here. The partition is memoized by graph
+ * version, so a detect never pays Louvain twice for an unchanged graph.
  */
 export function detectInState(state: AnalysisState, options: DetectionOptions = {}): DetectionReport {
+	const graph = createGraphView(state);
 	const context = createDetectionContext({
-		graph: createGraphView(state),
+		graph,
 		notes: state.noteFacts,
+		communities: partitionFor(state, graph),
 		options,
 		now: options.now ?? Date.now(),
 	});
@@ -156,10 +217,32 @@ export function detectInState(state: AnalysisState, options: DetectionOptions = 
  * Runs one analysis pass over the current state - the single code path shared
  * by the worker's analyze handler and the inline runner. The GraphView is
  * built once here and the report assembler never sees the mutable state.
+ *
+ * The whole report is memoized on (version, factsRevision, options): an
+ * unchanged graph returns the identical object, a topology delta or a facts
+ * batch recomputes it, and the partition itself is shared with `detect`.
  */
 export function analyzeInState(state: AnalysisState, options?: AnalysisOptions): AnalysisReport {
 	const graph = createGraphView(state);
-	return runAnalysis({ graph, notes: state.noteFacts, options });
+	const { version, factsRevision } = revisionOf(state);
+	const optionsKey = optionsKeyOf(options);
+	const cached = reportByState.get(state);
+	if (
+		cached !== undefined &&
+		cached.version === version &&
+		cached.factsRevision === factsRevision &&
+		cached.optionsKey === optionsKey
+	) {
+		return cached.report;
+	}
+	const report = runAnalysis({
+		graph,
+		notes: state.noteFacts,
+		options,
+		communities: partitionFor(state, graph),
+	});
+	reportByState.set(state, { version, factsRevision, optionsKey, report });
+	return report;
 }
 
 /** Dispatches a parsed request, always echoing its id. */
