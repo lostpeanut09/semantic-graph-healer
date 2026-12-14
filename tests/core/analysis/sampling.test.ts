@@ -79,7 +79,11 @@ function ranks(values: readonly number[]): number[] {
 	return result;
 }
 
-/** Spearman rank correlation with tie-aware average ranks. */
+/**
+ * Spearman rank correlation with tie-aware average ranks. A constant vector
+ * has no rank information, so it correlates with nothing: 0, never 1 - a
+ * vacuous all-zero sample must fail the A12 thresholds, not pass them.
+ */
 function spearman(a: readonly number[], b: readonly number[]): number {
 	const rankA = ranks(a);
 	const rankB = ranks(b);
@@ -96,7 +100,7 @@ function spearman(a: readonly number[], b: readonly number[]): number {
 		varianceA += deviationA * deviationA;
 		varianceB += deviationB * deviationB;
 	}
-	return varianceA === 0 || varianceB === 0 ? 1 : covariance / Math.sqrt(varianceA * varianceB);
+	return varianceA === 0 || varianceB === 0 ? 0 : covariance / Math.sqrt(varianceA * varianceB);
 }
 
 describe('samplingErrorBound', () => {
@@ -198,6 +202,10 @@ describe('centrality in the analysis report', () => {
 		const pivots = selectPivots(csr.paths.length, 200, DEFAULT_ANALYSIS_CONSTANTS.pivotSeed);
 		expect(pivots.length).toBe(200);
 		const sampled = brandesBetweenness(csr, pivots);
+		// A constant sample carries no information: without this, an all-zero
+		// regression would still clear the loose error bound below (A12's exact
+		// magnitudes are small) and the rank floor.
+		expect(new Set(sampled).size).toBeGreaterThan(1);
 
 		let maxError = 0;
 		for (let v = 0; v < exact.length; v++) {
@@ -218,6 +226,7 @@ describe('centrality in the analysis report', () => {
 		const exact = harmonicCloseness(csr, allPivots(csr));
 		const pivots = selectPivots(csr.paths.length, 200, DEFAULT_ANALYSIS_CONSTANTS.pivotSeed);
 		const sampled = harmonicCloseness(csr, pivots);
+		expect(new Set(sampled).size).toBeGreaterThan(1);
 		// harmonicCloseness already applies the n/k Horvitz-Thompson scale, so the
 		// sampled vector is directly comparable to the exact one - no second scale.
 		let maxError = 0;
