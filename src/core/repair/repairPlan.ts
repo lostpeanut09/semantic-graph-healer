@@ -9,7 +9,7 @@
  */
 import * as z from 'zod/mini';
 import type { Suggestion } from '../detection/types';
-import { err, ok, type Result } from '../../model/errors';
+import { err, type Result } from '../../model/errors';
 import { fnv1aHex } from '../../model/hash';
 
 // ---------------------------------------------------------------------------
@@ -26,7 +26,10 @@ export const appendLinkStepSchema = z.object({
 /** Discriminated union so a later repair kind extends it without touching the executor. */
 export const repairStepSchema = z.discriminatedUnion('kind', [appendLinkStepSchema]);
 
+/** One validated append-link step. */
 export type AppendLinkStep = z.infer<typeof appendLinkStepSchema>;
+
+/** Any validated repair step; the union grows with each repair kind. */
 export type RepairStep = z.infer<typeof repairStepSchema>;
 
 /** Why a plan exists: the suggestion it came from, and optionally the finding. */
@@ -35,6 +38,7 @@ export const repairReasonSchema = z.object({
 	findingId: z.optional(z.string()),
 });
 
+/** Validated reason for a plan or memento. */
 export type RepairReason = z.infer<typeof repairReasonSchema>;
 
 /** A validated write plan: every step is internal data, never user text. */
@@ -45,6 +49,7 @@ export const repairPlanSchema = z.object({
 	steps: z.array(repairStepSchema),
 });
 
+/** A validated repair plan. */
 export type RepairPlan = z.infer<typeof repairPlanSchema>;
 
 // ---------------------------------------------------------------------------
@@ -57,7 +62,10 @@ export const MEMENTO_SCHEMA_VERSION = 1;
 /** The batch state machine; `applied` is only ever set after every file verified. */
 export const MEMENTO_STATES = ['prepared', 'applied', 'undone', 'rolled-back', 'partial'] as const;
 
+/** Schema of the batch state machine. */
 export const mementoStateSchema = z.enum(MEMENTO_STATES);
+
+/** One legal batch state. */
 export type MementoState = z.infer<typeof mementoStateSchema>;
 
 /** One file's full pre-image and intended post-image, fingerprinted for honesty checks. */
@@ -69,6 +77,7 @@ export const mementoFileSchema = z.object({
 	afterHash: z.string(),
 });
 
+/** One file's journal entry. */
 export type MementoFile = z.infer<typeof mementoFileSchema>;
 
 /** A whole batch as one record: one put keeps every state transition atomic. */
@@ -83,6 +92,7 @@ export const mementoBatchSchema = z.object({
 	lastError: z.optional(z.string()),
 });
 
+/** One whole batch as persisted: pre-images, post-images and the state machine. */
 export type MementoBatch = z.infer<typeof mementoBatchSchema>;
 
 /** Builds a journal file entry, hashing exactly as the store will re-verify it. */
@@ -104,6 +114,7 @@ export type FileOutcome =
 	| 'pre-state-mismatch'
 	| 'not-written';
 
+/** One file's outcome in a batch report. */
 export interface FileReport {
 	readonly path: string;
 	readonly outcome: FileOutcome;
@@ -200,6 +211,7 @@ export interface HistoryPort {
 /** Marks a line this plugin inserted, so a later repair can recognise its own output. */
 export const MANAGED_LINK_MARKER = '%% sgh:repair %%';
 
+/** The managed line for one link text, marker included. */
 export function managedLinkLine(linktext: string): string {
 	return `${MANAGED_LINK_MARKER} [[${linktext}]]`;
 }
@@ -232,6 +244,7 @@ export function nextRepairId(prefix: 'plan' | 'batch'): string {
 	return `${prefix}-${Date.now().toString(36)}-${idCounter.toString(36)}`;
 }
 
+/** Injectable ids for deterministic tests; production callers omit them. */
 export interface PlanIds {
 	readonly id?: string;
 	readonly batchId?: string;
@@ -245,7 +258,28 @@ export function planForSuggestion(
 	suggestion: Suggestion,
 	ids: PlanIds = {},
 ): Result<RepairPlan, RepairError> {
-	void addReciprocalPayloadSchema;
-	void ids;
-	return err({ kind: 'unknown_suggestion', suggestionKind: suggestion.kind });
+	if (suggestion.kind !== 'add-reciprocal') {
+		return err({ kind: 'unknown_suggestion', suggestionKind: suggestion.kind });
+	}
+	const payload = addReciprocalPayloadSchema.safeParse(suggestion.payload);
+	if (!payload.success) {
+		return err({
+			kind: 'unknown_suggestion',
+			suggestionKind: suggestion.kind,
+			message: 'the add-reciprocal payload does not carry string from/to paths',
+		});
+	}
+	const plan: RepairPlan = {
+		id: ids.id ?? nextRepairId('plan'),
+		batchId: ids.batchId ?? nextRepairId('batch'),
+		reason: { suggestionKind: suggestion.kind },
+		steps: [
+			{
+				kind: 'append-link',
+				file: payload.data.from,
+				linktext: linktextForPath(payload.data.to),
+			},
+		],
+	};
+	return { ok: true, value: repairPlanSchema.parse(plan) };
 }

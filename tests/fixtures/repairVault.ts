@@ -72,12 +72,12 @@ export function createRepairVault(options: RepairVaultOptions = {}): RepairVault
 			const hook = hooks.get(calls);
 			hooks.delete(calls);
 			if (hook !== undefined) await hook();
+			log.push(`start:${path}`);
 			if (hold !== null) {
 				const held = hold;
 				hold = null;
 				await held.promise;
 			}
-			log.push(`start:${path}`);
 			const written = await app.vault.process(requireFile(path), fn);
 			log.push(`end:${path}`);
 			return written;
