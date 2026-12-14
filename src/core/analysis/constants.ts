@@ -95,7 +95,17 @@ export const DEFAULT_ANALYSIS_CONSTANTS: AnalysisConstants = Object.freeze({
 /**
  * The shipped transport budgets (A8): 200k rows for every per-note record list,
  * 10k MOC suggestions (one per qualifying community) and 100k metric records
- * (one per note). The per-note caps bound one row; only these bound the report.
+ * (one per note).
+ *
+ * These bound the assembled report's row count, not the memory the pass peaks
+ * at: every kernel materializes its rows first - the per-note caps bound one
+ * note (100 prediction candidates, 50 co-citation partners, 20 similarity
+ * partners) - and truncation happens once at assembly. At the 100k-note design
+ * scale each list holds at most one row per note, so no budget binds: they are
+ * a guard for larger vaults, and peak memory is O(n * per-note cap). Bounding
+ * the peak itself would mean applying the budgets inside the kernels (bounded
+ * top-K heaps) or counting nested entries; that is a documented limitation of
+ * this design, not a property of these numbers.
  */
 export const DEFAULT_TRANSPORT_BUDGETS: TransportBudgets = Object.freeze({
 	authorities: 200_000,
