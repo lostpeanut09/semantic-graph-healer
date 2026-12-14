@@ -4,10 +4,22 @@ import SemanticGraphHealerPlugin from '../src/main';
 import { INDEX_PROGRESS_EVENT, INDEX_STATE_EVENT } from '../src/core/index/indexState';
 import { VaultIndexService } from '../src/core/index/vaultIndexService';
 import { IndexedDbIndex, vaultDbName } from '../src/infra/indexedDbIndex';
+import { MementoStore, openRepairDb, repairDbName } from '../src/infra/mementoStore';
+import { MEMENTO_SCHEMA_VERSION } from '../src/core/repair/repairPlan';
+import { fnv1aHex } from '../src/model/hash';
+import { NativeMetadataSource } from '../src/adapters/nativeMetadataSource';
 import { WorkerHost } from '../src/infra/workerHost';
 import { AI_PROVIDER_KEY_ID } from '../src/services/keychainService';
 import { HealerLogger } from '../src/services/logger';
 import { createManifest } from './conftest';
+
+// The edges provider must run both the metadata read and the merge; a spy on the
+// pure function proves the second half, which behavior alone cannot observe.
+vi.mock('../src/model/graph', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('../src/model/graph')>();
+	return { ...actual, mergeEdges: vi.fn(actual.mergeEdges) };
+});
+import { mergeEdges } from '../src/model/graph';
 
 /** The mock's constructor hook, the only seam a Notice assertion can spy on. */
 type NoticeHook = { constructor__(message: DocumentFragment | string, duration?: number): void };
@@ -340,6 +352,139 @@ describe('SemanticGraphHealerPlugin', () => {
 			app.workspace.setLayoutReady__();
 
 			await vi.waitFor(() => expect(error).toHaveBeenCalledWith(expect.stringContaining('boom')));
+		});
+	});
+
+	describe('repair pipeline lifecycle', () => {
+		afterEach(() => {
+			vi.restoreAllMocks();
+		});
+
+		/** Builds a plugin over a fresh mock app; `data` seeds `data.json` before onload. */
+		const setup = (data?: unknown, files: Record<string, string> = {}) => {
+			const app = App.createConfigured__({ files });
+			const plugin = new SemanticGraphHealerPlugin(app, createManifest());
+			if (data !== undefined) {
+				(plugin as unknown as { data__: unknown }).data__ = data;
+			}
+			return { app, plugin };
+		};
+
+		/** Deletes the per-vault database so one run's persisted rows cannot leak into another. */
+		async function deleteDb(name: string): Promise<void> {
+			await new Promise<void>((resolve, reject) => {
+				const request = indexedDB.deleteDatabase(name);
+				request.onsuccess = () => resolve();
+				request.onerror = () => reject(new Error(request.error?.message ?? 'deleteDatabase failed'));
+			});
+		}
+
+		it('opens the repair database beside the index database when persistence is enabled', async () => {
+			const dbName = repairDbName('/mock-vault', Platform.isWin);
+			await deleteDb(dbName);
+			const { app, plugin } = setup();
+
+			await plugin.onload();
+			app.workspace.setLayoutReady__();
+
+			await vi.waitFor(() => expect(plugin.repairStore).toBeInstanceOf(MementoStore));
+		});
+
+		it('keeps undo session-only and says so when persistence is disabled', async () => {
+			const notice = vi.spyOn(Notice.prototype as unknown as NoticeHook, 'constructor__');
+			const { app, plugin } = setup({ thresholds: { persistIndex: false } });
+
+			await plugin.onload();
+			app.workspace.setLayoutReady__();
+			await vi.waitFor(() => expect(plugin.repairService).toBeDefined());
+
+			expect(plugin.repairStore).toBeNull();
+			const messages = notice.mock.calls.map(([message]) => String(message));
+			expect(messages.some((message) => message.includes('session-only'))).toBe(true);
+		});
+
+		it('classifies a prepared batch on start and surfaces it with a notice', async () => {
+			const dbName = repairDbName('/mock-vault', Platform.isWin);
+			await deleteDb(dbName);
+			const seeded = await openRepairDb(dbName);
+			expect(seeded).not.toBeNull();
+			const before = 'the image a crash interrupted';
+			const after = 'the image it never reached';
+			await seeded?.prepare({
+				batchId: 'crash-1',
+				schemaVersion: MEMENTO_SCHEMA_VERSION,
+				createdAt: 1,
+				lastAccessedAt: 1,
+				state: 'prepared',
+				reason: { suggestionKind: 'add-reciprocal' },
+				files: [
+					{ path: 'gone.md', before, after, beforeHash: fnv1aHex(before), afterHash: fnv1aHex(after) },
+				],
+			});
+			seeded?.close();
+			const notice = vi.spyOn(Notice.prototype as unknown as NoticeHook, 'constructor__');
+			const { app, plugin } = setup();
+
+			await plugin.onload();
+			app.workspace.setLayoutReady__();
+
+			await vi.waitFor(() => {
+				const messages = notice.mock.calls.map(([message]) => String(message));
+				expect(messages.some((message) => message.includes('Repair recovery'))).toBe(true);
+			});
+		});
+
+		it('closes the repair database only after the journal flush settles', async () => {
+			const dbName = repairDbName('/mock-vault', Platform.isWin);
+			await deleteDb(dbName);
+			const { app, plugin } = setup();
+			plugin.load();
+			app.workspace.setLayoutReady__();
+			await vi.waitFor(() => expect(plugin.repairStore).toBeInstanceOf(MementoStore));
+
+			let release!: () => void;
+			const flushed = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			vi.spyOn(plugin.repairQueue, 'idle').mockReturnValue(flushed);
+			const close = vi.spyOn(MementoStore.prototype, 'close');
+
+			plugin.unload();
+			expect(close).not.toHaveBeenCalled();
+
+			release();
+			await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+		});
+
+		it('builds the edge provider from metadata edges and the merge, and never takes an index exclusive section', async () => {
+			const edgesForPath = vi.spyOn(NativeMetadataSource.prototype, 'edgesForPath');
+			const runExclusive = vi.spyOn(VaultIndexService.prototype, 'runExclusive');
+			const { app, plugin } = setup(undefined, { 'A.md': '---\nup: "[[B]]"\n---\n\n# A\n' });
+			plugin.load();
+			app.workspace.setLayoutReady__();
+			await vi.waitFor(() => expect(plugin.repairService).toBeDefined());
+			runExclusive.mockClear();
+
+			const reviewed = await plugin.repairService.review({
+				kind: 'resolve-conflict',
+				payload: { note: 'A.md', key: 'up', values: ['B.md'] },
+			});
+
+			expect(reviewed.ok).toBe(false);
+			expect(edgesForPath).toHaveBeenCalledWith('A.md');
+			expect(vi.mocked(mergeEdges)).toHaveBeenCalled();
+
+			const applied = await plugin.repairService.apply(
+				{
+					id: 'plan-wired',
+					batchId: 'batch-wired',
+					reason: { suggestionKind: 'add-reciprocal' },
+					steps: [{ kind: 'append-link', file: 'A.md', linktext: 'B' }],
+				},
+				{ confirmedByUser: true },
+			);
+			expect(applied.ok).toBe(true);
+			expect(runExclusive).not.toHaveBeenCalled();
 		});
 	});
 });
