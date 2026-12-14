@@ -110,6 +110,20 @@ describe('truncateByBudget', () => {
 });
 
 describe('assembleAnalysisReport transport budgets', () => {
+	it('renumbers authorities so every rank matches its assembled position', () => {
+		const input = {
+			...baseInput(),
+			// Rounded-score tie: the kernel emitted z first, the assembled order is a first.
+			authorities: [
+				{ path: 'z.md', score: 0.5, rank: 1 },
+				{ path: 'a.md', score: 0.5, rank: 2 },
+			],
+		};
+		const report = assembleAnalysisReport(input);
+		expect(report.authorities.map((authority) => authority.path)).toEqual(['a.md', 'z.md']);
+		expect(report.authorities.map((authority) => authority.rank)).toEqual([1, 2]);
+	});
+
 	it('flags every list, not just the ones it dropped rows from', () => {
 		const report = assembleAnalysisReport(baseInput());
 		expect(report.truncated).toEqual({

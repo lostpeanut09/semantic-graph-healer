@@ -114,7 +114,14 @@ export function assembleAnalysisReport(input: AssembleAnalysisReportInput): Anal
 		betweenness: round3(centrality.betweenness[position] ?? 0),
 		closenessHarmonic: round3(centrality.closeness[position] ?? 0),
 	}));
-	const authorities = rankAuthorities(input.authorities);
+	// Re-sorting by the rounded score can collapse the kernel's order (rounding
+	// ties, path tie-breaks), so the rank field is renumbered from the final
+	// position - the type documents rank as the 1-based position, and a record
+	// must never contradict where it actually sits.
+	const authorities = rankAuthorities(input.authorities).map((record, position) => ({
+		...record,
+		rank: position + 1,
+	}));
 	const similarityRows: SimilarityRecord[] = [...input.similarities]
 		.sort((a, b) => compareCodeUnits(a.path, b.path))
 		.map((record) => ({
