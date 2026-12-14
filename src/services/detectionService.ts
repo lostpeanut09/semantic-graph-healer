@@ -115,13 +115,21 @@ export class DetectionService extends EventTarget {
 	}
 
 	/**
-	 * Index idles, then one whole analysis pass runs - exclusively when the index
-	 * provides the hook - and returns its typed Result. Same route as {@link run},
-	 * without the canvas merge: the analysis report is the worker's own output.
+	 * Index idles, facts are backfilled exactly as {@link run} does (analysis
+	 * consumes folder depth, centrality and MOC titles from them), then one whole
+	 * analysis pass runs - exclusively when the index provides the hook - and
+	 * returns its typed Result. Same route as {@link run}, without the canvas
+	 * merge: the analysis report is the worker's own output.
 	 */
 	async analyze(options?: AnalysisOptions): Promise<Result<AnalysisReport>> {
 		await this.deps.index.whenIdle();
+		const backfilled = await this.backfillFacts();
+		if (!backfilled.ok) return backfilled;
 		const analyze = () => this.deps.runner.analyze(options);
+		// Re-check right before analyzing, and hold the index chain when the
+		// service can: a pass starting during the facts backfill would otherwise
+		// be read half-applied (WR-05) - the same contract as run().
+		await this.deps.index.whenIdle();
 		const analyzed = this.deps.index.runExclusive
 			? await this.deps.index.runExclusive(analyze)
 			: await analyze();

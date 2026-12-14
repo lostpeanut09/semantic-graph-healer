@@ -5,6 +5,8 @@ import { WorkerHost } from '../../src/infra/workerHost';
 import { WorkerGraphRunner } from '../../src/infra/workerGraphRunner';
 import type { NoteFacts } from '../../src/model/noteFacts';
 import type { TypedEdge } from '../../src/model/graph';
+import type { IMetadataSource } from '../../src/ports/metadataSource';
+import type { GraphRunner } from '../../src/ports/graphEngine';
 import { DetectionService } from '../../src/services/detectionService';
 import {
 	createAnalysisState,
@@ -133,6 +135,49 @@ describe('analysis pipeline', () => {
 		await expect(pending).resolves.toMatchObject({ ok: false, error: { kind: 'parse' } });
 	});
 
+	it('backfills note facts before analyze, exactly like run', async () => {
+		const inline = new InlineGraphRunner();
+		await inline.applyDelta(vaultDelta());
+		const order: string[] = [];
+		const runner: GraphRunner = {
+			applyDelta: (delta) => inline.applyDelta(delta),
+			stats: () => inline.stats(),
+			applyFacts: (batch) => {
+				order.push('facts');
+				return inline.applyFacts(batch);
+			},
+			detect: (options) => inline.detect(options),
+			analyze: (options) => {
+				order.push('analyze');
+				return inline.analyze(options);
+			},
+			dispose: () => inline.dispose(),
+		};
+		const source: IMetadataSource = {
+			edgesForPath: () => ({ ok: true, value: [] }),
+			factsForPath: (path) => ({ ok: true, value: facts(path) }),
+			dirtyPaths: new Set(),
+			drainDirtyPaths: () => [],
+		};
+		const service = new DetectionService({
+			runner,
+			source,
+			canvas: { readAll: () => Promise.resolve({ canvases: [], skipped: [] }) },
+			index: {
+				whenIdle: () => Promise.resolve(),
+				getIndexState: () => initialIndexState(),
+				drainChangedPaths: () => [],
+			},
+			files: () => [...PATHS],
+			now: () => NOW,
+		});
+
+		const result = await service.analyze({ now: NOW });
+
+		expect(result.ok).toBe(true);
+		expect(order).toEqual(['facts', 'analyze']);
+	});
+
 	it('runs DetectionService.analyze exclusively after the index idles', async () => {
 		const inline = new InlineGraphRunner();
 		await inline.applyDelta(vaultDelta());
@@ -161,6 +206,7 @@ describe('analysis pipeline', () => {
 		expect(result.ok).toBe(true);
 		if (!result.ok) return;
 		expect(result.value.summary.notes).toBe(12);
-		expect(calls).toEqual(['idle', 'exclusive']);
+		// Two idle checks bracket the facts backfill, exactly like run().
+		expect(calls).toEqual(['idle', 'idle', 'exclusive']);
 	});
 });
