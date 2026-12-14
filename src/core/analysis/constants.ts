@@ -52,7 +52,7 @@ export interface AnalysisConstants {
 	readonly predictionMaxCandidates: number;
 	/** Co-citation source hub guard: a source with more out-links contributes no pairs (T-06-10). */
 	readonly cocitationHubGuard: number;
-	/** Co-citation partner cap per note, applied after ranking. */
+	/** Co-citation partner cap per note: bounds the record and the accumulator. */
 	readonly cocitationPairCap: number;
 	/** Lowest accumulated pair score kept in a record. */
 	readonly cocitationMinScore: number;

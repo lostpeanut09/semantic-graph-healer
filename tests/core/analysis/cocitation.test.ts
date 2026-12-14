@@ -107,6 +107,22 @@ describe('computeCocitation', () => {
 		expect(record.partners[49]!.path).toBe('p49.md');
 	});
 
+	it('bounds a note partner map while accumulating, keeping the best counts', () => {
+		// 150 distinct partners: the accumulator is pruned to the cap twice on the
+		// way. Three-digit names keep code-unit order numeric, so the unbounded
+		// result (all counts 1, path tie-break) is p000..p049 - and the pruned
+		// accumulator must keep exactly that set, not an insertion-order slice.
+		const partners = Array.from({ length: 150 }, (_, i) => `p${String(i).padStart(3, '0')}.md`);
+		const edges = partners.flatMap((partner, i) => [
+			edge(`s${String(i).padStart(3, '0')}.md`, 'a.md'),
+			edge(`s${String(i).padStart(3, '0')}.md`, partner),
+		]);
+		const record = recordOf(computeCocitation(viewOf(edges), lookup()), 'a.md')!;
+		expect(record.partners).toHaveLength(50);
+		expect(record.partners[0]!.path).toBe('p000.md');
+		expect(record.partners[49]!.path).toBe('p049.md');
+	});
+
 	it('orders partners by the ranker, so a lookup boost outranks a higher raw score', () => {
 		const graph = viewOf([
 			edge('s1.md', 'a.md'),

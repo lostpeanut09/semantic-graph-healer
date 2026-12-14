@@ -6,7 +6,9 @@
  * Pair accumulation costs `sum d(S)^2` over sources, bounded by the hub guard,
  * instead of the unbounded `sum deg(p)` a per-note recomputation would walk on
  * a hub. Each unordered pair is scored once per shared source and stored in
- * both directions, so every note's row lists its own partners (T-06-10).
+ * both directions, so every note's row lists its own partners (T-06-10). The
+ * accumulator itself is bounded per note (see `increment`): the hub guard
+ * bounds one source, not the sum over sources.
  */
 import { round3 } from '../detection/constants';
 import { compareCodeUnits } from '../detection/id';
@@ -42,6 +44,7 @@ export function computeCocitation(
 	constants: AnalysisConstants = DEFAULT_ANALYSIS_CONSTANTS,
 ): CocitationRecord[] {
 	const pairs = new Map<string, Map<string, number>>();
+	const cap = constants.cocitationPairCap;
 	const increment = (note: string, partner: string): void => {
 		let partners = pairs.get(note);
 		if (partners === undefined) {
@@ -49,6 +52,20 @@ export function computeCocitation(
 			pairs.set(note, partners);
 		}
 		partners.set(partner, (partners.get(partner) ?? 0) + 1);
+		// The accumulator's size is sum d(S)^2 over sources - the hub guard bounds
+		// one source, not the sum - so a note's map is pruned to the best `cap`
+		// partners (count desc, path asc: the order the record ranking starts
+		// from) whenever it crosses twice that. Memory stays O(n * cap), and a
+		// note whose partners fit under the cap is untouched. A pruned partner
+		// can return through a later source with a reset count; its score is then
+		// understated rather than its row unbounded.
+		if (partners.size > cap * 2) {
+			const kept = [...partners]
+				.sort((a, b) => b[1] - a[1] || compareCodeUnits(a[0], b[0]))
+				.slice(0, cap);
+			partners.clear();
+			for (const [path, score] of kept) partners.set(path, score);
+		}
 	};
 	for (const source of graph.sortedNotes) {
 		const targets = graph.out(source);
