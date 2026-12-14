@@ -5,6 +5,7 @@
  */
 import { clamp01, round3 } from '../detection/constants';
 import { compareCodeUnits } from '../detection/id';
+import type { NoteFacts } from '../../model/noteFacts';
 
 /** One candidate: the note path and its raw similarity to the source. */
 export interface Candidate {
@@ -69,4 +70,28 @@ export function rankCandidates(
 			),
 		}))
 		.sort((a, b) => b.score - a.score || compareCodeUnits(a.path, b.path));
+}
+
+/** RED stub: always 0. */
+export function folderDepthScore(folder: string, maxDepth: number): number {
+	void folder;
+	void maxDepth;
+	return 0;
+}
+
+/** RED stub: always 0. */
+export function centralityScore(value: number, maxValue: number): number {
+	void value;
+	void maxValue;
+	return 0;
+}
+
+/** RED stub: every lookup returns 0. */
+export function buildRankingLookup(
+	notes: ReadonlyMap<string, NoteFacts>,
+	centrality: ReadonlyMap<string, number>,
+): RankingLookup {
+	void notes;
+	void centrality;
+	return { folderDepthScore: () => 0, centralityScore: () => 0 };
 }

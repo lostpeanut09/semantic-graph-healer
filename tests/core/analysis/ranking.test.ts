@@ -1,11 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
+	buildRankingLookup,
+	centralityScore,
 	DEFAULT_HTR_WEIGHTS,
+	folderDepthScore,
 	rankCandidates,
 	type Candidate,
 	type HtrWeights,
 	type RankingLookup,
 } from '../../../src/core/analysis/ranking';
+import type { NoteFacts } from '../../../src/model/noteFacts';
 
 /**
  * ranking.test.ts - the HTR helper every candidate list consumes: injected
@@ -24,6 +28,18 @@ function lookup(overrides: Partial<RankingLookup> = {}): RankingLookup {
 /** One candidate carrying only its path and raw similarity. */
 function candidate(path: string, similarity: number): Candidate {
 	return { path, similarity };
+}
+
+/** A NoteFacts entry where only the folder matters to ranking. */
+function noteFacts(path: string, folder: string): NoteFacts {
+	return {
+		path,
+		name: path.replace(/\.md$/, ''),
+		folder,
+		tags: [],
+		frontmatter: { multiValueKeys: [], scalars: {} },
+		mtime: 0,
+	};
 }
 
 describe('rankCandidates', () => {
@@ -91,5 +107,74 @@ describe('rankCandidates', () => {
 		);
 		// 0.5 * 0.5 + 0.2 * 0.5 + 0.3 * 1 = 0.65
 		expect(row!.score).toBe(0.65);
+	});
+});
+
+describe('folderDepthScore', () => {
+	it('maps depths 0, 1 and 2 to 0, 0.5 and 1 at maxDepth 2', () => {
+		expect(folderDepthScore('', 2)).toBe(0);
+		expect(folderDepthScore('projects', 2)).toBe(0.5);
+		expect(folderDepthScore('projects/sub', 2)).toBe(1);
+	});
+
+	it('scores 0 for every note when the folder set is empty (maxDepth 0)', () => {
+		expect(folderDepthScore('projects/sub', 0)).toBe(0);
+		expect(folderDepthScore('', 0)).toBe(0);
+	});
+
+	it('clamps a folder deeper than maxDepth to 1', () => {
+		expect(folderDepthScore('a/b/c', 2)).toBe(1);
+	});
+});
+
+describe('centralityScore', () => {
+	it('is the rank value over the maximum rank', () => {
+		expect(centralityScore(5, 10)).toBe(0.5);
+		expect(centralityScore(10, 10)).toBe(1);
+	});
+
+	it('scores 0 when the maximum rank is 0', () => {
+		expect(centralityScore(0, 0)).toBe(0);
+		expect(centralityScore(3, 0)).toBe(0);
+	});
+
+	it('clamps to 0..1', () => {
+		expect(centralityScore(20, 10)).toBe(1);
+		expect(centralityScore(-5, 10)).toBe(0);
+	});
+});
+
+describe('buildRankingLookup', () => {
+	it('scores the root note 0 and the deepest folder 1', () => {
+		const notes = new Map([
+			['root.md', noteFacts('root.md', '')],
+			['one.md', noteFacts('one.md', 'projects')],
+			['two.md', noteFacts('two.md', 'projects/sub')],
+		]);
+		const centrality = new Map([
+			['root.md', 1],
+			['one.md', 2],
+			['two.md', 4],
+		]);
+		const built = buildRankingLookup(notes, centrality);
+		expect(built.folderDepthScore('root.md')).toBe(0);
+		expect(built.folderDepthScore('one.md')).toBe(0.5);
+		expect(built.folderDepthScore('two.md')).toBe(1);
+		expect(built.centralityScore('root.md')).toBe(0.25);
+		expect(built.centralityScore('two.md')).toBe(1);
+	});
+
+	it('returns 0 and finite for every note of an empty vault', () => {
+		const built = buildRankingLookup(new Map(), new Map());
+		expect(built.folderDepthScore('ghost.md')).toBe(0);
+		expect(built.centralityScore('ghost.md')).toBe(0);
+		expect(Number.isFinite(built.folderDepthScore('ghost.md'))).toBe(true);
+		expect(Number.isFinite(built.centralityScore('ghost.md'))).toBe(true);
+	});
+
+	it('scores every note 0 when all centrality values are 0', () => {
+		const notes = new Map([['a.md', noteFacts('a.md', 'x')]]);
+		const built = buildRankingLookup(notes, new Map([['a.md', 0]]));
+		expect(built.centralityScore('a.md')).toBe(0);
 	});
 });
