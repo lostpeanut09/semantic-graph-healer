@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
 	brandesBetweenness,
+	harmonicCloseness,
 	resolveCentralityPlan,
 	samplingErrorBound,
 	selectPivots,
@@ -210,6 +211,24 @@ describe('centrality in the analysis report', () => {
 		// noise-dominated by construction; the global rank agreement over all 2000
 		// notes is the meaningful check at 10% sampling (see the plan deviations).
 		expect(spearman([...exact], [...sampled])).toBeGreaterThanOrEqual(0.7);
+	});
+
+	it('A12: samples 200 pivots for harmonic closeness within the error and rank thresholds', () => {
+		const csr = vaultCsr(2000, 42);
+		const exact = harmonicCloseness(csr, allPivots(csr));
+		const pivots = selectPivots(csr.paths.length, 200, DEFAULT_ANALYSIS_CONSTANTS.pivotSeed);
+		const sampled = harmonicCloseness(csr, pivots);
+		// harmonicCloseness already applies the n/k Horvitz-Thompson scale, so the
+		// sampled vector is directly comparable to the exact one - no second scale.
+		let maxError = 0;
+		for (let v = 0; v < exact.length; v++) {
+			maxError = Math.max(maxError, Math.abs(exact[v]! - sampled[v]!));
+		}
+		// Measured on this fixture at k=200 (2026-12-14): max error 0.0159,
+		// global Spearman 0.867 - so A12's 0.05 error bound holds with margin and
+		// the rank floor sits just under the measurement.
+		expect(maxError).toBeLessThanOrEqual(0.05);
+		expect(spearman([...exact], [...sampled])).toBeGreaterThanOrEqual(0.85);
 	});
 });
 
