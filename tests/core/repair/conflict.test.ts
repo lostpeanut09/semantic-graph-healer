@@ -4,16 +4,34 @@
  * decides what may be pre-selected - never what is applied.
  */
 import { describe, expect, it } from 'vitest';
+import type { App } from 'obsidian';
+import { parseLinktext } from 'obsidian';
 import { mergeEdges, type EdgeKind, type TypedEdge } from '../../../src/model/graph';
 import {
 	candidatesFor,
 	compareCandidates,
 	explainCandidate,
 	gateDecision,
+	planConflictResolution,
 	type ConflictCandidate,
+	type ConflictResolutionDeps,
 	type EdgeProvider,
 } from '../../../src/core/repair/conflict';
 import { DEFAULT_REPAIR_CONSTANTS, type RepairConstants } from '../../../src/core/repair/constants';
+import { RepairExecutor } from '../../../src/core/repair/executor';
+import { planForSuggestion } from '../../../src/core/repair/planner';
+import type {
+	BatchReport,
+	HistoryEntry,
+	HistoryPort,
+	MementoBatch,
+	MementoPort,
+	RepairPlan,
+} from '../../../src/core/repair/repairPlan';
+import { repairPlanSchema } from '../../../src/core/repair/repairPlan';
+import type { LinkResolver, MetadataOracle } from '../../../src/core/repair/tripleRelink';
+import { SerialQueue } from '../../../src/infra/serialQueue';
+import { createRepairVault, type RepairVaultFixture } from '../../fixtures/repairVault';
 
 /** Builds one typed edge with only the fields the test names. */
 function edge(overrides: Partial<TypedEdge> & Pick<TypedEdge, 'source' | 'linktext'>): TypedEdge {
@@ -245,3 +263,350 @@ describe('the storage-merge nuance', () => {
 		).toBeLessThan(0);
 	});
 });
+
+// ---------------------------------------------------------------------------
+// Plan mapping: a winner/loser choice becomes one executable RepairPlan
+// ---------------------------------------------------------------------------
+
+/** In-memory journal implementing the port. */
+class MemoryMemento implements MementoPort {
+	readonly batches = new Map<string, MementoBatch>();
+	readonly reports = new Map<string, BatchReport>();
+
+	async prepare(batch: MementoBatch): Promise<void> {
+		this.batches.set(batch.batchId, { ...batch, files: [...batch.files] });
+	}
+
+	async markApplied(batchId: string): Promise<void> {
+		this.transition(batchId, 'applied');
+	}
+
+	async markUndone(batchId: string): Promise<void> {
+		this.transition(batchId, 'undone');
+	}
+
+	async markRolledBack(batchId: string, report: BatchReport): Promise<void> {
+		this.reports.set(batchId, report);
+		this.transition(batchId, 'rolled-back');
+	}
+
+	async markPartial(batchId: string, report: BatchReport): Promise<void> {
+		this.reports.set(batchId, report);
+		this.transition(batchId, 'partial');
+	}
+
+	async scanPrepared(): Promise<readonly MementoBatch[]> {
+		return [...this.batches.values()].filter((batch) => batch.state === 'prepared');
+	}
+
+	async load(batchId: string): Promise<MementoBatch | null> {
+		return this.batches.get(batchId) ?? null;
+	}
+
+	private transition(batchId: string, state: MementoBatch['state']): void {
+		const batch = this.batches.get(batchId);
+		if (batch === undefined) throw new Error(`no batch ${batchId}`);
+		this.batches.set(batchId, { ...batch, state });
+	}
+}
+
+/** Session history implementing the port. */
+class MemoryHistory implements HistoryPort {
+	readonly entries: HistoryEntry[] = [];
+
+	record(entry: HistoryEntry): void {
+		this.entries.push(entry);
+	}
+
+	list(): readonly HistoryEntry[] {
+		return this.entries;
+	}
+}
+
+/** The vault resolution primitives, backed by Obsidian's own mock implementation. */
+function resolverFor(app: App): LinkResolver {
+	return {
+		parseLinktext: (link) => parseLinktext(link),
+		linktextPath: (link) => parseLinktext(link).path,
+		resolveLinkpath: (linkpath, sourcePath) =>
+			app.metadataCache.getFirstLinkpathDest(linkpath, sourcePath)?.path ?? null,
+		fileToLinktext: (targetPath, sourcePath) => {
+			const target = app.vault.getFileByPath(targetPath);
+			return target === null
+				? targetPath.replace(/\.md$/u, '')
+				: app.metadataCache.fileToLinktext(target, sourcePath, true);
+		},
+	};
+}
+
+/** The real mock metadata cache as the oracle. */
+function metadataFor(app: App): MetadataOracle {
+	return {
+		getFileCache: (path) => {
+			const file = app.vault.getFileByPath(path);
+			if (file === null) return null;
+			return app.metadataCache.getFileCache(file);
+		},
+	};
+}
+
+/** A repair vault plus the resolution deps, with a recording edge provider. */
+function conflictHarness(
+	files: Record<string, string>,
+	edgesByPath: Record<string, readonly TypedEdge[]> = {},
+): { fixture: RepairVaultFixture; deps: ConflictResolutionDeps; calls: string[] } {
+	const fixture = createRepairVault({ files });
+	const calls: string[] = [];
+	return {
+		fixture,
+		calls,
+		deps: {
+			vault: fixture.vault,
+			links: resolverFor(fixture.app),
+			metadata: metadataFor(fixture.app),
+			edges: (path) => {
+				calls.push(path);
+				return edgesByPath[path] ?? [];
+			},
+			ids: { id: 'plan-conflict', batchId: 'batch-conflict' },
+		},
+	};
+}
+
+/** The real executor over the fixture vault, with an in-memory journal. */
+function executorFor(fixture: RepairVaultFixture): {
+	executor: RepairExecutor;
+	memento: MemoryMemento;
+	history: MemoryHistory;
+} {
+	const memento = new MemoryMemento();
+	const history = new MemoryHistory();
+	const executor = new RepairExecutor({
+		queue: new SerialQueue(),
+		memento,
+		history,
+		vault: fixture.vault,
+		now: () => 42,
+	});
+	return { executor, memento, history };
+}
+
+/** Chooses the top-ranked candidate for a payload. */
+function topCandidate(payload: Record<string, unknown>, edges: EdgeProvider): ConflictCandidate {
+	const result = candidatesFor(payload, edges);
+	if (!result.ok) throw new Error(`no candidates: ${result.error.kind}`);
+	const first = result.value[0];
+	if (first === undefined) throw new Error('no candidates');
+	return first;
+}
+
+describe('planConflictResolution', () => {
+	it('choosing a winner for a multi-value key rewrites only that token and records the loser', async () => {
+		const original = '---\nup: "[[C]]"\n---\n\n# A\n';
+		const payload = { note: 'A.md', key: 'up', values: ['[[B]]', '[[C]]'] };
+		const { fixture, deps } = conflictHarness(
+			{ 'A.md': original },
+			{
+				'A.md': [
+					edge({ source: 'A.md', target: 'B.md', linktext: '[[B]]', provenanceKey: 'up', confidence: 1 }),
+					edge({ source: 'A.md', target: 'C.md', linktext: '[[C]]', provenanceKey: 'up', confidence: 0.9 }),
+				],
+			},
+		);
+		const winner = topCandidate(payload, deps.edges);
+		const planned = await planConflictResolution(payload, { winner }, deps);
+		expect(planned.ok).toBe(true);
+		if (!planned.ok) return;
+		expect(planned.value.steps).toHaveLength(1);
+		expect(planned.value.steps.map((step) => step.kind)).toEqual(['frontmatter-value-rewrite']);
+		expect(planned.value.steps.map((step) => step.file)).toEqual(['A.md']);
+		expect(planned.value.reason.destructive).toBe(true);
+		expect(planned.value.reason.explanations).toHaveLength(2);
+		expect(() => repairPlanSchema.parse(planned.value)).not.toThrow();
+
+		const { executor } = executorFor(fixture);
+		const executed = await executor.execute(planned.value);
+		expect(executed.ok).toBe(true);
+		expect(fixture.content('A.md')).toBe('---\nup: "[[B]]"\n---\n\n# A\n');
+		// Byte preservation outside the rewritten token.
+		const prefix = '---\nup: "';
+		const suffix = '"\n---\n\n# A\n';
+		expect(original.startsWith(prefix)).toBe(true);
+		expect(fixture.content('A.md').slice(prefix.length)).toBe(`[[B]]${suffix}`);
+
+		const undone = await executor.undo(planned.value.batchId);
+		expect(undone.ok).toBe(true);
+		expect(fixture.content('A.md')).toBe(original);
+	});
+
+	it('choosing a winner for the up/down contradiction removes the loser direction and keeps the winner', async () => {
+		const original = '---\ndown: "[[B]]"\nup: "[[B]]"\n---\n\n# A\n';
+		const payload = { note: 'A.md', target: 'B.md', keys: ['down', 'up'] };
+		const { fixture, deps } = conflictHarness(
+			{ 'A.md': original, 'B.md': '# B\n' },
+			{
+				'A.md': [
+					edge({ source: 'A.md', target: 'B.md', linktext: '[[B]]', provenanceKey: 'up', confidence: 1 }),
+					edge({ source: 'A.md', target: 'B.md', linktext: '[[B]]', provenanceKey: 'down', confidence: 0.9 }),
+				],
+			},
+		);
+		const winner = topCandidate(payload, deps.edges);
+		expect(winner.provenanceKey).toBe('up');
+		const planned = await planConflictResolution(payload, { winner }, deps);
+		expect(planned.ok).toBe(true);
+		if (!planned.ok) return;
+		expect(planned.value.steps.map((step) => [step.kind, step.file])).toEqual([
+			['frontmatter-link-remove', 'A.md'],
+		]);
+		expect(planned.value.reason.destructive).toBe(true);
+
+		const { executor } = executorFor(fixture);
+		expect((await executor.execute(planned.value)).ok).toBe(true);
+		expect(fixture.content('A.md')).toBe('---\nup: "[[B]]"\n---\n\n# A\n');
+		expect((await executor.undo(planned.value.batchId)).ok).toBe(true);
+		expect(fixture.content('A.md')).toBe(original);
+	});
+
+	it('removes a body link when the loser direction is body-provenance', async () => {
+		const original = '# A\n\nSee [[B]] and [[C]].\n';
+		const payload = { note: 'A.md', target: 'B.md', keys: ['down', 'up'] };
+		const { fixture, deps } = conflictHarness(
+			{ 'A.md': original, 'B.md': '# B\n', 'C.md': '# C\n' },
+			{
+				'A.md': [
+					edge({ source: 'A.md', target: 'B.md', linktext: '[[B]]', provenanceKey: 'up', provenance: 'body', confidence: 1 }),
+					edge({ source: 'A.md', target: 'B.md', linktext: '[[B]]', provenanceKey: 'down', provenance: 'body', confidence: 0.9 }),
+				],
+			},
+		);
+		const winner = topCandidate(payload, deps.edges);
+		const planned = await planConflictResolution(payload, { winner }, deps);
+		expect(planned.ok).toBe(true);
+		if (!planned.ok) return;
+		expect(planned.value.steps.map((step) => [step.kind, step.file])).toEqual([
+			['body-link-remove', 'A.md'],
+		]);
+		const { executor } = executorFor(fixture);
+		expect((await executor.execute(planned.value)).ok).toBe(true);
+		expect(fixture.content('A.md')).toBe('# A\n\nSee  and [[C]].\n');
+		expect((await executor.undo(planned.value.batchId)).ok).toBe(true);
+		expect(fixture.content('A.md')).toBe(original);
+	});
+
+	it('drops the loser list item instead of duplicating an already-present winner', async () => {
+		const original = '---\nup:\n  - "[[B]]"\n  - "[[C]]"\n---\n\n# A\n';
+		const payload = { note: 'A.md', key: 'up', values: ['[[B]]', '[[C]]'] };
+		const { fixture, deps } = conflictHarness(
+			{ 'A.md': original },
+			{
+				'A.md': [
+					edge({ source: 'A.md', target: 'B.md', linktext: '[[B]]', provenanceKey: 'up', confidence: 1 }),
+					edge({ source: 'A.md', target: 'C.md', linktext: '[[C]]', provenanceKey: 'up', confidence: 0.9 }),
+				],
+			},
+		);
+		const winner = topCandidate(payload, deps.edges);
+		const planned = await planConflictResolution(payload, { winner }, deps);
+		expect(planned.ok).toBe(true);
+		if (!planned.ok) return;
+		const { executor } = executorFor(fixture);
+		expect((await executor.execute(planned.value)).ok).toBe(true);
+		expect(fixture.content('A.md')).toBe('---\nup:\n  - "[[B]]"\n---\n\n# A\n');
+	});
+
+	it('keepBoth produces a zero-step, non-destructive plan', async () => {
+		const payload = { note: 'A.md', key: 'up', values: ['[[B]]', '[[C]]'] };
+		const { fixture, deps } = conflictHarness(
+			{ 'A.md': '---\nup: "[[C]]"\n---\n\n# A\n' },
+			{
+				'A.md': [
+					edge({ source: 'A.md', target: 'B.md', linktext: '[[B]]', provenanceKey: 'up', confidence: 1 }),
+					edge({ source: 'A.md', target: 'C.md', linktext: '[[C]]', provenanceKey: 'up', confidence: 0.9 }),
+				],
+			},
+		);
+		const winner = topCandidate(payload, deps.edges);
+		const planned = await planConflictResolution(payload, { winner, keepBoth: true }, deps);
+		expect(planned.ok).toBe(true);
+		if (!planned.ok) return;
+		expect(planned.value.steps).toEqual([]);
+		expect(planned.value.reason.destructive).toBe(false);
+		expect(planned.value.reason.interpretation).toBe('keep-both');
+		const { executor } = executorFor(fixture);
+		expect((await executor.execute(planned.value)).ok).toBe(true);
+		expect(fixture.processCalls()).toBe(0);
+	});
+
+	it('the gate preselect is optional input: the runner-up can be the winner', async () => {
+		const payload = { note: 'A.md', key: 'up', values: ['[[B]]', '[[C]]'] };
+		const { fixture, deps } = conflictHarness(
+			{ 'A.md': '---\nup:\n  - "[[B]]"\n  - "[[C]]"\n---\n\n# A\n' },
+			{
+				'A.md': [
+					edge({ source: 'A.md', target: 'B.md', linktext: '[[B]]', provenanceKey: 'up', confidence: 1 }),
+					edge({ source: 'A.md', target: 'C.md', linktext: '[[C]]', provenanceKey: 'up', confidence: 0.9 }),
+				],
+			},
+		);
+		const ranked = candidatesFor(payload, deps.edges);
+		expect(ranked.ok).toBe(true);
+		if (!ranked.ok) return;
+		const runnerUp = ranked.value[1];
+		if (runnerUp === undefined) throw new Error('expected a runner-up');
+		const planned = await planConflictResolution(payload, { winner: runnerUp }, deps);
+		expect(planned.ok).toBe(true);
+		if (!planned.ok) return;
+		const { executor } = executorFor(fixture);
+		expect((await executor.execute(planned.value)).ok).toBe(true);
+		expect(fixture.content('A.md')).toBe('---\nup:\n  - "[[C]]"\n---\n\n# A\n');
+	});
+
+	it('rejects an unknown payload shape as a typed error, not an empty plan', async () => {
+		const { deps } = conflictHarness({});
+		const planned = await planConflictResolution(
+			{ bogus: true },
+			{ winner: candidate('explicit', 1, '[[B]]') },
+			deps,
+		);
+		expect(planned.ok).toBe(false);
+		if (planned.ok) return;
+		expect(planned.error.kind).toBe('unknown_suggestion');
+	});
+
+	it('rejects a winner that is not one of the candidates', async () => {
+		const payload = { note: 'A.md', key: 'up', values: ['[[B]]'] };
+		const { deps } = conflictHarness({ 'A.md': '---\nup: "[[B]]"\n---\n' });
+		const planned = await planConflictResolution(
+			payload,
+			{ winner: candidate('explicit', 1, '[[Z]]') },
+			deps,
+		);
+		expect(planned.ok).toBe(false);
+		if (planned.ok) return;
+		expect(planned.error.kind).toBe('pre_state_mismatch');
+	});
+
+	it('registers the resolve-conflict planner: without a chosen winner it demands confirmation', async () => {
+		const payload = { note: 'A.md', key: 'up', values: ['[[B]]'] };
+		const { deps } = conflictHarness(
+			{ 'A.md': '---\nup: "[[B]]"\n---\n' },
+			{
+				'A.md': [
+					edge({ source: 'A.md', target: 'B.md', linktext: '[[B]]', provenanceKey: 'up', confidence: 1 }),
+				],
+			},
+		);
+		const planned = await planForSuggestion({ kind: 'resolve-conflict', payload }, {}, {
+			vault: deps.vault,
+			links: deps.links,
+			metadata: deps.metadata,
+			edges: deps.edges,
+		});
+		expect(planned.ok).toBe(false);
+		if (planned.ok) return;
+		expect(planned.error.kind).toBe('confirmation_required');
+	});
+});
+
+

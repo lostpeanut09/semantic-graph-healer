@@ -17,7 +17,38 @@ import type { EdgeKind, TypedEdge } from '../../model/graph';
 import { err, type Result } from '../../model/errors';
 import { compareCodeUnits } from '../detection/id';
 import { DEFAULT_REPAIR_CONSTANTS, type RepairConstants } from './constants';
-import type { RepairError } from './repairPlan';
+import type { RepairError, RepairPlan, RepairVault } from './repairPlan';
+import type { LinkResolver, MetadataOracle } from './tripleRelink';
+
+/** A user's winner/loser choice; the gate's preselect is never required to build one. */
+export interface ConflictChoice {
+	readonly winner: ConflictCandidate;
+	readonly loser?: ConflictCandidate;
+	readonly keepBoth?: boolean;
+}
+
+/** Everything a conflict-resolution plan needs; all collaborators injected. */
+export interface ConflictResolutionDeps {
+	readonly vault: RepairVault;
+	readonly links: LinkResolver;
+	readonly metadata: MetadataOracle;
+	readonly edges: EdgeProvider;
+	readonly constants?: RepairConstants;
+	readonly ids?: { readonly id?: string; readonly batchId?: string };
+}
+
+/** RED stub: returns an empty plan so the target test fails on its planned assertion. */
+export async function planConflictResolution(
+	_payload: unknown,
+	_choice: ConflictChoice,
+	_deps: ConflictResolutionDeps,
+): Promise<Result<RepairPlan, RepairError>> {
+	return {
+		ok: true,
+		value: { id: 'stub', batchId: 'stub', reason: { suggestionKind: 'resolve-conflict' }, steps: [] },
+	};
+}
+
 
 /** The merged typed-edge store, produced at runtime by the service for one note. */
 export type EdgeProvider = (path: string) => readonly TypedEdge[];
