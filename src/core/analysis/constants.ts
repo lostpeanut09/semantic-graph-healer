@@ -41,6 +41,14 @@ export interface AnalysisConstants {
 	readonly predictionMaxScored: number;
 	/** Jaccard partners kept per note after ordering by (score desc, path asc). */
 	readonly similarityPartnerCap: number;
+	/** The fixed ANL-06 blend weights applied to the normalized prediction components. */
+	readonly predictionWeights: {
+		readonly jaccard: number;
+		readonly adamicAdar: number;
+		readonly resourceAllocation: number;
+	};
+	/** Prediction rows kept per note after the blend and the rank ordering. */
+	readonly predictionMaxCandidates: number;
 	/** Co-citation source hub guard: a source with more out-links contributes no pairs (T-06-10). */
 	readonly cocitationHubGuard: number;
 	/** Co-citation partner cap per note, applied after ranking. */
@@ -70,6 +78,8 @@ export const DEFAULT_ANALYSIS_CONSTANTS: AnalysisConstants = Object.freeze({
 	predictionHubGuard: 500,
 	predictionMaxScored: 200,
 	similarityPartnerCap: 20,
+	predictionWeights: Object.freeze({ jaccard: 0.35, adamicAdar: 0.35, resourceAllocation: 0.3 }),
+	predictionMaxCandidates: 100,
 	cocitationHubGuard: 50,
 	cocitationPairCap: 50,
 	cocitationMinScore: 1,
