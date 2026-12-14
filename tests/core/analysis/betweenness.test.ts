@@ -1,0 +1,143 @@
+import { describe, expect, it } from 'vitest';
+import {
+	brandesBetweenness,
+	createBrandesScratch,
+	harmonicCloseness,
+	shortestPathStats,
+} from '../../../src/core/analysis/betweenness';
+import { buildUndirectedCsr, type Csr } from '../../../src/core/analysis/csr';
+import { createGraphView } from '../../../src/core/detection/graphView';
+import type { TypedEdge } from '../../../src/model/graph';
+import { applyDelta, createAnalysisState } from '../../../src/workers/analysisCore';
+
+/**
+ * betweenness.test.ts - the exact centrality kernels on hand-built graphs:
+ * Brandes normalization pinned on a star and a path, harmonic closeness that
+ * survives disconnected components, and one BFS per pivot filling distances,
+ * path counts and dependencies together.
+ */
+
+/** An adapter-shaped resolved note edge with every field defaulted. */
+function edge(source: string, target: string): TypedEdge {
+	return {
+		source,
+		target,
+		kind: 'explicit',
+		confidence: 1,
+		linktext: target.replace(/\.md$/, ''),
+		provenance: 'body',
+		resolved: true,
+	};
+}
+
+/** The undirected CSR over edges indexed into a fresh AnalysisState. */
+function csrOf(edges: readonly TypedEdge[]): Csr {
+	const bySource = new Map<string, TypedEdge[]>();
+	const register = (path: string): void => {
+		if (!bySource.has(path)) bySource.set(path, []);
+	};
+	for (const record of edges) {
+		register(record.source);
+		if (record.target !== null) register(record.target);
+		bySource.get(record.source)?.push(record);
+	}
+	const state = createAnalysisState();
+	applyDelta(state, {
+		upserts: [...bySource].map(([path, list]) => ({ path, edges: list })),
+		deletes: [],
+	});
+	return buildUndirectedCsr(createGraphView(state));
+}
+
+/** Every vertex as a pivot, in ascending order - the exact configuration. */
+function allPivots(csr: Csr): Int32Array {
+	return Int32Array.from({ length: csr.paths.length }, (_, position) => position);
+}
+
+/** A star over one centre and `leaves` leaves, all edges from the centre. */
+function star(leaves: number): TypedEdge[] {
+	return Array.from({ length: leaves }, (_, i) => edge('center.md', `l${i}.md`));
+}
+
+describe('brandesBetweenness', () => {
+	it('normalizes a star so the centre is 1 and every leaf is 0', () => {
+		const csr = csrOf(star(3));
+		const values = brandesBetweenness(csr, allPivots(csr));
+		expect(values[csr.index.get('center.md')!]).toBeCloseTo(1, 10);
+		for (let i = 0; i < 3; i++) {
+			expect(values[csr.index.get(`l${i}.md`)!]).toBeCloseTo(0, 10);
+		}
+	});
+
+	it('ranks a path monotonically toward its middle with the closed form pinned', () => {
+		const csr = csrOf([
+			edge('p0.md', 'p1.md'),
+			edge('p1.md', 'p2.md'),
+			edge('p2.md', 'p3.md'),
+			edge('p3.md', 'p4.md'),
+		]);
+		const values = brandesBetweenness(csr, allPivots(csr));
+		expect(values[0]).toBe(0);
+		expect(values[4]).toBe(0);
+		expect(values[1]).toBeGreaterThan(values[0]!);
+		expect(values[2]).toBeGreaterThan(values[1]!);
+		expect(values[3]).toBeGreaterThan(values[4]!);
+		// 4 unordered pairs route through the middle of a 5-path, over (n-1)(n-2)/2 = 6.
+		expect(values[2]).toBeCloseTo(2 / 3, 10);
+	});
+
+	it('returns zeros for a graph with at most two notes', () => {
+		const csr = csrOf([edge('a.md', 'b.md')]);
+		expect(Array.from(brandesBetweenness(csr, allPivots(csr)))).toEqual([0, 0]);
+	});
+});
+
+describe('harmonicCloseness', () => {
+	it('gives the star centre 1 and each leaf (1 + 0.5 + 0.5) / 3', () => {
+		const csr = csrOf(star(3));
+		const values = harmonicCloseness(csr, allPivots(csr));
+		expect(values[csr.index.get('center.md')!]).toBeCloseTo(1, 10);
+		expect(values[csr.index.get('l0.md')!]).toBeCloseTo(2 / 3, 10);
+	});
+
+	it('stays non-zero on a disconnected graph where the textbook formula returns 0', () => {
+		// Two components: {a-b} and {c-d-e}; from a only b is reachable.
+		const csr = csrOf([
+			edge('a.md', 'b.md'),
+			edge('c.md', 'd.md'),
+			edge('d.md', 'e.md'),
+		]);
+		const values = harmonicCloseness(csr, allPivots(csr));
+		expect(values[csr.index.get('a.md')!]).toBeGreaterThan(0);
+		expect(values[csr.index.get('a.md')!]).toBeCloseTo(1 / 4, 10);
+	});
+
+	it('returns finite non-negative scores for every note', () => {
+		const csr = csrOf([edge('a.md', 'b.md'), edge('b.md', 'c.md'), edge('c.md', 'a.md')]);
+		for (const value of harmonicCloseness(csr, allPivots(csr))) {
+			expect(Number.isFinite(value)).toBe(true);
+			expect(value).toBeGreaterThanOrEqual(0);
+		}
+	});
+});
+
+describe('shortestPathStats', () => {
+	it('fills distances and dependencies in one BFS for one pivot', () => {
+		const csr = csrOf(star(3));
+		const scratch = createBrandesScratch(csr.paths.length);
+		const source = csr.index.get('center.md')!;
+		const { distanceSum, dependencies } = shortestPathStats(csr, source, scratch);
+		// Three leaves at distance 1, and each leaf pair's dependency passes the centre.
+		expect(distanceSum).toBe(3);
+		expect(dependencies[source]).toBe(3);
+		expect(dependencies[csr.index.get('l0.md')!]).toBe(0);
+	});
+});
+
+describe('empty graph', () => {
+	it('returns empty arrays', () => {
+		const csr = csrOf([]);
+		expect(brandesBetweenness(csr, new Int32Array(0)).length).toBe(0);
+		expect(harmonicCloseness(csr, new Int32Array(0)).length).toBe(0);
+	});
+});
