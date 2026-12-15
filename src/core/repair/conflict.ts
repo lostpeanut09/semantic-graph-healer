@@ -223,12 +223,21 @@ function candidateFrom(
 	const wanted = innerLinktext(value);
 	// R1's values are link texts (`[[B]]`), R4's are resolved target paths (`B.md`):
 	// one edge matches when either the authored inner text or the resolved target agrees.
-	const match = edges.find(
-		(entry) =>
-			entry.source === note &&
-			entry.provenanceKey === key &&
-			(entry.target === value || innerLinktext(entry.linktext) === wanted),
-	);
+	// mergeEdges keeps explicit and inferred edges for one (source, target), so the
+	// match is the BEST-ranked one (kind priority, then confidence), never array order.
+	const match = edges
+		.filter(
+			(entry) =>
+				entry.source === note &&
+				entry.provenanceKey === key &&
+				(entry.target === value || innerLinktext(entry.linktext) === wanted),
+		)
+		.reduce<TypedEdge | undefined>((best, entry) => {
+			if (best === undefined) return entry;
+			const byKind = KIND_PRIORITY[entry.kind] - KIND_PRIORITY[best.kind];
+			if (byKind !== 0) return byKind < 0 ? entry : best;
+			return entry.confidence > best.confidence ? entry : best;
+		}, undefined);
 	if (match === undefined) {
 		// A value the user authored in frontmatter with no typed edge behind it:
 		// it is explicit by construction, and the explanation says so.

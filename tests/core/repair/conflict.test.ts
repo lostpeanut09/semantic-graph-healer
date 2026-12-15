@@ -101,6 +101,20 @@ describe('candidatesFor', () => {
 		expect(winner?.explanation).toContain('up');
 	});
 
+	it('reads a candidate from the best-ranked edge, not the first one the provider emitted', () => {
+		// mergeEdges keys on (source, target, kind), so both edges coexist: the
+		// candidate must take the explicit one even though the inferred one is first.
+		const edges: EdgeProvider = () => [
+			edge({ source: 'A.md', target: 'B.md', linktext: '[[B]]', provenanceKey: 'up', kind: 'inferred', confidence: 0.99 }),
+			edge({ source: 'A.md', target: 'B.md', linktext: '[[B]]', provenanceKey: 'up', kind: 'explicit', confidence: 0.5 }),
+		];
+		const result = candidatesFor({ note: 'A.md', key: 'up', values: ['[[B]]'] }, edges);
+		expect(result.ok).toBe(true);
+		if (!result.ok) return;
+		expect(result.value[0]?.kind).toBe('explicit');
+		expect(result.value[0]?.confidence).toBe(0.5);
+	});
+
 	it('derives the up/down candidates for a contradictory relation payload', () => {
 		const { edges } = providerOf({
 			'A.md': [
