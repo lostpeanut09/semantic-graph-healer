@@ -406,10 +406,10 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 				// service forwards, so a settings change applies to the next plan
 				// without reconstructing anything (W-04-3).
 				const tagSettings = deps.tagSettings?.();
-				// Existence probe for create-moc unique-ify: the planner probes
-				// the authored casing and its case-fold, so an exact vault lookup
-				// per probe honours the case-insensitive collision rule (P8-10)
-				// on every platform. The executor's inside-queue re-check
+				// Existence probe for create-moc unique-ify: the exact lookup
+				// stays the probe, and the folded existing-paths snapshot
+				// (create-moc only) makes collisions detectable in either
+				// casing direction. The executor's inside-queue re-check
 				// remains the race-proof backstop.
 				return planForSuggestion(suggestion, {}, {
 					vault: this.repairVault(),
@@ -418,6 +418,9 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 					edges: deps.edges,
 					constants: DEFAULT_REPAIR_CONSTANTS,
 					exists: (path) => this.app.vault.getFileByPath(path) !== null,
+					...(suggestion.kind === 'create-moc'
+						? { existingPaths: this.app.vault.getMarkdownFiles().map((file) => file.path) }
+						: {}),
 					...(deps.snapshot === undefined
 						? {}
 						: {

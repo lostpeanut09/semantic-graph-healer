@@ -83,6 +83,20 @@ describe('create-moc planner', () => {
 		});
 	});
 
+	it('folds existing paths: an authored-casing note blocks a differently-cased candidate', async () => {
+		const result = await planForSuggestion(
+			mocSuggestion({ community: 1, title: 'MOC - chemistry', members: ['A.md'] }),
+			{},
+			{ existingPaths: ['MOC - Chemistry.md'] },
+		);
+		expect(result.ok).toBe(true);
+		if (!result.ok) return;
+		expect(result.value.steps[0]).toMatchObject({
+			kind: 'create-file',
+			file: 'MOC - chemistry (2).md',
+		});
+	});
+
 	it('places the MOC in the folder when the payload title carries a path', async () => {
 		const deps: PlannerDeps = { exists: existsExact([]) };
 		const result = await planForSuggestion(

@@ -23,6 +23,12 @@ export interface MocPlannerDeps {
 	 * executor still refuses typed-conflict rather than overwriting.
 	 */
 	readonly exists?: (path: string) => boolean;
+	/**
+	 * Existing vault paths for case-folded unique-ify: folded once per plan
+	 * call, so a collision is detected in either casing direction against an
+	 * exact-case `exists` probe. Absent = probe-only folding.
+	 */
+	readonly existingPaths?: readonly string[];
 	/** Link text for a member path; injected by the registry wrapper (planner.ts owns the helper). */
 	readonly linktextForPath: (path: string) => string;
 	/** Ids forwarded from planForSuggestion; production callers omit them. */
@@ -36,8 +42,13 @@ const createMocPayloadSchema = z.object({
 	members: z.array(z.string()),
 });
 
-/** True when the probe reports the path taken under either casing the planner checks. */
-function pathTaken(path: string, exists: ((path: string) => boolean) | undefined): boolean {
+/** True when the folded path set or the probe reports the path taken. */
+function pathTaken(
+	path: string,
+	exists: ((path: string) => boolean) | undefined,
+	folded: ReadonlySet<string> | undefined,
+): boolean {
+	if (folded?.has(path.toLowerCase()) === true) return true;
 	if (exists === undefined) return false;
 	return exists(path) || exists(path.toLowerCase());
 }
@@ -75,9 +86,13 @@ export function planCreateMoc(
 	// Title verbatim (OQ-1): a trailing `.md` is the only normalization, so a
 	// payload that already names the file keeps its exact path.
 	const stem = title.endsWith('.md') ? title.slice(0, -'.md'.length) : title;
+	const folded =
+		deps.existingPaths === undefined
+			? undefined
+			: new Set(deps.existingPaths.map((path) => path.toLowerCase()));
 	let round = 0;
 	let file = candidatePath(stem, round);
-	while (pathTaken(file, deps.exists)) {
+	while (pathTaken(file, deps.exists, folded)) {
 		round += 1;
 		file = candidatePath(stem, round);
 	}

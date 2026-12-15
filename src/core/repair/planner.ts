@@ -73,6 +73,8 @@ export interface PlannerDeps {
 	 * inside-queue re-check stays the race-proof backstop when this is absent.
 	 */
 	readonly exists?: (path: string) => boolean;
+	/** Existing vault paths folded for create-moc unique-ify (either casing direction). */
+	readonly existingPaths?: readonly string[];
 	/** Ids forwarded from {@link planForSuggestion}; a planner without its own minting uses them. */
 	readonly ids?: PlanIds;
 }
@@ -421,6 +423,7 @@ const createMoc: Planner = {
 		return planCreateMoc(suggestion, {
 			linktextForPath,
 			...(deps?.exists === undefined ? {} : { exists: deps.exists }),
+			...(deps?.existingPaths === undefined ? {} : { existingPaths: deps.existingPaths }),
 			...(deps?.ids === undefined ? {} : { ids: deps.ids }),
 		});
 	},
