@@ -21,6 +21,7 @@ export interface DashboardViewDeps {
 	onRepair: (finding: Finding) => void;
 }
 
+/** The dashboard leaf: one Svelte mount per open, disposed store per close. */
 export class DashboardView extends ItemView {
 	override icon = 'activity';
 
