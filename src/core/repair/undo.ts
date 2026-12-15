@@ -176,6 +176,7 @@ export async function undoBatch(
 
 	const order = [...classified].reverse();
 	const reports: FileReport[] = [];
+	const restored: MementoFile[] = [];
 	for (const [position, entry] of order.entries()) {
 		if (entry.classification === 'already-restored') {
 			reports.push({ path: entry.file.path, outcome: 'already-restored' });
@@ -184,16 +185,52 @@ export async function undoBatch(
 		try {
 			await writeGuarded(deps.guard, deps.vault, entry.file.path, entry.file.after, entry.file.before);
 			reports.push({ path: entry.file.path, outcome: 'restored' });
+			restored.push(entry.file);
 		} catch (cause) {
+			// Compensating transaction: every file this undo already restored is
+			// re-applied in forward order, so a failed undo never leaves the vault
+			// mixed. Only a failing compensation persists a partial state.
+			const compensated = await reapplyRestored(restored, deps);
 			reports.push({ path: entry.file.path, outcome: 'conflict', message: messageOf(cause) });
 			const untouched = order
 				.slice(position + 1)
 				.map((rest): FileReport => ({ path: rest.file.path, outcome: 'not-written' }));
+			const mixed = compensated.filter((report) => report.outcome === 'conflict');
+			if (mixed.length > 0) {
+				const report: UndoReport = {
+					batchId,
+					state: 'partial',
+					files: [...reports, ...compensated, ...untouched],
+					message:
+						'undo failed and the compensating re-apply could not restore every file; the batch is partial',
+				};
+				try {
+					await deps.memento.markPartial(batchId, report);
+				} catch (persistCause) {
+					deps.log?.(
+						`repair ${batchId}: could not persist the partial undo state: ${messageOf(persistCause)}`,
+					);
+				}
+				deps.history?.record({
+					batchId,
+					state: 'partial',
+					at: deps.now?.() ?? Date.now(),
+					reason: batch.reason,
+					files: report.files,
+					message: report.message,
+				});
+				return err({
+					kind: 'partial',
+					batchId,
+					report,
+					message: `undo could not restore ${entry.file.path}: ${messageOf(cause)}`,
+				});
+			}
 			const report: UndoReport = {
 				batchId,
 				state: 'applied',
-				files: [...reports, ...untouched],
-				message: 'undo stopped after a failed restore; the batch stays applied',
+				files: [...reports, ...compensated, ...untouched],
+				message: 'undo stopped after a failed restore; every restored file was re-applied',
 			};
 			return err({
 				kind: 'partial',
@@ -217,9 +254,26 @@ export async function undoBatch(
 	return { ok: true, value: report };
 }
 
+/**
+ * The compensating half of a failed undo: re-applies the files this undo already
+ * restored, in forward order (the reverse of the restore order), so the batch is
+ * back in its applied state. Every outcome is reported, never hidden.
+ */
+async function reapplyRestored(files: readonly MementoFile[], deps: UndoDeps): Promise<FileReport[]> {
+	const reports: FileReport[] = [];
+	for (const file of [...files].reverse()) {
+		try {
+			await writeGuarded(deps.guard, deps.vault, file.path, file.before, file.after);
+			reports.push({ path: file.path, outcome: 'written' });
+		} catch (cause) {
+			reports.push({ path: file.path, outcome: 'conflict', message: messageOf(cause) });
+		}
+	}
+	return reports;
+}
+
 /** How one journaled file looks now, by exact content against its images. */
 type RecoveryClassification = 'applied' | 'not-applied' | 'conflict';
-
 /** One file's crash classification plus why it could not be read, if it could not. */
 interface ClassifiedFile {
 	readonly file: MementoFile;

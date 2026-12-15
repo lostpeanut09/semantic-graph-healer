@@ -172,6 +172,55 @@ describe('undoBatch', () => {
 		);
 	});
 
+	it('re-applies the files it already restored when a later restore fails, so the vault is never mixed', async () => {
+		const { fixture, executor, memento } = createHarness();
+		const executed = await executor.execute(twoFilePlan('batch-undo-compensate'));
+		expect(executed.ok).toBe(true);
+		const appliedA = fixture.content('A.md');
+		const appliedC = fixture.content('C.md');
+		// Undo restores in reverse order: C first (succeeds), then A (fails).
+		fixture.failWriteAt(fixture.processCalls() + 2);
+
+		const undone = await undoBatch('batch-undo-compensate', { memento, vault: fixture.vault });
+
+		expect(undone.ok).toBe(false);
+		if (undone.ok) return;
+		expect(undone.error.kind).toBe('partial');
+		if (undone.error.kind !== 'partial') return;
+		// The compensating re-apply put C back: the vault is exactly as the repair left it.
+		expect(fixture.content('A.md')).toBe(appliedA);
+		expect(fixture.content('C.md')).toBe(appliedC);
+		expect(undone.error.report.state).toBe('applied');
+		expect(undone.error.report.files).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ path: 'A.md', outcome: 'conflict' }),
+				expect.objectContaining({ path: 'C.md', outcome: 'written' }),
+			]),
+		);
+		expect(await memento.load('batch-undo-compensate')).toMatchObject({ state: 'applied' });
+	});
+
+	it('persists a partial state when the compensating re-apply also fails', async () => {
+		const { fixture, executor, memento } = createHarness();
+		const executed = await executor.execute(twoFilePlan('batch-undo-mixed'));
+		expect(executed.ok).toBe(true);
+		// C's restore succeeds, A's restore fails, then an external edit makes C's re-apply fail.
+		fixture.failWriteAt(fixture.processCalls() + 2);
+		fixture.beforeWrite(fixture.processCalls() + 3, () =>
+			fixture.externalModify('C.md', '# C edited mid-undo\n'),
+		);
+
+		const undone = await undoBatch('batch-undo-mixed', { memento, vault: fixture.vault });
+
+		expect(undone.ok).toBe(false);
+		if (undone.ok) return;
+		expect(undone.error.kind).toBe('partial');
+		if (undone.error.kind !== 'partial') return;
+		expect(undone.error.report.state).toBe('partial');
+		expect(fixture.content('C.md')).toBe('# C edited mid-undo\n');
+		expect(await memento.load('batch-undo-mixed')).toMatchObject({ state: 'partial' });
+	});
+
 	it('explains a second undo and writes nothing', async () => {
 		const { fixture, executor, memento } = createHarness();
 		const executed = await executor.execute(twoFilePlan('batch-twice'));
