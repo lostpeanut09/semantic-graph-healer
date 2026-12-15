@@ -25,27 +25,36 @@ export const DEFAULT_DASHBOARD_FILTERS: DashboardFilters = Object.freeze({
 });
 
 /**
- * Every detector id the kind select can render, in code-unit order. This list
- * is the single source the Dashboard select renders from, so a future
- * detector id cannot silently disappear from the UI.
+ * Exhaustiveness coverage for the kind select: keyed by EVERY DetectorId, so
+ * adding a member to the DetectorId union is a compile error here until the
+ * new id is listed - it cannot silently disappear from the UI.
  */
-export const DETECTOR_FILTER_OPTIONS: readonly DetectorId[] = Object.freeze([
-	'black-hole',
-	'branching-violation',
-	'bridge-note',
-	'broken-link',
-	'canvas-black-hole',
-	'cycle',
-	'isolated-cluster',
-	'missing-reciprocal',
-	'moc-saturation',
-	'orphan',
-	'semantic-incongruence',
-	'structural-deviation',
-	'structural-gap',
-	'tag-propagation',
-	'taxonomic-skip',
-]);
+const DETECTOR_FILTER_COVERAGE: Record<DetectorId, true> = {
+	'black-hole': true,
+	'branching-violation': true,
+	'bridge-note': true,
+	'broken-link': true,
+	'canvas-black-hole': true,
+	cycle: true,
+	'isolated-cluster': true,
+	'missing-reciprocal': true,
+	'moc-saturation': true,
+	orphan: true,
+	'semantic-incongruence': true,
+	'structural-deviation': true,
+	'structural-gap': true,
+	'tag-propagation': true,
+	'taxonomic-skip': true,
+};
+
+/**
+ * Every detector id the kind select can render, in code-unit order, derived
+ * from the exhaustive coverage map above. This list is the single source the
+ * Dashboard select renders from.
+ */
+export const DETECTOR_FILTER_OPTIONS: readonly DetectorId[] = Object.freeze(
+	Object.keys(DETECTOR_FILTER_COVERAGE).sort() as DetectorId[],
+);
 
 /**
  * Narrows `findings` by kind equality (unless `'all'`), an inclusive
