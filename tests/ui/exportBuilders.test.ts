@@ -131,6 +131,26 @@ describe('export builders', () => {
 		expect(rows[2]?.[5]).toBe('reconnect-orphan');
 	});
 
+	it('neutralizes spreadsheet formula injection in CSV cells while keeping row/column counts', () => {
+		const findings = [
+			makeFinding({ id: 'csv-eq', notes: ['=2+5+cmd.md'], explanation: 'plain' }),
+			makeFinding({ id: 'csv-plus', notes: ['+SUM(A1).md'], explanation: 'plain' }),
+			makeFinding({ id: 'csv-minus', notes: ['-x.md'], explanation: '=cmd' }),
+			makeFinding({ id: 'csv-at', notes: ['@SUM(A1).md'], explanation: 'plain' }),
+			makeFinding({ id: 'csv-tab', notes: ['\t=cmd.md'], explanation: 'plain' }),
+		];
+		const csv = findingsToCsv(makeReport({ findings }));
+		const rows = parseCsv(csv);
+		expect(rows).toHaveLength(6);
+		for (const row of rows.slice(1)) expect(row).toHaveLength(6);
+		expect(rows[1]?.[3]).toBe("'=2+5+cmd.md");
+		expect(rows[2]?.[3]).toBe("'+SUM(A1).md");
+		expect(rows[3]?.[3]).toBe("'-x.md");
+		expect(rows[3]?.[4]).toBe("'=cmd");
+		expect(rows[4]?.[3]).toBe("'@SUM(A1).md");
+		expect(rows[5]?.[3]).toBe("'\t=cmd.md");
+	});
+
 	it('emits the pinned JSON envelope with the injected generatedAt and values equal to the fixture report', () => {
 		const report = makeReport({
 			findings: [

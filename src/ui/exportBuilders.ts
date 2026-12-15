@@ -19,10 +19,15 @@ const DENSITY_BAND_LABELS: Readonly<Record<string, string>> = Object.freeze({
 	hyperlinked: 'Hyperlinked',
 });
 
-/** RFC 4180 field quoting: quote when the field holds a comma, quote, CR or LF; double embedded quotes. */
+/**
+ * RFC 4180 field quoting with spreadsheet formula neutralization: a field that
+ * (after optional spaces/tabs) begins with =, +, -, @, | or % is prefixed with
+ * a single quote so spreadsheet apps treat it as text, never a formula.
+ */
 function csvField(value: string): string {
-	if (/[",\r\n]/.test(value)) return `"${value.replace(/"/g, '""')}"`;
-	return value;
+	const safe = /^[ \t]*[=+\-@|%]/.test(value) ? `'${value}` : value;
+	if (/[",\r\n]/.test(safe)) return `"${safe.replace(/"/g, '""')}"`;
+	return safe;
 }
 
 /** Markdown cell escaping: backslashes and pipes escaped, line breaks folded to spaces so a row stays one line. */
