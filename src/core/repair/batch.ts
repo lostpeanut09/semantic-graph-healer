@@ -21,6 +21,7 @@ import { compareCodeUnits } from '../detection/id';
 import type { Finding, Suggestion, SuggestionKind } from '../detection/types';
 import { mergeEdges, type TypedEdge } from '../../model/graph';
 import { DEFAULT_REPAIR_CONSTANTS } from './constants';
+import { applyWeight, learnedWeightFor, type LearnedWeights } from './learning';
 import {
 	nextRepairId,
 	repairPlanSchema,
@@ -221,6 +222,13 @@ function derivedEdgePairs(suggestion: Suggestion): readonly EdgePair[] | null {
 export interface BatchGateDeps {
 	readonly edges?: (path: string) => readonly TypedEdge[];
 	readonly thresholds?: Readonly<Partial<Record<string, number>>>;
+	/**
+	 * REP-12 learned weights, applied multiplicatively after the
+	 * max(finding, merged-edge) value and before the threshold compare.
+	 * Advisory only: weighting never changes a kind's destructive
+	 * classification, so it can never promote past the confirmation token.
+	 */
+	readonly learnedWeights?: LearnedWeights;
 }
 
 /** The effective confidence behind one gate decision, with its source spelled out. */
@@ -242,7 +250,7 @@ export interface EffectiveConfidence {
  * ai_generated one at equal confidence (strict-> first-seen tie via
  * {@link mergeEdges}). Unknown derivations fail closed to the finding value.
  */
-export function effectiveConfidence(
+function unweightedEffectiveConfidence(
 	input: BatchItemInput,
 	deps: BatchGateDeps = {},
 ): EffectiveConfidence {
@@ -308,6 +316,28 @@ export function effectiveConfidence(
 		detail: `winning edge ${best.kind} ${best.source}->${best.target ?? best.linktext} at ${formatConfidence(best.confidence)}; finding ${formatConfidence(findingValue)}`,
 		threshold,
 		destructive: classification.destructive,
+	};
+}
+
+/**
+ * The gate's effective confidence: the unweighted max(finding, merged-edge)
+ * value, then - when a learned weight for the kind is present - multiplied by
+ * that weight (REP-12, advisory only). With no weight (or a neutral one) the
+ * result is byte-identical to the unweighted value; the destructive flag and
+ * threshold are never altered by weighting.
+ */
+export function effectiveConfidence(
+	input: BatchItemInput,
+	deps: BatchGateDeps = {},
+): EffectiveConfidence {
+	const base = unweightedEffectiveConfidence(input, deps);
+	const factor = learnedWeightFor(input.suggestion.kind, deps.learnedWeights);
+	if (factor === 1) return base;
+	const value = applyWeight(base.value, input.suggestion.kind, deps.learnedWeights ?? {});
+	return {
+		...base,
+		value,
+		detail: `${base.detail}; learned weight ${factor} applied at ${formatConfidence(base.value)} -> ${formatConfidence(value)}`,
 	};
 }
 

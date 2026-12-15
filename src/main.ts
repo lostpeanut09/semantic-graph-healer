@@ -22,12 +22,16 @@ import {
 import { InlineGraphRunner } from './core/index/inlineGraphRunner';
 import { routeGraphRunner } from './core/index/thresholds';
 import { VaultIndexService } from './core/index/vaultIndexService';
-import type { DetectionReport } from './core/detection/types';
+import type { DetectionReport, SuggestionKind } from './core/detection/types';
 import { compareCodeUnits } from './core/detection/id';
 import { DEFAULT_REPAIR_CONSTANTS } from './core/repair/constants';
 import { RepairExecutor } from './core/repair/executor';
 import { IGNORE_MAX_PAIRS, canonicalizeEntries, isIgnored, mergePairs, normalizePair } from './core/repair/ignore';
-import { canonicalizeLearnedWeights } from './core/repair/learning';
+import {
+	adjust,
+	canonicalizeLearnedWeights,
+	type LearningDirection,
+} from './core/repair/learning';
 import {
 	applyBodyLinkEdit,
 	applyBodyLinkRemove,
@@ -362,6 +366,13 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 				add: (a, b) => this.ignorePair(a, b),
 				has: (a, b) => isIgnored(this.settings.repair.ignoredPairs, a, b),
 			},
+			// REP-12: weights are read live from the parsed settings (a settings
+			// reset therefore takes effect immediately) and feedback persists
+			// through the same merge-on-write discipline as the ignore list.
+			learning: {
+				weights: () => canonicalizeLearnedWeights(this.settings.repair.learnedWeights),
+				record: (kind, direction) => this.recordLearnedWeight(kind, direction),
+			},
 			// The one runtime producer of the merged typed-edge store: the conflict
 			// gate reads NativeMetadataSource's edges through the storage merge.
 			edges: (path) => {
@@ -459,6 +470,28 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 		const mergedRaw = { ...base, repair: { ...rawRepair, ignoredPairs: merged.pairs } };
 		await this.saveData(mergedRaw);
 		// The in-memory copy follows what was actually persisted, not the stale pre-merge list.
+		this.settings = parseJsonSafe(mergedRaw, settingsSchema, this.settings);
+	}
+
+	/**
+	 * Records one REP-12 feedback outcome into the synced learned weights. The
+	 * raw data.json is re-read first and only the weights leaf is replaced -
+	 * the identical sync-clobber discipline as {@link ignorePair} - so a
+	 * concurrent edit to any other section survives a learning write.
+	 */
+	private async recordLearnedWeight(kind: SuggestionKind, direction: LearningDirection): Promise<void> {
+		const raw: unknown = await this.loadData();
+		const base =
+			raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+		const rawRepair =
+			base.repair && typeof base.repair === 'object' && !Array.isArray(base.repair)
+				? (base.repair as Record<string, unknown>)
+				: {};
+		const current = canonicalizeLearnedWeights(rawRepair.learnedWeights);
+		const next = adjust(kind, direction, current);
+		const mergedRaw = { ...base, repair: { ...rawRepair, learnedWeights: next } };
+		await this.saveData(mergedRaw);
+		// The in-memory copy follows what was actually persisted, not the stale pre-merge record.
 		this.settings = parseJsonSafe(mergedRaw, settingsSchema, this.settings);
 	}
 

@@ -25,6 +25,17 @@ export type LearnedWeights = Readonly<Record<string, number>>;
 /** Which feedback moved a weight. */
 export type LearningDirection = 'accepted' | 'ignored';
 
+/**
+ * The persistence port the repair service feeds: read the live record, record
+ * one feedback outcome. The production implementation lives in the plugin
+ * wiring and writes only through the settings merge-on-write path; tests fake
+ * it with the pure {@link adjust} above.
+ */
+export interface LearningPort {
+	weights(): LearnedWeights;
+	record(kind: SuggestionKind, direction: LearningDirection): Promise<void>;
+}
+
 /** Accepted suggestions raise their kind's weight by this factor. */
 const ACCEPTED_MULTIPLIER = 1.1;
 

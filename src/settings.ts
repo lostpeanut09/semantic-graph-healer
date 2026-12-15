@@ -1,5 +1,6 @@
 import { App, Notice, PluginSettingTab, SettingDefinitionItem, Plugin, SecretComponent } from 'obsidian';
 import { KeychainService } from './services/keychainService';
+import type { RepairService } from './services/repairService';
 import { IGNORE_MAX_PAIRS, canonicalizeEntries, parsePairs } from './core/repair/ignore';
 import { canonicalizeLearnedWeights } from './core/repair/learning';
 import {
@@ -138,7 +139,42 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 					);
 				},
 			},
+			{
+				// REP-12: learned weights are synced settings, so the row only
+				// reports its size and resets through the same merge-on-write path.
+				name: 'Learned suggestion weights',
+				desc: 'Weights learned from accepted and ignored suggestions. Stored in data.json and synced across devices.',
+				render: (setting) => {
+					const weights = (this.plugin.settings as PluginSettings | undefined)?.repair.learnedWeights ?? {};
+					const count = Object.keys(weights).length;
+					setting.setDesc(
+						`${count} learned weight${count === 1 ? '' : 's'} adjust suggestion ordering and the batch gate. Stored in data.json and synced.`,
+					);
+					setting.addButton((button) =>
+						button
+							.setButtonText('Reset')
+							.setDisabled(count === 0)
+							.onClick(() => {
+								void this.resetLearnedWeights();
+							}),
+					);
+				},
+			},
 		];
+	}
+
+	/**
+	 * REP-12 reset (W-03-1): clears the learned-weights record in one
+	 * merge-on-write, then records the reset in session history through the
+	 * pinned path settings -> plugin.repairService -> SessionHistory. The
+	 * optional chain covers the window before the repair pipeline is set up;
+	 * the clear itself never depends on the service existing.
+	 */
+	private async resetLearnedWeights(): Promise<void> {
+		await this.setControlValue('repair-learned-weights', {});
+		(this.plugin as Plugin & { repairService?: RepairService }).repairService?.noteLearningReset(
+			this.now(),
+		);
 	}
 
 	override getControlValue(key: string): unknown {

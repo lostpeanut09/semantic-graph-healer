@@ -531,6 +531,99 @@ describe('repair learned-weights persistence (REP-12)', () => {
 		await tab.setControlValue('repair-learned-weights', undefined);
 		expect(save).not.toHaveBeenCalled();
 	});
+
+	it('renders the learned-weights row with the current count and a reset action', () => {
+		const { tab } = makeTab({
+			ai: {},
+			diagnostics: {},
+			thresholds: {},
+			repair: { learnedWeights: { 'add-reciprocal': 1.1, 'create-moc': 0.9 } },
+		});
+		const row = tab
+			.getSettingDefinitions()
+			.find((item) => 'name' in item && item.name === 'Learned suggestion weights');
+		expect(row).toBeDefined();
+		const render = row && 'render' in row ? row.render : undefined;
+		expect(render).toBeTypeOf('function');
+		if (!render) return;
+		const setDesc = vi.spyOn(Setting.prototype, 'setDesc');
+		const setting = new Setting(document.body.createDiv());
+		render(setting, {} as SettingGroup);
+		expect(setDesc).toHaveBeenCalledWith(expect.stringContaining('2 learned'));
+		const button = setting.controlEl.querySelector('button');
+		expect(button?.disabled).toBe(false);
+	});
+
+	it('disables reset when no weights are learned', () => {
+		const { tab } = makeTab({ ai: {}, diagnostics: {}, thresholds: {} });
+		const row = tab
+			.getSettingDefinitions()
+			.find((item) => 'name' in item && item.name === 'Learned suggestion weights');
+		const render = row && 'render' in row ? row.render : undefined;
+		expect(render).toBeTypeOf('function');
+		if (!render) return;
+		const setting = new Setting(document.body.createDiv());
+		render(setting, {} as SettingGroup);
+		expect(setting.controlEl.querySelector('button')?.disabled).toBe(true);
+	});
+
+	it('reset clears the record in one merge-on-write and records the reset exactly once (W-03-1)', async () => {
+		const { plugin, tab } = makeTab({
+			ai: {},
+			diagnostics: {},
+			thresholds: {},
+			repair: {
+				ignoredPairs: [{ pair: 'x.md|y.md', addedAt: 5 }],
+				learnedWeights: { 'add-reciprocal': 1.1 },
+			},
+		});
+		const noteLearningReset = vi.fn((_at: number) => undefined);
+		(plugin as unknown as { repairService?: unknown }).repairService = { noteLearningReset };
+		const row = tab
+			.getSettingDefinitions()
+			.find((item) => 'name' in item && item.name === 'Learned suggestion weights');
+		const render = row && 'render' in row ? row.render : undefined;
+		expect(render).toBeTypeOf('function');
+		if (!render) return;
+		const setting = new Setting(document.body.createDiv());
+		render(setting, {} as SettingGroup);
+
+		setting.controlEl.querySelector('button')?.click();
+
+		await vi.waitFor(() => expect(noteLearningReset).toHaveBeenCalledTimes(1));
+		expect(noteLearningReset).toHaveBeenCalledWith(42);
+		expect((plugin.settings as PluginSettings).repair.learnedWeights).toEqual({});
+		expect((plugin.settings as PluginSettings).repair.ignoredPairs).toEqual([
+			{ pair: 'x.md|y.md', addedAt: 5 },
+		]);
+		expect((plugin.data__ as { repair?: { learnedWeights?: unknown } }).repair?.learnedWeights).toEqual({});
+	});
+
+	it('reset still clears the record before the repair pipeline exists (optional-chain window)', async () => {
+		const { plugin, tab } = makeTab({
+			ai: {},
+			diagnostics: {},
+			thresholds: {},
+			repair: { learnedWeights: { 'add-reciprocal': 1.1 } },
+		});
+		// The real plugin class declares the field (present, undefined until the
+		// pipeline is built); the mock throws on undeclared access, so declare it.
+		(plugin as unknown as { repairService?: unknown }).repairService = undefined;
+		const row = tab
+			.getSettingDefinitions()
+			.find((item) => 'name' in item && item.name === 'Learned suggestion weights');
+		const render = row && 'render' in row ? row.render : undefined;
+		expect(render).toBeTypeOf('function');
+		if (!render) return;
+		const setting = new Setting(document.body.createDiv());
+		render(setting, {} as SettingGroup);
+
+		setting.controlEl.querySelector('button')?.click();
+
+		await vi.waitFor(() =>
+			expect((plugin.settings as PluginSettings).repair.learnedWeights).toEqual({}),
+		);
+	});
 });
 
 describe('declarative settings disclosure', () => {

@@ -34,6 +34,7 @@ import type {
 	RepairPlan,
 	UndoReport,
 } from '../core/repair/repairPlan';
+import type { LearningDirection, LearningPort } from '../core/repair/learning';
 import type { TypedEdge } from '../model/graph';
 import { toGraphError, type Result } from '../model/errors';
 import type { ConfirmationToken } from '../ui/repairConfirmationModal';
@@ -100,6 +101,12 @@ export interface RepairServiceDeps {
 	 * no-op, and production wiring ships zero validators in this phase.
 	 */
 	readonly plannerValidators?: readonly RepairValidator[];
+	/**
+	 * REP-12 adaptive learning: the live per-kind weights plus the feedback
+	 * sink. Absent = no learning (gate runs unweighted, feedback is dropped);
+	 * weights only ever reach the batch gate's effective confidence.
+	 */
+	readonly learning?: LearningPort;
 	/**
 	 * Validator timeout budget in milliseconds. Phase 10 owns finite timeout
 	 * budgets (AIS-19); this seam defaults to NO race-timeout (undefined) rather
@@ -276,6 +283,9 @@ export class RepairService extends EventTarget {
 				return applied;
 			}
 			this.publish(applied.value);
+			// REP-12: a successful apply is accepted feedback for the plan's kind.
+			// Recorded after the write landed; a learning failure never un-applies it.
+			await this.recordLearning(plan.reason.suggestionKind, 'accepted');
 			return applied;
 		} catch (cause) {
 			// A vault rejection is a typed Result at this boundary, never a throw.
@@ -399,6 +409,9 @@ export class RepairService extends EventTarget {
 	async prepareBatch(
 		inputs: readonly (BatchItemInput | Suggestion)[],
 	): Promise<PreparedBatch> {
+		// REP-12: read the live weights once per preparation; the gate applies
+		// them after max(finding, merged-edge), never inside a detector.
+		const learnedWeights = this.deps.learning?.weights();
 		const results: (BatchItemResult | undefined)[] = inputs.map(() => undefined);
 		const planned: PlannedBatchItem[] = [];
 		const plannedIndexes: number[] = [];
@@ -410,6 +423,7 @@ export class RepairService extends EventTarget {
 				...(this.deps.batchThresholds === undefined
 					? {}
 					: { thresholds: this.deps.batchThresholds }),
+				...(learnedWeights === undefined ? {} : { learnedWeights }),
 			});
 			if (!gate.eligible) {
 				results[index] = {
@@ -528,12 +542,14 @@ export class RepairService extends EventTarget {
 					// The batch ran and its outcome is data: rolled-back/partial
 					// reports project to per-item states instead of a bare error.
 					this.publish(errorReport);
+					const items = projectBatchItems(prepared.items, errorReport);
+					await this.recordAppliedItems(items);
 					return {
 						ok: true,
 						value: {
 							batchId: plan.batchId,
 							planId: plan.id,
-							items: projectBatchItems(prepared.items, errorReport),
+							items,
 							report: errorReport,
 						},
 					};
@@ -541,12 +557,15 @@ export class RepairService extends EventTarget {
 				return executed;
 			}
 			this.publish(executed.value);
+			const items = projectBatchItems(prepared.items, executed.value);
+			// REP-12: each applied item is accepted feedback for its kind, once.
+			await this.recordAppliedItems(items);
 			return {
 				ok: true,
 				value: {
 					batchId: plan.batchId,
 					planId: plan.id,
-					items: projectBatchItems(prepared.items, executed.value),
+					items,
 					report: executed.value,
 				},
 			};
@@ -580,15 +599,68 @@ export class RepairService extends EventTarget {
 	 * canonicalized first, so a self pair or empty path is a typed rejection and
 	 * the store is never touched.
 	 */
-	async ignorePair(a: string, b: string): Promise<Result<void, IgnorePairFailure>> {
+	async ignorePair(
+		a: string,
+		b: string,
+		kind?: SuggestionKind,
+	): Promise<Result<void, IgnorePairFailure>> {
 		const normalized = normalizePair(a, b);
 		if (!normalized.ok) return { ok: false, error: normalized.error };
 		try {
 			await this.deps.ignore.add(a, b);
-			return { ok: true, value: undefined };
 		} catch (cause) {
 			return { ok: false, error: this.vaultError(cause) };
 		}
+		// REP-12: ignoring a suggestion is ignored feedback for its kind. The
+		// kind is additive (existing pair-only callers record nothing), and a
+		// learning failure never un-ignores the pair.
+		if (kind !== undefined) await this.recordLearning(kind, 'ignored');
+		return { ok: true, value: undefined };
+	}
+
+	/**
+	 * Records one REP-12 feedback outcome through the learning port. Absent
+	 * port = dropped. A failing store is logged, never propagated: the repair
+	 * or ignore it describes has already landed, and learning is advisory.
+	 * Plan reasons carry the kind as data; the port's canonicalizer drops any
+	 * kind it does not know.
+	 */
+	private async recordLearning(kind: string, direction: LearningDirection): Promise<void> {
+		if (this.deps.learning === undefined) return;
+		try {
+			await this.deps.learning.record(kind as SuggestionKind, direction);
+		} catch (cause) {
+			const message = cause instanceof Error ? cause.message : String(cause);
+			this.deps.log?.(`learning ${direction} feedback for ${kind} was not recorded: ${message}`);
+		}
+	}
+
+	/** REP-12: accepted feedback once per applied batch item, in item order. */
+	private async recordAppliedItems(items: readonly BatchItemResult[]): Promise<void> {
+		for (const item of items) {
+			if (item.state === 'applied') {
+				await this.recordLearning(item.suggestion.kind, 'accepted');
+			}
+		}
+	}
+
+	/**
+	 * The settings reset's audit sink (W-03-1): appends one session-history
+	 * line for a learned-weights reset. It is deliberately not a memento
+	 * batch - no vault files were touched, so there is no journal record
+	 * behind it (`history()` simply finds none). The pinned shape: the
+	 * synthetic `learning-reset` batch id and reason kind, no files, and the
+	 * message carries the human explanation.
+	 */
+	noteLearningReset(at: number): void {
+		this.deps.history.record({
+			batchId: 'learning-reset',
+			state: 'applied',
+			at,
+			reason: { suggestionKind: 'learning-reset' },
+			files: [],
+			message: 'Learned suggestion weights reset',
+		});
 	}
 
 	/** Whether the pair was permanently ignored (canonical undirected match). */
