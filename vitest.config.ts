@@ -1,3 +1,4 @@
+import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { defineConfig } from 'vitest/config';
 
 /**
@@ -16,11 +17,15 @@ const workerSourceStub = {
 };
 
 export default defineConfig({
-	plugins: [workerSourceStub],
+	plugins: [workerSourceStub, svelte()],
 	resolve: {
 		alias: {
 			obsidian: '/tests/obsidian.ts',
 		},
+		// Svelte's package exports resolve to the server build by default under
+		// Node conditions (mount() then throws lifecycle_function_unavailable);
+		// jsdom tests need the browser condition so `mount` is the client entry.
+		conditions: ['browser'],
 	},
 	test: {
 		globals: true,

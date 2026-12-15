@@ -30,6 +30,7 @@
     "@vitest/web-worker": "^5.0.5",
     "3d-force-graph": "^1.80.1",
     "esbuild": "0.28.2",
+    "esbuild-svelte": "0.9.5",
     "eslint": "^9.39.5",
     "eslint-config-prettier": "^9.1.0",
     "eslint-plugin-obsidianmd": "^0.4.2",

@@ -27,7 +27,7 @@ import {
 import { InlineGraphRunner } from './core/index/inlineGraphRunner';
 import { routeGraphRunner } from './core/index/thresholds';
 import { VaultIndexService } from './core/index/vaultIndexService';
-import type { DetectionReport, SuggestionKind } from './core/detection/types';
+import type { DetectionReport, Finding, Suggestion, SuggestionKind } from './core/detection/types';
 import { compareCodeUnits } from './core/detection/id';
 import { DEFAULT_REPAIR_CONSTANTS } from './core/repair/constants';
 import { RepairExecutor } from './core/repair/executor';
@@ -66,6 +66,7 @@ import { MementoStore, openRepairDb, repairDbName } from './infra/mementoStore';
 import { SerialQueue } from './infra/serialQueue';
 import { WorkerGraphRunner } from './infra/workerGraphRunner';
 import { WorkerHost } from './infra/workerHost';
+import { toGraphError } from './model/errors';
 import { mergeEdges, type TypedEdge } from './model/graph';
 import type { NoteFacts } from './model/noteFacts';
 import type { GraphRunner } from './ports/graphEngine';
@@ -83,6 +84,8 @@ import { RefreshScheduler } from './services/refreshScheduler';
 import type { BatchItemInput } from './core/repair/batch';
 import { SemanticGraphHealerSettingTab } from './settings';
 import { DEFAULT_SETTINGS, parseJsonSafe, settingsSchema, type PluginSettings } from './types';
+import { DashboardStore } from './ui/dashboardStore.svelte';
+import { DashboardView, DASHBOARD_VIEW_TYPE } from './ui/dashboardView';
 import {
 	RepairConfirmationModal,
 	type ConfirmationToken,
@@ -175,6 +178,27 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 		// never the index queue (a repair holds the writer for its whole batch).
 		this.repairQueue = new SerialQueue();
 		this.addSettingTab(new SemanticGraphHealerSettingTab(this.app, this, this.keychain));
+		// The dashboard leaf: the factory builds one store per open from the real
+		// detection service (subscribed + seeded at open time, when the service
+		// exists), and row actions re-enter through the single-repair token flow
+		// below - the view itself never writes vault files (T-09-02).
+		this.registerView(DASHBOARD_VIEW_TYPE, (leaf) => {
+			return new DashboardView(leaf, {
+				createStore: () =>
+					new DashboardStore({
+						reports: this.detectionService ?? new EventTarget(),
+						getLastReport: () => this.detectionService?.getLastReport() ?? null,
+					}),
+				onRepair: (finding) => this.repairFinding(finding),
+			});
+		});
+		this.addCommand({
+			id: 'sgh-open-dashboard',
+			name: 'Open healing dashboard',
+			callback: () => {
+				void this.openDashboard();
+			},
+		});
 		for (const cmd of buildCommands(this.capabilityMatrix)) {
 			this.addCommand(cmd);
 		}
@@ -677,9 +701,23 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 					compareCodeUnits(a.suggestion.kind, b.suggestion.kind) || compareCodeUnits(a.id, b.id),
 			)[0];
 		if (finding === undefined) return null;
-		const planned = await this.repairService.review(finding.suggestion);
+		return this.reviewSuggestion(finding.suggestion);
+	}
+
+	/**
+	 * The one review seam both single-repair surfaces share (the command and a
+	 * dashboard row): review the suggestion into a plan, summarize it for the
+	 * confirmation modal, and return the token-gated apply. Null means the
+	 * review rejected the suggestion - nothing is applied and no modal opens.
+	 */
+	private async reviewSuggestion(suggestion: Suggestion): Promise<{
+		summary: RepairSummary;
+		apply: (token: ConfirmationToken) => Promise<string>;
+	} | null> {
+		if (this.repairService === undefined) return null;
+		const planned = await this.repairService.review(suggestion);
 		if (!planned.ok) {
-			this.logger.debug(`repair review rejected ${finding.suggestion.kind}: ${planned.error.kind}`);
+			this.logger.debug(`repair review rejected ${suggestion.kind}: ${planned.error.kind}`);
 			return null;
 		}
 		const plan = planned.value;
@@ -697,6 +735,41 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 				return `Repair failed (${applied.error.kind})`;
 			},
 		};
+	}
+
+	/**
+	 * A dashboard row's Repair action: the same bounded token flow as the
+	 * repair command - review this finding's suggestion, confirmation modal,
+	 * then apply with the modal's token exactly once. The UI reaches this only
+	 * through the injected callback and holds no executor (T-09-02).
+	 */
+	private repairFinding(finding: Finding): void {
+		void (async () => {
+			const reviewed = await this.reviewSuggestion(finding.suggestion);
+			if (reviewed === null) {
+				new Notice('Nothing to repair for this finding');
+				return;
+			}
+			const token = await new RepairConfirmationModal(this.app).confirm(reviewed.summary);
+			if (token === null) return;
+			new Notice(await reviewed.apply(token));
+		})().catch((cause: unknown) => {
+			const error = toGraphError(cause);
+			const detail = error.kind === 'vault' ? `: ${error.message}` : '';
+			new Notice(`Semantic Graph Healer: repair failed (${error.kind})${detail}`);
+		});
+	}
+
+	/** Opens (or reveals) the single dashboard leaf. */
+	private async openDashboard(): Promise<void> {
+		const existing = this.app.workspace.getLeavesOfType(DASHBOARD_VIEW_TYPE)[0];
+		if (existing !== undefined) {
+			await this.app.workspace.revealLeaf(existing);
+			return;
+		}
+		const leaf = this.app.workspace.getRightLeaf(false) ?? this.app.workspace.getLeaf(true);
+		await leaf.setViewState({ type: DASHBOARD_VIEW_TYPE, active: true });
+		await this.app.workspace.revealLeaf(leaf);
 	}
 
 	/** The modal's preview: per-file before/after line counts and one count per step kind. */

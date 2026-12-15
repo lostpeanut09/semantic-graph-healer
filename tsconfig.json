@@ -16,5 +16,5 @@
     "allowSyntheticDefaultImports": true,
     "lib": ["ES2021", "DOM"]
   },
-  "include": ["src/**/*.ts", "types/**/*.d.ts"]
+  "include": ["src/**/*.ts", "src/**/*.svelte", "types/**/*.d.ts"]
 }

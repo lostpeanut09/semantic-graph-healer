@@ -36,6 +36,21 @@ export default tseslint.config(
 		},
 	},
 	{
+		// Svelte rune modules (.svelte.ts): the compiler provides these globals,
+		// so they are declared here instead of flagged as undefined.
+		files: ['src/**/*.svelte.ts'],
+		languageOptions: {
+			globals: {
+				$state: 'readonly',
+				$derived: 'readonly',
+				$effect: 'readonly',
+				$props: 'readonly',
+				$bindable: 'readonly',
+				$inspect: 'readonly',
+			},
+		},
+	},
+	{
 		// Detector output must never depend on locale: one code-unit comparator.
 		files: ['src/core/detection/**/*.ts'],
 		rules: {

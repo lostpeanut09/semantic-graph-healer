@@ -1,0 +1,64 @@
+/**
+ * The dashboard leaf: an ItemView whose only job is the Svelte mount
+ * lifecycle. It owns one store per open (built by the injected factory),
+ * mounts once into `contentEl`, and on close unmounts, nulls the handle and
+ * disposes the store - a second open mounts fresh exactly once. Row actions
+ * leave through the injected `onRepair` callback only; this host holds no
+ * vault-write capability (the confirmation-token flow lives in main/commands).
+ */
+import { ItemView, type WorkspaceLeaf } from 'obsidian';
+import { mount, unmount } from 'svelte';
+import type { Finding } from '../core/detection/types';
+import Dashboard from './Dashboard.svelte';
+import { DashboardStore } from './dashboardStore.svelte';
+
+/** The one view-type string consumed by both `registerView` and the open command. */
+export const DASHBOARD_VIEW_TYPE = 'sgh-dashboard';
+
+/** Injected collaborators: how to build the per-open store, and where row actions go. */
+export interface DashboardViewDeps {
+	createStore: () => DashboardStore;
+	onRepair: (finding: Finding) => void;
+}
+
+export class DashboardView extends ItemView {
+	override icon = 'activity';
+
+	private component: ReturnType<typeof mount> | null = null;
+	private store: DashboardStore | null = null;
+
+	constructor(
+		leaf: WorkspaceLeaf,
+		private readonly deps: DashboardViewDeps,
+	) {
+		super(leaf);
+	}
+
+	override getViewType(): string {
+		return DASHBOARD_VIEW_TYPE;
+	}
+
+	override getDisplayText(): string {
+		return 'Healing dashboard';
+	}
+
+	override async onOpen(): Promise<void> {
+		// A second onOpen while open is a no-op: never mount twice into one contentEl.
+		if (this.component !== null) return;
+		this.store = this.deps.createStore();
+		this.component = mount(Dashboard, {
+			target: this.contentEl,
+			props: { store: this.store, onRepair: this.deps.onRepair },
+		});
+	}
+
+	override async onClose(): Promise<void> {
+		if (this.component !== null) {
+			await unmount(this.component);
+			this.component = null;
+		}
+		this.store?.dispose();
+		this.store = null;
+		this.contentEl.empty();
+	}
+}

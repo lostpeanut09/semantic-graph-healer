@@ -17,3 +17,32 @@
 .sgl-status-error {
 	color: var(--text-error);
 }
+.sgh-dashboard {
+	padding: 0.5em;
+}
+.sgh-dashboard-health {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.75em;
+	padding: 0.5em 0;
+}
+.sgh-finding-row {
+	display: flex;
+	align-items: center;
+	gap: 0.5em;
+	min-height: 44px;
+	padding: 0.25em 0;
+}
+.sgh-finding-row button {
+	min-height: 44px;
+	min-width: 44px;
+}
+.sgh-finding-kind {
+	font-weight: var(--font-semibold);
+}
+.sgh-finding-explanation {
+	flex: 1;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}

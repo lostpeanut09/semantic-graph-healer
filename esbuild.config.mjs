@@ -1,4 +1,5 @@
 import esbuild from 'esbuild';
+import sveltePlugin from 'esbuild-svelte';
 import process from 'process';
 import { builtinModules } from 'node:module';
 import { writeFileSync } from 'node:fs';
@@ -94,7 +95,13 @@ const context = await esbuild.context({
 	},
 	entryPoints: ['src/main.ts'],
 	bundle: true,
-	plugins: [stubUnusedZodInternals, guardPlugin, deployToTestVault, inlineWorkerPlugin({ prod })],
+	plugins: [
+		stubUnusedZodInternals,
+		guardPlugin,
+		sveltePlugin({ compilerOptions: { css: 'injected' } }),
+		deployToTestVault,
+		inlineWorkerPlugin({ prod }),
+	],
 	external: [
 		'obsidian',
 		'electron',
