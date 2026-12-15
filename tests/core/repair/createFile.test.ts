@@ -192,6 +192,28 @@ describe('create-file execution', () => {
 });
 
 describe('created-file undo and rollback', () => {
+	it('same-batch undo deletes the created MOC and restores the child link byte-for-byte', async () => {
+		const { fixture, executor } = createHarness();
+		const beforeA = fixture.content('A.md');
+		const plan: RepairPlan = {
+			id: 'plan-batch-undo-mixed',
+			batchId: 'batch-undo-mixed',
+			reason: { suggestionKind: 'create-moc' },
+			steps: [
+				{ kind: 'create-file', file: MOC_PATH, content: MOC_CONTENT },
+				{ kind: 'append-link', file: 'A.md', linktext: 'MOC - Notes' },
+			],
+		};
+		await executor.execute(plan);
+		expect(fixture.content('A.md')).not.toBe(beforeA);
+
+		const undone = await executor.undo('batch-undo-mixed');
+
+		expect(undone.ok).toBe(true);
+		expect(fixture.vault.getFile(MOC_PATH)).toBeNull();
+		expect(fixture.content('A.md')).toBe(beforeA);
+	});
+
 	it('undo deletes a still-byte-equal created file; a second undo explains itself and writes nothing', async () => {
 		const { fixture, executor } = createHarness();
 		await executor.execute(createPlan('batch-undo-create'));
