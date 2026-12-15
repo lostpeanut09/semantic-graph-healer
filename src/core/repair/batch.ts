@@ -102,26 +102,32 @@ export const DEFAULT_BATCH_THRESHOLD = DEFAULT_REPAIR_CONSTANTS.conflict.autoSug
  * top-1 choice score, gated inside the planner - see the planner branch of
  * {@link unweightedEffectiveConfidence} for the pre-plan fallback).
  */
+const kindRow = (
+	kind: SuggestionKind,
+	destructive: boolean,
+	confidenceSource: BatchConfidenceSource,
+): BatchKindClassification => ({ kind, destructive, confidenceSource, threshold: DEFAULT_BATCH_THRESHOLD });
+
 export const BATCH_KIND_TABLE: Readonly<Record<SuggestionKind, BatchKindClassification>> =
 	Object.freeze({
-		'reconnect-orphan': { kind: 'reconnect-orphan', destructive: false, confidenceSource: 'planner', threshold: DEFAULT_BATCH_THRESHOLD },
-		'create-note': { kind: 'create-note', destructive: false, confidenceSource: 'finding', threshold: DEFAULT_BATCH_THRESHOLD },
-		'triple-relink': { kind: 'triple-relink', destructive: false, confidenceSource: 'edge', threshold: DEFAULT_BATCH_THRESHOLD },
-		'add-reciprocal': { kind: 'add-reciprocal', destructive: false, confidenceSource: 'edge', threshold: DEFAULT_BATCH_THRESHOLD },
-		'break-cycle': { kind: 'break-cycle', destructive: true, confidenceSource: 'finding', threshold: DEFAULT_BATCH_THRESHOLD },
-		'add-outgoing-links': { kind: 'add-outgoing-links', destructive: false, confidenceSource: 'finding', threshold: DEFAULT_BATCH_THRESHOLD },
-		'split-moc': { kind: 'split-moc', destructive: false, confidenceSource: 'finding', threshold: DEFAULT_BATCH_THRESHOLD },
-		'add-middle-link': { kind: 'add-middle-link', destructive: false, confidenceSource: 'finding', threshold: DEFAULT_BATCH_THRESHOLD },
-		'choose-branch': { kind: 'choose-branch', destructive: false, confidenceSource: 'finding', threshold: DEFAULT_BATCH_THRESHOLD },
-		'resolve-conflict': { kind: 'resolve-conflict', destructive: true, confidenceSource: 'edge', threshold: DEFAULT_BATCH_THRESHOLD },
-		'swap-direction': { kind: 'swap-direction', destructive: true, confidenceSource: 'finding', threshold: DEFAULT_BATCH_THRESHOLD },
-		'add-children': { kind: 'add-children', destructive: false, confidenceSource: 'finding', threshold: DEFAULT_BATCH_THRESHOLD },
-		'strengthen-bridge': { kind: 'strengthen-bridge', destructive: false, confidenceSource: 'finding', threshold: DEFAULT_BATCH_THRESHOLD },
-		'merge-cluster': { kind: 'merge-cluster', destructive: false, confidenceSource: 'finding', threshold: DEFAULT_BATCH_THRESHOLD },
-		'consolidate-folder': { kind: 'consolidate-folder', destructive: false, confidenceSource: 'finding', threshold: DEFAULT_BATCH_THRESHOLD },
-		'add-canvas-edge': { kind: 'add-canvas-edge', destructive: false, confidenceSource: 'finding', threshold: DEFAULT_BATCH_THRESHOLD },
-		'create-moc': { kind: 'create-moc', destructive: false, confidenceSource: 'finding', threshold: DEFAULT_BATCH_THRESHOLD },
-		'propagate-tags': { kind: 'propagate-tags', destructive: false, confidenceSource: 'planner', threshold: DEFAULT_BATCH_THRESHOLD },
+		'reconnect-orphan': kindRow('reconnect-orphan', false, 'planner'),
+		'create-note': kindRow('create-note', false, 'finding'),
+		'triple-relink': kindRow('triple-relink', false, 'edge'),
+		'add-reciprocal': kindRow('add-reciprocal', false, 'edge'),
+		'break-cycle': kindRow('break-cycle', true, 'finding'),
+		'add-outgoing-links': kindRow('add-outgoing-links', false, 'finding'),
+		'split-moc': kindRow('split-moc', false, 'finding'),
+		'add-middle-link': kindRow('add-middle-link', false, 'finding'),
+		'choose-branch': kindRow('choose-branch', false, 'finding'),
+		'resolve-conflict': kindRow('resolve-conflict', true, 'edge'),
+		'swap-direction': kindRow('swap-direction', true, 'finding'),
+		'add-children': kindRow('add-children', false, 'finding'),
+		'strengthen-bridge': kindRow('strengthen-bridge', false, 'finding'),
+		'merge-cluster': kindRow('merge-cluster', false, 'finding'),
+		'consolidate-folder': kindRow('consolidate-folder', false, 'finding'),
+		'add-canvas-edge': kindRow('add-canvas-edge', false, 'finding'),
+		'create-moc': kindRow('create-moc', false, 'finding'),
+		'propagate-tags': kindRow('propagate-tags', false, 'planner'),
 	});
 
 /** Step kinds that rewrite or remove user content: a plan carrying one is destructive. */
