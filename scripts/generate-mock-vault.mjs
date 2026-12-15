@@ -13,7 +13,7 @@
 // hard-refused before any filesystem effect, and the clean step only ever
 // removes a tree inside <repo>/test-vault/mock. Paths resolve from this
 // script's location, never process.cwd().
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
@@ -66,7 +66,24 @@ export function mulberry32(seed) {
 const PERSONAL_VAULT_PREFIX = '<protected vault>';
 
 function normalizeForGuard(pathLike) {
-	return String(pathLike).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+	// Windows ignores trailing dots/spaces per segment, so `<protected vault>.` and
+	// `<protected vault> ` name the same directory: strip them before comparing.
+	return String(pathLike)
+		.replace(/\\/g, '/')
+		.split('/')
+		.map((segment) => (segment === '.' || segment === '..' ? segment : segment.replace(/[. ]+$/, '')))
+		.join('/')
+		.replace(/\/+$/, '')
+		.toLowerCase();
+}
+
+/** The real path when it exists (resolves symlinks/junctions and 8.3 names), else the input. */
+function realIfExists(pathLike) {
+	try {
+		return existsSync(pathLike) ? realpathSync(pathLike) : pathLike;
+	} catch {
+		return pathLike;
+	}
 }
 
 /** True when a path is the personal vault root or lives underneath it. */
@@ -83,7 +100,7 @@ export function assertSafeOutputDir(outputDir) {
 	if (typeof outputDir !== 'string' || outputDir.length === 0) {
 		throw new GeneratorError('OUTPUT_DIR must be a non-empty path');
 	}
-	const resolved = path.resolve(outputDir);
+	const resolved = realIfExists(path.resolve(outputDir));
 	if (isPersonalVaultPath(resolved)) {
 		throw new GeneratorError(
 			`Refusing OUTPUT_DIR under the personal vault (${resolved}): the generator never writes to the personal vault`,
@@ -103,9 +120,9 @@ function isInsideOrEqual(parent, child) {
  * including the personal vault - is refused by returning false untouched.
  */
 export function cleanGeneratedTree(outputDir, root = REPO_ROOT) {
-	const resolved = path.resolve(outputDir);
+	const resolved = realIfExists(path.resolve(outputDir));
 	if (isPersonalVaultPath(resolved)) return false;
-	const mockRoot = path.resolve(root, 'test-vault', 'mock');
+	const mockRoot = realIfExists(path.resolve(root, 'test-vault', 'mock'));
 	if (!isInsideOrEqual(mockRoot, resolved)) return false;
 	rmSync(resolved, { recursive: true, force: true });
 	return true;

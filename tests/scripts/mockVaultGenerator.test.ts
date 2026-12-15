@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve, relative } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -328,6 +328,25 @@ describe('personal-vault guard and clean scope (Test 3, T-08-13)', () => {
 		expect(generator.isPersonalVaultPath('<protected vault>\\mock')).toBe(true);
 		expect(generator.isPersonalVaultPath('<protected vault>/mock')).toBe(true);
 		expect(generator.isPersonalVaultPath(join(REPO_ROOT_FROM_TEST, 'test-vault', 'mock'))).toBe(false);
+	});
+
+	it('refuses trailing-dot and trailing-space spellings of the personal vault', () => {
+		expect(generator.isPersonalVaultPath('<protected vault>.\\mock')).toBe(true);
+		expect(generator.isPersonalVaultPath('<protected vault> /mock')).toBe(true);
+		expect(() => generator.assertSafeOutputDir('<protected vault>.\\mock')).toThrow(/personal/i);
+		expect(() => generator.assertSafeOutputDir('<protected vault> \\mock')).toThrow(/personal/i);
+	});
+
+	it('clean refuses a symlink inside test-vault/mock that points outside it', () => {
+		const root = tempDir('sgh-clean-link-');
+		const mockDir = join(root, 'test-vault', 'mock');
+		const outside = join(root, 'outside');
+		mkdirSync(mockDir, { recursive: true });
+		mkdirSync(outside, { recursive: true });
+		writeFileSync(join(outside, 'keep.md'), 'keep\n');
+		symlinkSync(outside, join(mockDir, 'link'), 'junction');
+		expect(generator.cleanGeneratedTree(join(mockDir, 'link'), root)).toBe(false);
+		expect(readFileSync(join(outside, 'keep.md'), 'utf8')).toBe('keep\n');
 	});
 
 	it('hard-refuses any OUTPUT_DIR under the personal vault with zero filesystem effects', () => {
