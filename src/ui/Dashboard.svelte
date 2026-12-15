@@ -3,6 +3,7 @@
 	import type { FileOutcome } from '../core/repair/repairPlan';
 	import type { Finding } from '../core/detection/types';
 	import type { DashboardStore } from './dashboardStore.svelte';
+	import type { DashboardExportFormat } from './dashboardView';
 	import { DETECTOR_FILTER_OPTIONS, type DashboardFilters } from './filters';
 	import AnalysisTable from './AnalysisTable.svelte';
 	import FindingRow from './FindingRow.svelte';
@@ -22,6 +23,12 @@
 		onRepair: (finding: Finding) => void;
 		onApplyAll: (selectedIds: readonly string[]) => void;
 		onIgnore: (finding: Finding) => void;
+		/**
+		 * The export trigger: receives only the format. The view host supplies
+		 * the store's live report snapshot at click time, so the handler never
+		 * writes a stale captured report (T-09-13).
+		 */
+		onExport?: (format: DashboardExportFormat) => void;
 		/** Injected viewport geometry for tests (jsdom has no layout engine). */
 		viewportHeightOverride?: number;
 		/**
@@ -36,6 +43,7 @@
 		onRepair,
 		onApplyAll,
 		onIgnore,
+		onExport = () => undefined,
 		viewportHeightOverride,
 		rationaleSupplier = NULL_RATIONALE_SUPPLIER,
 	}: Props = $props();
@@ -360,6 +368,32 @@
 		>
 			Apply All
 		</button>
+		<span class="sgh-dashboard-exports" role="group" aria-label="Export report">
+			<button
+				type="button"
+				class="sgh-dashboard-export"
+				data-export-format="csv"
+				onclick={() => onExport('csv')}>CSV</button
+			>
+			<button
+				type="button"
+				class="sgh-dashboard-export"
+				data-export-format="json"
+				onclick={() => onExport('json')}>JSON</button
+			>
+			<button
+				type="button"
+				class="sgh-dashboard-export"
+				data-export-format="markdown"
+				onclick={() => onExport('markdown')}>Markdown</button
+			>
+			<button
+				type="button"
+				class="sgh-dashboard-export"
+				data-export-format="health"
+				onclick={() => onExport('health')}>Health report</button
+			>
+		</span>
 	</div>
 	{#if store.lastRepairReport}
 		<div class="sgh-dashboard-batch-state">

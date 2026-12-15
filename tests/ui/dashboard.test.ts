@@ -9,14 +9,21 @@ import {
 	REPAIR_REPORT_EVENT,
 	type BatchProgressDetail,
 } from '../../src/services/repairService';
-import SemanticGraphHealerPlugin from '../../src/main';
+import SemanticGraphHealerPlugin, {
+	runDashboardExport,
+	type DashboardExportDeps,
+} from '../../src/main';
 import Dashboard from '../../src/ui/Dashboard.svelte';
 import {
 	DashboardStore,
 	ignorePairForFinding,
 	scopeApplyAllInputs,
 } from '../../src/ui/dashboardStore.svelte';
-import { DASHBOARD_VIEW_TYPE, DashboardView } from '../../src/ui/dashboardView';
+import {
+	DASHBOARD_VIEW_TYPE,
+	DashboardView,
+	type DashboardExportFormat,
+} from '../../src/ui/dashboardView';
 import { DETECTOR_FILTER_OPTIONS } from '../../src/ui/filters';
 import { createManifest } from '../conftest';
 
@@ -77,6 +84,7 @@ interface Harness {
 	onRepair: ReturnType<typeof vi.fn<(finding: Finding) => void>>;
 	onApplyAll: ReturnType<typeof vi.fn<(selectedIds: readonly string[]) => void>>;
 	onIgnore: ReturnType<typeof vi.fn<(finding: Finding) => void>>;
+	onExport: ReturnType<typeof vi.fn<(format: DashboardExportFormat) => void>>;
 	component: ReturnType<typeof mount>;
 	setLastReport(report: DetectionReport | null): void;
 	dispatch(report: DetectionReport): void;
@@ -97,9 +105,10 @@ function createHarness(seed: DetectionReport | null = null): Harness {
 	const onRepair = vi.fn<(finding: Finding) => void>();
 	const onApplyAll = vi.fn<(selectedIds: readonly string[]) => void>();
 	const onIgnore = vi.fn<(finding: Finding) => void>();
+	const onExport = vi.fn<(format: DashboardExportFormat) => void>();
 	const component = mount(Dashboard, {
 		target: container,
-		props: { store, onRepair, onApplyAll, onIgnore },
+		props: { store, onRepair, onApplyAll, onIgnore, onExport },
 	});
 	const harness: Harness = {
 		container,
@@ -108,6 +117,7 @@ function createHarness(seed: DetectionReport | null = null): Harness {
 		onRepair,
 		onApplyAll,
 		onIgnore,
+		onExport,
 		component,
 		setLastReport(report) {
 			lastReport = report;
@@ -231,6 +241,7 @@ function createViewHarness(seed: DetectionReport | null = null) {
 	const reports = new EventTarget();
 	let lastReport = seed;
 	const createdStores: DashboardStore[] = [];
+	const onExport = vi.fn<(format: DashboardExportFormat, snapshot: DetectionReport | null) => void>();
 	const view = new DashboardView(leaf, {
 		createStore: () => {
 			const store = new DashboardStore({ reports, getLastReport: () => lastReport });
@@ -240,12 +251,14 @@ function createViewHarness(seed: DetectionReport | null = null) {
 		onRepair: vi.fn<(finding: Finding) => void>(),
 		onApplyAll: vi.fn<(selectedIds: readonly string[]) => void>(),
 		onIgnore: vi.fn<(finding: Finding) => void>(),
+		onExport,
 	});
 	return {
 		app,
 		leaf,
 		view,
 		createdStores,
+		onExport,
 		dispatch(report: DetectionReport): void {
 			lastReport = report;
 			reports.dispatchEvent(new CustomEvent(DETECTION_REPORT_EVENT, { detail: report }));
@@ -532,5 +545,129 @@ describe('dashboard scope and ignore helpers', () => {
 
 		const empty = makeFinding({ notes: ['', 'notes/A.md'] });
 		expect(ignorePairForFinding(empty)).toEqual({ skipped: true, reason: 'empty-path' });
+	});
+});
+
+/** Fixed injected export clock: 2026-12-15 in UTC. */
+const EXPORT_NOW_MS = Date.UTC(2026, 11, 15, 9, 0, 0);
+
+interface ExportFake {
+	deps: DashboardExportDeps;
+	calls: { exists: string[]; create: string[]; createFolder: string[] };
+	folders: Set<string>;
+	files: Map<string, string>;
+	messages: string[];
+}
+
+function makeExportFake(createError: Error | null = null): ExportFake {
+	const calls = { exists: [] as string[], create: [] as string[], createFolder: [] as string[] };
+	const folders = new Set<string>();
+	const files = new Map<string, string>();
+	const messages: string[] = [];
+	const deps: DashboardExportDeps = {
+		write: {
+			exists: (path: string) => {
+				calls.exists.push(path);
+				return Promise.resolve(folders.has(path) || files.has(path));
+			},
+			create: (path: string, data: string) => {
+				calls.create.push(path);
+				if (createError !== null) throw createError;
+				files.set(path, data);
+				return Promise.resolve(undefined);
+			},
+			createFolder: (path: string) => {
+				calls.createFolder.push(path);
+				folders.add(path);
+				return Promise.resolve(undefined);
+			},
+			now: () => EXPORT_NOW_MS,
+		},
+		folderSetting: () => 'Reports/2026',
+		notify: (message: string) => {
+			messages.push(message);
+		},
+	};
+	return { deps, calls, folders, files, messages };
+}
+
+describe('dashboard export trigger', () => {
+	it('renders four named export buttons and clicking CSV invokes onExport exactly once with csv', () => {
+		const harness = createHarness();
+		harness.dispatch(makeReport([makeFinding({ id: 'exp-1' })]));
+
+		const buttons = Array.from(
+			harness.container.querySelectorAll<HTMLButtonElement>('.sgh-dashboard-export'),
+		);
+		// Scalar assertion on purpose: vitest's multi-line array diff is not parseable TAP.
+		expect(buttons.map((button) => button.textContent?.trim()).join(',')).toBe(
+			'CSV,JSON,Markdown,Health report',
+		);
+		const csv = buttons.find((button) => button.dataset['exportFormat'] === 'csv');
+		expect(csv).toBeDefined();
+		csv?.click();
+
+		expect(harness.onExport).toHaveBeenCalledTimes(1);
+		expect(harness.onExport).toHaveBeenCalledWith('csv');
+	});
+
+	it('the view host passes the live store snapshot at click time to onExport', async () => {
+		const harness = createViewHarness();
+		await harness.view.onOpen();
+		const report = makeReport([makeFinding({ id: 'live-snapshot' })]);
+		harness.dispatch(report);
+
+		const csv = harness.view.contentEl.querySelector<HTMLButtonElement>(
+			'.sgh-dashboard-export[data-export-format="csv"]',
+		);
+		expect(csv).not.toBeNull();
+		csv?.click();
+
+		expect(harness.onExport).toHaveBeenCalledTimes(1);
+		expect(harness.onExport.mock.calls[0]?.[0]).toBe('csv');
+		expect(harness.onExport.mock.calls[0]?.[1]).toBe(report);
+		await harness.view.onClose();
+	});
+
+	it('with no report loaded the wired handler returns a typed nothing-to-export failure and performs zero adapter calls', async () => {
+		const fake = makeExportFake();
+		const outcome = await runDashboardExport('csv', null, fake.deps);
+
+		expect(outcome).toEqual({ ok: false, error: { kind: 'nothing-to-export' } });
+		expect(fake.calls.exists).toEqual([]);
+		expect(fake.calls.create).toEqual([]);
+		expect(fake.calls.createFolder).toEqual([]);
+		expect(fake.messages).toHaveLength(1);
+		expect(fake.messages[0]).toContain('nothing-to-export');
+	});
+
+	it('with a fixture report the wired handler builds CSV from the snapshot and writes the dated filename under the settings folder', async () => {
+		const fake = makeExportFake();
+		const report = makeReport([
+			makeFinding({ id: 'exp-fixture', explanation: 'Export me please' }),
+		]);
+		const outcome = await runDashboardExport('csv', report, fake.deps);
+
+		const path = 'Reports/2026/sgh-export-findings-2026-12-15.csv';
+		expect(outcome).toEqual({ ok: true, path });
+		expect(fake.calls.createFolder).toEqual(['Reports/2026']);
+		const content = fake.files.get(path) ?? '';
+		expect(content.split('\n')[0]).toBe('id,kind,confidence,notes,explanation,suggestionKind');
+		expect(content).toContain('exp-fixture');
+		expect(content).toContain('Export me please');
+		expect(fake.messages).toEqual([`Export saved to ${path}`]);
+	});
+
+	it('a writer failure surfaces as exactly one typed Notice line with path and kind and no raw error text', async () => {
+		const fake = makeExportFake(new Error('raw adapter boom secret'));
+		const report = makeReport([makeFinding({ id: 'exp-race' })]);
+		const outcome = await runDashboardExport('csv', report, fake.deps);
+
+		expect(outcome.ok).toBe(false);
+		if (!outcome.ok) expect(outcome.error.kind).toBe('create_failed');
+		expect(fake.messages).toHaveLength(1);
+		expect(fake.messages[0]).toContain('create_failed');
+		expect(fake.messages[0]).toContain('sgh-export-findings-2026-12-15.csv');
+		expect(fake.messages[0]).not.toContain('raw adapter boom secret');
 	});
 });

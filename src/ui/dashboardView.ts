@@ -8,12 +8,15 @@
  */
 import { ItemView, type WorkspaceLeaf } from 'obsidian';
 import { mount, unmount } from 'svelte';
-import type { Finding } from '../core/detection/types';
+import type { DetectionReport, Finding } from '../core/detection/types';
 import Dashboard from './Dashboard.svelte';
 import { DashboardStore } from './dashboardStore.svelte';
 
 /** The one view-type string consumed by both `registerView` and the open command. */
 export const DASHBOARD_VIEW_TYPE = 'sgh-dashboard';
+
+/** One dashboard export format: the four named export buttons' values. */
+export type DashboardExportFormat = 'csv' | 'json' | 'markdown' | 'health';
 
 /** Injected collaborators: how to build the per-open store, and where row actions go. */
 export interface DashboardViewDeps {
@@ -21,6 +24,12 @@ export interface DashboardViewDeps {
 	onRepair: (finding: Finding) => void;
 	onApplyAll: (selectedIds: readonly string[]) => void;
 	onIgnore: (finding: Finding) => void;
+	/**
+	 * The export trigger. The host passes the format plus the store's current
+	 * report snapshot read at click time - never a report captured earlier -
+	 * so an export always writes the latest report or nothing (T-09-13).
+	 */
+	onExport?: (format: DashboardExportFormat, snapshot: DetectionReport | null) => void;
 }
 
 /** The dashboard leaf: one Svelte mount per open, disposed store per close. */
@@ -56,6 +65,9 @@ export class DashboardView extends ItemView {
 				onRepair: this.deps.onRepair,
 				onApplyAll: this.deps.onApplyAll,
 				onIgnore: this.deps.onIgnore,
+				onExport: (format: DashboardExportFormat) => {
+					this.deps.onExport?.(format, this.store?.report ?? null);
+				},
 			},
 		});
 	}

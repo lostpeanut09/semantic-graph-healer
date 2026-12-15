@@ -95,7 +95,14 @@ import {
 	ignorePairForFinding,
 	scopeApplyAllInputs,
 } from './ui/dashboardStore.svelte';
-import { DashboardView, DASHBOARD_VIEW_TYPE } from './ui/dashboardView';
+import { DashboardView, DASHBOARD_VIEW_TYPE, type DashboardExportFormat } from './ui/dashboardView';
+import {
+	findingsToCsv,
+	findingsToJson,
+	findingsToMarkdown,
+	healthReportToMarkdown,
+} from './ui/exportBuilders';
+import { writeExport, type ExportWriteDeps, type ExportWriteError } from './ui/exportWrite';
 import {
 	OnboardingModal,
 	persistOnboardingDecision,
@@ -110,6 +117,83 @@ import {
 	type RepairSummaryFile,
 } from './ui/repairConfirmationModal';
 import { ANALYSIS_WORKER_SOURCE } from './workers/workerSource';
+
+/** The injected surface the dashboard export handler composes over: a vault writer, the folder setting, and one Notice line. */
+export interface DashboardExportDeps {
+	/** The vault adapter surface plus the injected clock, as the export writer consumes it. */
+	write: ExportWriteDeps;
+	/** Reads the settings-chosen export folder at click time. */
+	folderSetting(): string;
+	/** Surfaces exactly one typed outcome line per export attempt. */
+	notify(message: string): void;
+}
+
+/** The export handler outcome: the written path, or a typed failure kind. */
+export type DashboardExportOutcome =
+	| { ok: true; path: string }
+	| { ok: false; error: { kind: 'nothing-to-export' } | ExportWriteError };
+
+/**
+ * The dashboard export handler: builds content from the snapshot read at
+ * click time and writes it through the collision-safe writer, surfacing
+ * exactly one typed Notice per outcome. An absent snapshot is the typed
+ * nothing-to-export failure with zero adapter calls; a writer failure
+ * Notices its kind and the target path or folder - never raw adapter error
+ * text. The writer's own notify stays unused here so one attempt can never
+ * produce two Notices.
+ */
+export async function runDashboardExport(
+	format: DashboardExportFormat,
+	snapshot: DetectionReport | null,
+	deps: DashboardExportDeps,
+): Promise<DashboardExportOutcome> {
+	if (snapshot === null) {
+		deps.notify('Semantic Graph Healer: export failed (nothing-to-export)');
+		return { ok: false, error: { kind: 'nothing-to-export' } };
+	}
+	const now = deps.write.now();
+	let content: string;
+	let topic: string;
+	let extension: string;
+	switch (format) {
+		case 'csv':
+			content = findingsToCsv(snapshot);
+			topic = 'findings';
+			extension = 'csv';
+			break;
+		case 'json':
+			content = findingsToJson(snapshot, now);
+			topic = 'findings';
+			extension = 'json';
+			break;
+		case 'markdown':
+			content = findingsToMarkdown(snapshot, now);
+			topic = 'findings';
+			extension = 'md';
+			break;
+		case 'health':
+			content = healthReportToMarkdown(snapshot, now);
+			topic = 'health';
+			extension = 'md';
+			break;
+	}
+	const result = await writeExport(
+		{
+			exists: (path) => deps.write.exists(path),
+			create: (path, data) => deps.write.create(path, data),
+			createFolder: (path) => deps.write.createFolder(path),
+			now: () => now,
+		},
+		{ folderSetting: deps.folderSetting(), topic, extension, content },
+	);
+	if (result.ok) {
+		deps.notify(`Export saved to ${result.path}`);
+		return result;
+	}
+	const target = result.error.kind === 'create_failed' ? result.error.path : result.error.folder;
+	deps.notify(`Semantic Graph Healer: export failed (${result.error.kind}) for ${target}`);
+	return result;
+}
 
 /**
  * Plugin entry point: parses persisted settings at the boundary, wires the keychain, logger,
@@ -221,6 +305,9 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 				onRepair: (finding) => this.repairFinding(finding),
 				onApplyAll: (selectedIds) => this.applyAllFromDashboard(selectedIds),
 				onIgnore: (finding) => this.ignoreFinding(finding),
+				onExport: (format, snapshot) => {
+					void this.exportFromDashboard(format, snapshot);
+				},
 			});
 		});
 		this.addCommand({
@@ -733,6 +820,36 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 	private applyAllFromDashboard(selectedIds: readonly string[]): void {
 		this.dashboardApplyAllScope = selectedIds;
 		this.applyAllCommand?.callback?.();
+	}
+
+	/**
+	 * A dashboard export button: composes the production handler over the
+	 * snapshot the view host read from the store at click time (never a
+	 * report captured at factory time), the real vault adapter surface, the
+	 * settings export folder, and the wall clock. The handler surfaces
+	 * exactly one typed Notice per outcome.
+	 */
+	private async exportFromDashboard(
+		format: DashboardExportFormat,
+		snapshot: DetectionReport | null,
+	): Promise<void> {
+		// Existence reads through the low-level adapter; creation goes through
+		// the Vault surface, whose create/createFolder throw on existing paths.
+		const vault = this.app.vault;
+		await runDashboardExport(format, snapshot, {
+			write: {
+				exists: (path) => vault.adapter.exists(path),
+				create: (path, data) => vault.create(path, data),
+				createFolder: async (path) => {
+					await vault.createFolder(path);
+				},
+				now: () => Date.now(),
+			},
+			folderSetting: () => this.settings.profile?.exportFolder ?? '',
+			notify: (message) => {
+				new Notice(message);
+			},
+		});
 	}
 
 	/**
