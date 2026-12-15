@@ -238,23 +238,7 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 		if (!current) return;
 		// Copy before editing: `current` may alias `DEFAULT_SETTINGS`, which is shared and must
 		// never be mutated in place.
-		const next: PluginSettings = {
-			ai: { ...current.ai },
-			diagnostics: { ...current.diagnostics },
-			thresholds: { ...current.thresholds },
-			repair: {
-				ignoredPairs: [...current.repair.ignoredPairs],
-				learnedWeights: { ...current.repair.learnedWeights },
-				...(current.repair.tagPropagation === undefined
-					? {}
-					: {
-							tagPropagation: {
-								threshold: current.repair.tagPropagation.threshold,
-								exclusions: [...current.repair.tagPropagation.exclusions],
-							},
-						}),
-			},
-		};
+		const next: PluginSettings = structuredClone(current);
 		// The one field this control changes: only it is merged into the raw data.json, so
 		// a concurrent Sync change to the same section (or any other) is never clobbered.
 		let patch: { section: 'ai' | 'diagnostics' | 'thresholds' | 'repair'; values: Record<string, unknown> } | null =
@@ -325,13 +309,7 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 				// validates, normalizes, stamps, dedupes, sorts and caps them.
 				if (!Array.isArray(value)) return;
 				const before = parsePairs(value).length;
-				next.repair = {
-					ignoredPairs: canonicalizeEntries(value, IGNORE_MAX_PAIRS, this.now),
-					learnedWeights: next.repair.learnedWeights,
-					...(next.repair.tagPropagation === undefined
-						? {}
-						: { tagPropagation: next.repair.tagPropagation }),
-				};
+				next.repair.ignoredPairs = canonicalizeEntries(value, IGNORE_MAX_PAIRS, this.now);
 				const dropped = before - next.repair.ignoredPairs.length;
 				// 07-CONTEXT: the oldest eviction is reported, never silent.
 				if (dropped > 0) {
@@ -355,10 +333,7 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 				if (typeof value !== 'number' || !Number.isFinite(value)) return;
 				const threshold = Math.min(1, Math.max(0, value));
 				const exclusions = next.repair.tagPropagation?.exclusions ?? [...DEFAULT_TAG_EXCLUSIONS];
-				next.repair = {
-					...next.repair,
-					tagPropagation: { threshold, exclusions: [...exclusions] },
-				};
+				next.repair.tagPropagation = { threshold, exclusions: [...exclusions] };
 				patch = { section: 'repair', values: { tagPropagation: next.repair.tagPropagation } };
 				break;
 			}
@@ -375,7 +350,7 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 					exclusions.push(normalized);
 				}
 				const threshold = next.repair.tagPropagation?.threshold ?? 0.8;
-				next.repair = { ...next.repair, tagPropagation: { threshold, exclusions } };
+				next.repair.tagPropagation = { threshold, exclusions };
 				patch = { section: 'repair', values: { tagPropagation: next.repair.tagPropagation } };
 				break;
 			}
