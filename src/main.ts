@@ -415,7 +415,12 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 		}
 	}
 
-	/** Merges one canonical pair into the synced ignore list and saves the settings. */
+	/**
+	 * Merges one canonical pair into the synced ignore list. The raw data.json is
+	 * re-read first and only the ignore list is replaced: another device may have
+	 * changed the repair section (or any other) since load, and a whole-object save
+	 * would clobber it. Evictions from the cap are surfaced, never silent.
+	 */
 	private async ignorePair(a: string, b: string): Promise<void> {
 		const normalized = normalizePair(a, b);
 		if (!normalized.ok) {
@@ -425,14 +430,30 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 					: 'cannot ignore an empty path',
 			);
 		}
-		const merged = mergePairs(
-			this.settings.repair.ignoredPairs,
-			[normalized.value],
-			IGNORE_MAX_PAIRS,
-			() => Date.now(),
-		);
-		this.settings = { ...this.settings, repair: { ignoredPairs: merged.pairs } };
-		await this.saveData(this.settings);
+		const raw: unknown = await this.loadData();
+		const base =
+			raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+		const rawRepair =
+			base.repair && typeof base.repair === 'object' && !Array.isArray(base.repair)
+				? (base.repair as Record<string, unknown>)
+				: {};
+		const existing = canonicalizeEntries(rawRepair.ignoredPairs, IGNORE_MAX_PAIRS, () => Date.now());
+		const merged = mergePairs(existing, [normalized.value], IGNORE_MAX_PAIRS, () => Date.now());
+		if (merged.evicted.length > 0) {
+			new Notice(`Ignore list is full: dropped ${merged.evicted.length} oldest pair(s)`);
+		}
+		const mergedRaw = { ...base, repair: { ...rawRepair, ignoredPairs: merged.pairs } };
+		await this.saveData(mergedRaw);
+		// The in-memory copy follows what was actually persisted, not the stale pre-merge list.
+		this.settings = parseJsonSafe(mergedRaw, settingsSchema, this.settings);
+	}
+
+	/**
+	 * Obsidian calls this when data.json changed on disk (Sync, another device):
+	 * re-read it so the next write never resurrects a stale copy.
+	 */
+	override async onExternalSettingsChange(): Promise<void> {
+		this.settings = await this.readSettings();
 	}
 
 	/**

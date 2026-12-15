@@ -516,5 +516,36 @@ describe('SemanticGraphHealerPlugin', () => {
 			expect(applied.ok).toBe(true);
 			expect(runExclusive).not.toHaveBeenCalled();
 		});
+
+		it('re-reads data.json when it changes externally', async () => {
+			const { plugin } = setup({ ai: { endpoint: 'http://a:1' } });
+			await plugin.onload();
+			(plugin as unknown as { data__: unknown }).data__ = { ai: { endpoint: 'http://b:2' } };
+
+			await plugin.onExternalSettingsChange();
+
+			expect(plugin.settings.ai.endpoint).toBe('http://b:2');
+		});
+
+		it('merges an ignored pair into the raw data.json instead of overwriting a synced change', async () => {
+			const { app, plugin } = setup({ thresholds: { persistIndex: false } });
+			plugin.load();
+			app.workspace.setLayoutReady__();
+			await vi.waitFor(() => expect(plugin.repairService).toBeDefined());
+			(plugin as unknown as { data__: Record<string, unknown> }).data__.repair = {
+				ignoredPairs: [{ pair: 'x.md|y.md', addedAt: 5 }],
+			};
+
+			const ignored = await plugin.repairService.ignorePair('a.md', 'b.md');
+
+			expect(ignored.ok).toBe(true);
+			const persisted = (
+				plugin as unknown as { data__: { repair: { ignoredPairs: { pair: string }[] } } }
+			).data__;
+			expect(persisted.repair.ignoredPairs.map((entry) => entry.pair)).toEqual([
+				'a.md|b.md',
+				'x.md|y.md',
+			]);
+		});
 	});
 });

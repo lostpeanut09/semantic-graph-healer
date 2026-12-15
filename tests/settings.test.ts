@@ -1,12 +1,16 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { Plugin, SecretComponent, Setting, type SettingGroup } from 'obsidian';
+import { Plugin, Notice, SecretComponent, Setting, type SettingGroup } from 'obsidian';
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import { SemanticGraphHealerSettingTab } from '../src/settings';
 import { MAX_BATCH_SIZE, SMALL_VAULT_CUTOFF } from '../src/core/index/thresholds';
+import { IGNORE_MAX_PAIRS } from '../src/core/repair/ignore';
 import { AI_PROVIDER_KEY_ID, KeychainService } from '../src/services/keychainService';
 import { AI_PROVIDERS, DEFAULT_SETTINGS, parseJsonSafe, settingsSchema, type PluginSettings } from '../src/types';
 import { createConfiguredApp, createManifest } from './conftest';
+
+/** The mock's constructor hook, the only seam a Notice assertion can spy on. */
+type NoticeHook = { constructor__(message: DocumentFragment | string, duration?: number): void };
 
 const parse = (input: unknown) => parseJsonSafe(input, settingsSchema, DEFAULT_SETTINGS);
 
@@ -346,6 +350,50 @@ describe('repair ignore-list persistence (REP-07)', () => {
 		(plugin.data__ as Record<string, unknown>).externalKey = 'from-sync';
 		await tab.setControlValue('repair-ignored-pairs', ['a.md|b.md']);
 		expect((plugin.data__ as Record<string, unknown>).externalKey).toBe('from-sync');
+	});
+
+	it('leaves the repair section untouched when an unrelated control changes', async () => {
+		const { plugin, tab } = makeTab({ ai: {}, diagnostics: {}, thresholds: {} });
+		(plugin.data__ as { repair?: unknown }).repair = {
+			ignoredPairs: [{ pair: 'x.md|y.md', addedAt: 5 }],
+			futureRepairKey: 1,
+		};
+
+		await tab.setControlValue('ai-provider', 'openai');
+
+		expect((plugin.data__ as { repair?: unknown }).repair).toEqual({
+			ignoredPairs: [{ pair: 'x.md|y.md', addedAt: 5 }],
+			futureRepairKey: 1,
+		});
+		// The in-memory copy carries the external repair change instead of the stale one.
+		expect((plugin.settings as PluginSettings).repair.ignoredPairs).toEqual([
+			{ pair: 'x.md|y.md', addedAt: 5 },
+		]);
+	});
+
+	it('keeps an externally added ai field when the ignore list is written', async () => {
+		const { plugin, tab } = makeTab({ ai: { endpoint: 'http://a:1' }, diagnostics: {}, thresholds: {} });
+		(plugin.data__ as { ai: Record<string, unknown> }).ai.externalField = 'kept';
+
+		await tab.setControlValue('repair-ignored-pairs', ['a.md|b.md']);
+
+		expect((plugin.data__ as { ai: Record<string, unknown> }).ai.externalField).toBe('kept');
+	});
+
+	it('reports the entries the cap dropped instead of discarding them silently', async () => {
+		const { tab } = makeTab({ ai: {}, diagnostics: {}, thresholds: {} });
+		const notice = vi.spyOn(Notice.prototype as unknown as NoticeHook, 'constructor__');
+		const over = Array.from({ length: IGNORE_MAX_PAIRS + 2 }, (_, index) => ({
+			pair: `note-${String(index).padStart(4, '0')}.md|x.md`,
+			addedAt: index + 1,
+		}));
+
+		await tab.setControlValue('repair-ignored-pairs', over);
+
+		const messages = notice.mock.calls.map(([message]) =>
+			typeof message === 'string' ? message : (message.textContent ?? ''),
+		);
+		expect(messages.some((message) => message.includes('dropped 2'))).toBe(true);
 	});
 
 	it('reads the list back and clears it', async () => {

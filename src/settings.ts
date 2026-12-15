@@ -1,7 +1,13 @@
-import { App, PluginSettingTab, SettingDefinitionItem, Plugin, SecretComponent } from 'obsidian';
+import { App, Notice, PluginSettingTab, SettingDefinitionItem, Plugin, SecretComponent } from 'obsidian';
 import { KeychainService } from './services/keychainService';
-import { IGNORE_MAX_PAIRS, canonicalizeEntries } from './core/repair/ignore';
-import { PluginSettings, DEFAULT_SETTINGS, AI_PROVIDERS } from './types';
+import { IGNORE_MAX_PAIRS, canonicalizeEntries, parsePairs } from './core/repair/ignore';
+import {
+	PluginSettings,
+	DEFAULT_SETTINGS,
+	AI_PROVIDERS,
+	parseJsonSafe,
+	settingsSchema,
+} from './types';
 
 export { DEFAULT_SETTINGS };
 
@@ -172,25 +178,33 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 			thresholds: { ...current.thresholds },
 			repair: { ignoredPairs: [...current.repair.ignoredPairs] },
 		};
+		// The one field this control changes: only it is merged into the raw data.json, so
+		// a concurrent Sync change to the same section (or any other) is never clobbered.
+		let patch: { section: 'ai' | 'diagnostics' | 'thresholds' | 'repair'; values: Record<string, unknown> } | null =
+			null;
 		switch (key) {
 			case 'ai-enabled':
 				if (typeof value !== 'boolean') return;
 				next.ai.enabled = value;
+				patch = { section: 'ai', values: { enabled: value } };
 				break;
 			case 'ai-provider': {
 				if (typeof value !== 'string') return;
 				const prov = AI_PROVIDERS.find((p) => p === value);
 				if (!prov) return;
 				next.ai.provider = prov;
+				patch = { section: 'ai', values: { provider: prov } };
 				break;
 			}
 			case 'ai-endpoint':
 				if (typeof value !== 'string') return;
 				next.ai.endpoint = value;
+				patch = { section: 'ai', values: { endpoint: value } };
 				break;
 			case 'ai-model':
 				if (typeof value !== 'string') return;
 				next.ai.model = value;
+				patch = { section: 'ai', values: { model: value } };
 				break;
 			case 'ai-secret': {
 				// SecretComponent.onChange yields the secret NAME, never the value: persist the
@@ -207,6 +221,7 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 				} else {
 					next.ai.apiKeySecretId = entered;
 				}
+				patch = { section: 'ai', values: { apiKeySecretId: next.ai.apiKeySecretId } };
 				break;
 			}
 			case 'worker-threshold': {
@@ -214,38 +229,50 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 				// scheduling math - only a finite, non-negative number is accepted, rounded.
 				if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return;
 				next.thresholds.workerThreshold = Math.round(value);
+				patch = { section: 'thresholds', values: { workerThreshold: next.thresholds.workerThreshold } };
 				break;
 			}
 			case 'max-batch-size': {
 				if (typeof value !== 'number' || !Number.isFinite(value)) return;
 				next.thresholds.maxBatchSize = Math.min(2000, Math.max(1, Math.round(value)));
+				patch = { section: 'thresholds', values: { maxBatchSize: next.thresholds.maxBatchSize } };
 				break;
 			}
 			case 'persist-index':
 				if (typeof value !== 'boolean') return;
 				next.thresholds.persistIndex = value;
+				patch = { section: 'thresholds', values: { persistIndex: value } };
 				break;
 			case 'repair-ignored-pairs': {
 				// The control hands back persisted or legacy shapes: one canonicalizer
 				// validates, normalizes, stamps, dedupes, sorts and caps them.
 				if (!Array.isArray(value)) return;
+				const before = parsePairs(value).length;
 				next.repair = { ignoredPairs: canonicalizeEntries(value, IGNORE_MAX_PAIRS, this.now) };
+				const dropped = before - next.repair.ignoredPairs.length;
+				// 07-CONTEXT: the oldest eviction is reported, never silent.
+				if (dropped > 0) {
+					new Notice(`Ignore list is full: dropped ${dropped} oldest pair(s)`);
+				}
+				patch = { section: 'repair', values: { ignoredPairs: next.repair.ignoredPairs } };
 				break;
 			}
 			default:
 				// An unhandled key must not rewrite data.json.
 				return;
 		}
+		if (patch === null) return;
 		const raw: unknown = await this.plugin.loadData();
 		const base = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
-		// Merge into the raw file so unrecognized top-level keys survive the save.
-		await this.plugin.saveData({
-			...base,
-			ai: next.ai,
-			diagnostics: next.diagnostics,
-			thresholds: next.thresholds,
-			repair: next.repair,
-		});
-		this.plugin.settings = next;
+		const rawSection = base[patch.section];
+		const baseSection =
+			rawSection && typeof rawSection === 'object' && !Array.isArray(rawSection)
+				? (rawSection as Record<string, unknown>)
+				: {};
+		const merged = { ...base, [patch.section]: { ...baseSection, ...patch.values } };
+		await this.plugin.saveData(merged);
+		// In-memory follows what was actually persisted: a concurrent external change to
+		// any other field is visible instead of being overwritten by the next save.
+		this.plugin.settings = parseJsonSafe(merged, settingsSchema, next);
 	}
 }
