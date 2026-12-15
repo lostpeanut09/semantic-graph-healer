@@ -13,6 +13,16 @@ const SAMPLES: Partial<Record<SuggestionKind, Suggestion>> = {
 	'add-reciprocal': { kind: 'add-reciprocal', payload: { from: 'notes/A.md', to: 'notes/B.md' } },
 };
 
+/**
+ * Registered kinds with no sample here, and why. Each is exercised by its own
+ * suite; the loop below asserts this table, so a future kind cannot be skipped
+ * silently by a missing sample.
+ */
+const UNSAMPLED: Partial<Record<SuggestionKind, string>> = {
+	'triple-relink': 'needs vault, links and metadata dependencies; covered by tripleRelink.test.ts',
+	'resolve-conflict': 'needs an edge provider and a chosen winner; covered by conflict.test.ts',
+};
+
 describe('planForSuggestion', () => {
 	it('turns an add-reciprocal suggestion into one append-link step', async () => {
 		const result = await planForSuggestion({
@@ -78,9 +88,19 @@ describe('REPAIR_PLANNERS', () => {
 	});
 
 	it('returns a schema-valid plan with code-unit-ordered steps for every registered kind', async () => {
+		// Every registered kind is either sampled or explicitly unsampled with a reason,
+		// and the table holds no stale entry - the two sets must agree exactly.
+		expect(Object.keys(UNSAMPLED).sort()).toEqual(
+			REPAIR_PLANNERS.map((planner) => planner.kind)
+				.filter((kind) => SAMPLES[kind] === undefined)
+				.sort(),
+		);
 		for (const planner of REPAIR_PLANNERS) {
 			const sample = SAMPLES[planner.kind];
-			if (sample === undefined) continue;
+			if (sample === undefined) {
+				expect(UNSAMPLED[planner.kind], planner.kind).toBeDefined();
+				continue;
+			}
 			const result = await planForSuggestion(sample);
 			expect(result.ok).toBe(true);
 			if (!result.ok) continue;
