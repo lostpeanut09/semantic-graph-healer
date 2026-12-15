@@ -242,6 +242,26 @@ describe('analysis table', () => {
 		expect(notice?.textContent).toContain(String(rendered.length));
 	});
 
+	it('exposes the active sort column and direction to assistive technology', () => {
+		const container = mountTable({
+			metrics: [makeMetric({ path: 'notes/B.md', degree: 1 }), makeMetric({ path: 'notes/A.md', degree: 9 })],
+			truncatedMetrics: false,
+			totalNotes: 2,
+		});
+		const thFor = (key: string) =>
+			container.querySelector<HTMLElement>(`button[data-sort="${key}"]`)?.closest('th');
+		expect(thFor('path')?.getAttribute('aria-sort')).toBe('ascending');
+		expect(thFor('degree')?.getAttribute('aria-sort')).toBeNull();
+
+		container.querySelector<HTMLButtonElement>('button[data-sort="degree"]')?.click();
+		flushSync();
+		expect(thFor('degree')?.getAttribute('aria-sort')).toBe('descending');
+		expect(thFor('path')?.getAttribute('aria-sort')).toBeNull();
+		expect(
+			container.querySelector<HTMLButtonElement>('button[data-sort="degree"]')?.getAttribute('aria-label'),
+		).toContain('descending');
+	});
+
 	it('renders an honest empty state for an empty metrics list', () => {
 		const container = mountTable({ metrics: [], truncatedMetrics: false, totalNotes: 0 });
 		expect(container.querySelectorAll('.sgh-analysis-row')).toHaveLength(0);

@@ -71,6 +71,18 @@
 	const visibleRows = $derived(sorted.slice(0, MAX_RENDERED_ROWS));
 	const capped = $derived(sorted.length > MAX_RENDERED_ROWS);
 
+	/** ARIA sort state for a column header: only the active column exposes one. */
+	function ariaSortFor(key: SortKey): 'ascending' | 'descending' | undefined {
+		if (sortKey !== key) return undefined;
+		return sortDir === 'asc' ? 'ascending' : 'descending';
+	}
+
+	/** The header button's accessible name, carrying the direction when active. */
+	function sortLabel(key: SortKey, label: string): string {
+		if (sortKey !== key) return `Sort by ${label}`;
+		return `Sort by ${label}, ${sortDir === 'asc' ? 'ascending' : 'descending'}`;
+	}
+
 	function toggleSort(key: SortKey): void {
 		if (sortKey === key) {
 			sortDir = sortDir === 'asc' ? 'desc' : 'asc';
@@ -99,13 +111,13 @@
 	<table class="sgh-analysis-table">
 		<thead>
 			<tr>
-				<th><button type="button" data-sort="path" aria-label="Sort by path" onclick={() => toggleSort('path')}>Path</button></th>
-				<th><button type="button" data-sort="inDegree" aria-label="Sort by in-degree" onclick={() => toggleSort('inDegree')}>In-degree</button></th>
-				<th><button type="button" data-sort="outDegree" aria-label="Sort by out-degree" onclick={() => toggleSort('outDegree')}>Out-degree</button></th>
-				<th><button type="button" data-sort="degree" aria-label="Sort by degree" onclick={() => toggleSort('degree')}>Degree</button></th>
-				<th><button type="button" data-sort="community" aria-label="Sort by community" onclick={() => toggleSort('community')}>Community</button></th>
-				<th><button type="button" data-sort="pageRank" aria-label="Sort by page rank" onclick={() => toggleSort('pageRank')}>PageRank</button></th>
-				<th><button type="button" data-sort="betweenness" aria-label="Sort by betweenness" onclick={() => toggleSort('betweenness')}>Betweenness</button></th>
+				<th aria-sort={ariaSortFor('path')}><button type="button" data-sort="path" aria-label={sortLabel('path', 'path')} onclick={() => toggleSort('path')}>Path</button></th>
+				<th aria-sort={ariaSortFor('inDegree')}><button type="button" data-sort="inDegree" aria-label={sortLabel('inDegree', 'in-degree')} onclick={() => toggleSort('inDegree')}>In-degree</button></th>
+				<th aria-sort={ariaSortFor('outDegree')}><button type="button" data-sort="outDegree" aria-label={sortLabel('outDegree', 'out-degree')} onclick={() => toggleSort('outDegree')}>Out-degree</button></th>
+				<th aria-sort={ariaSortFor('degree')}><button type="button" data-sort="degree" aria-label={sortLabel('degree', 'degree')} onclick={() => toggleSort('degree')}>Degree</button></th>
+				<th aria-sort={ariaSortFor('community')}><button type="button" data-sort="community" aria-label={sortLabel('community', 'community')} onclick={() => toggleSort('community')}>Community</button></th>
+				<th aria-sort={ariaSortFor('pageRank')}><button type="button" data-sort="pageRank" aria-label={sortLabel('pageRank', 'page rank')} onclick={() => toggleSort('pageRank')}>PageRank</button></th>
+				<th aria-sort={ariaSortFor('betweenness')}><button type="button" data-sort="betweenness" aria-label={sortLabel('betweenness', 'betweenness')} onclick={() => toggleSort('betweenness')}>Betweenness</button></th>
 			</tr>
 		</thead>
 		<tbody>
