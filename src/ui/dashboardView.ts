@@ -19,6 +19,8 @@ export const DASHBOARD_VIEW_TYPE = 'sgh-dashboard';
 export interface DashboardViewDeps {
 	createStore: () => DashboardStore;
 	onRepair: (finding: Finding) => void;
+	onApplyAll: (selectedIds: readonly string[]) => void;
+	onIgnore: (finding: Finding) => void;
 }
 
 /** The dashboard leaf: one Svelte mount per open, disposed store per close. */
@@ -49,7 +51,12 @@ export class DashboardView extends ItemView {
 		this.store = this.deps.createStore();
 		this.component = mount(Dashboard, {
 			target: this.contentEl,
-			props: { store: this.store, onRepair: this.deps.onRepair },
+			props: {
+				store: this.store,
+				onRepair: this.deps.onRepair,
+				onApplyAll: this.deps.onApplyAll,
+				onIgnore: this.deps.onIgnore,
+			},
 		});
 	}
 

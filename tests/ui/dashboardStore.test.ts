@@ -178,12 +178,12 @@ describe('dashboard store expansion', () => {
 		harness.dispatch(makeReport([makeFinding({ id: 'after-dispose' })]));
 		harness.reports.dispatchEvent(
 			new CustomEvent(REPAIR_REPORT_EVENT, {
-				detail: { batchId: 'batch-2', state: 'partial', files: [] } as BatchReport,
+				detail: { batchId: 'batch-2', state: 'partial', files: [] },
 			}),
 		);
 		harness.reports.dispatchEvent(
 			new CustomEvent(BATCH_PROGRESS_EVENT, {
-				detail: { batchId: 'batch-2', planId: 'plan-2', phase: 'finished' } as BatchProgressDetail,
+				detail: { batchId: 'batch-2', planId: 'plan-2', phase: 'finished' },
 			}),
 		);
 		expect(harness.store.findings).toEqual([]);

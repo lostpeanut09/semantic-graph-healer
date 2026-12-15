@@ -46,3 +46,27 @@
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
+
+.sgh-dashboard-controls {
+	 display: flex;
+	 flex-wrap: wrap;
+	 align-items: center;
+	 gap: 0.5em;
+	 padding: 0.5em 0;
+}
+.sgh-dashboard-controls select,
+.sgh-dashboard-controls input {
+	 min-height: 44px;
+}
+.sgh-dashboard-controls button {
+	 min-height: 44px;
+	 min-width: 44px;
+}
+.sgh-dashboard-batch-state {
+	 padding: 0.25em 0;
+}
+.sgh-finding-select {
+	 min-width: 44px;
+	 min-height: 44px;
+}
+

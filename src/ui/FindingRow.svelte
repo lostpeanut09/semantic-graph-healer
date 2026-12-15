@@ -3,10 +3,13 @@
 
 	interface Props {
 		finding: Finding;
+		selected: boolean;
 		onRepair: (finding: Finding) => void;
+		onIgnore: (finding: Finding) => void;
+		onToggleSelect: (id: string) => void;
 	}
 
-	let { finding, onRepair }: Props = $props();
+	let { finding, selected, onRepair, onIgnore, onToggleSelect }: Props = $props();
 
 	// Confidence is always text (never color-only): the number a user reads.
 	function percent(value: number): string {
@@ -15,9 +18,17 @@
 </script>
 
 <div class="sgh-finding-row">
+	<input
+		type="checkbox"
+		class="sgh-finding-select"
+		aria-label="Select finding for apply all"
+		checked={selected}
+		onchange={() => onToggleSelect(finding.id)}
+	/>
 	<span class="sgh-finding-kind">{finding.kind}</span>
 	<span class="sgh-finding-confidence">{percent(finding.confidence)}</span>
 	<span class="sgh-finding-notes">{finding.notes.join(', ')}</span>
 	<span class="sgh-finding-explanation">{finding.explanation}</span>
 	<button type="button" class="sgh-finding-repair" onclick={() => onRepair(finding)}>Repair</button>
+	<button type="button" class="sgh-finding-ignore" onclick={() => onIgnore(finding)}>Ignore</button>
 </div>

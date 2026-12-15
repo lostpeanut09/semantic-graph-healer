@@ -1,12 +1,23 @@
 import { App, WorkspaceLeaf } from 'obsidian';
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { DetectionReport, Finding } from '../../src/core/detection/types';
+import type { DetectionReport, Finding, SuggestionKind } from '../../src/core/detection/types';
+import type { BatchReport } from '../../src/core/repair/repairPlan';
 import { DETECTION_REPORT_EVENT } from '../../src/services/detectionService';
+import {
+	BATCH_PROGRESS_EVENT,
+	REPAIR_REPORT_EVENT,
+	type BatchProgressDetail,
+} from '../../src/services/repairService';
 import SemanticGraphHealerPlugin from '../../src/main';
 import Dashboard from '../../src/ui/Dashboard.svelte';
-import { DashboardStore } from '../../src/ui/dashboardStore.svelte';
+import {
+	DashboardStore,
+	ignorePairForFinding,
+	scopeApplyAllInputs,
+} from '../../src/ui/dashboardStore.svelte';
 import { DASHBOARD_VIEW_TYPE, DashboardView } from '../../src/ui/dashboardView';
+import { DETECTOR_FILTER_OPTIONS } from '../../src/ui/filters';
 import { createManifest } from '../conftest';
 
 /**
@@ -64,6 +75,8 @@ interface Harness {
 	reports: EventTarget;
 	store: DashboardStore;
 	onRepair: ReturnType<typeof vi.fn<(finding: Finding) => void>>;
+	onApplyAll: ReturnType<typeof vi.fn<(selectedIds: readonly string[]) => void>>;
+	onIgnore: ReturnType<typeof vi.fn<(finding: Finding) => void>>;
 	component: ReturnType<typeof mount>;
 	setLastReport(report: DetectionReport | null): void;
 	dispatch(report: DetectionReport): void;
@@ -82,15 +95,19 @@ function createHarness(seed: DetectionReport | null = null): Harness {
 		getLastReport: () => lastReport,
 	});
 	const onRepair = vi.fn<(finding: Finding) => void>();
+	const onApplyAll = vi.fn<(selectedIds: readonly string[]) => void>();
+	const onIgnore = vi.fn<(finding: Finding) => void>();
 	const component = mount(Dashboard, {
 		target: container,
-		props: { store, onRepair },
+		props: { store, onRepair, onApplyAll, onIgnore },
 	});
 	const harness: Harness = {
 		container,
 		reports,
 		store,
 		onRepair,
+		onApplyAll,
+		onIgnore,
 		component,
 		setLastReport(report) {
 			lastReport = report;
@@ -221,6 +238,8 @@ function createViewHarness(seed: DetectionReport | null = null) {
 			return store;
 		},
 		onRepair: vi.fn<(finding: Finding) => void>(),
+		onApplyAll: vi.fn<(selectedIds: readonly string[]) => void>(),
+		onIgnore: vi.fn<(finding: Finding) => void>(),
 	});
 	return {
 		app,
@@ -316,5 +335,202 @@ describe('dashboard lifecycle', () => {
 		await vi.waitFor(() => {
 			expect(app.workspace.getLeavesOfType(DASHBOARD_VIEW_TYPE)).toHaveLength(1);
 		});
+	});
+});
+
+/** Sets a control's value and fires the given event type, then flushes Svelte. */
+function setControlValue(control: HTMLInputElement | HTMLSelectElement, value: string, type: string): void {
+	control.value = value;
+	control.dispatchEvent(new Event(type, { bubbles: true }));
+	flushSync();
+}
+
+describe('dashboard filters and row actions', () => {
+	it('lists all plus every detector option in the kind select and narrows rows per named kind', () => {
+		const harness = createHarness();
+		harness.dispatch(
+			makeReport([
+				makeFinding({ id: 'iso', kind: 'isolated-cluster', explanation: 'cluster text' }),
+				makeFinding({ id: 'dev', kind: 'structural-deviation', explanation: 'deviation text' }),
+				makeFinding({ id: 'brk', kind: 'broken-link', explanation: 'broken text' }),
+				makeFinding({ id: 'orph', kind: 'orphan', explanation: 'orphan text' }),
+			]),
+		);
+		const select = harness.container.querySelector<HTMLSelectElement>('.sgh-dashboard-kind-filter');
+		expect(select).not.toBeNull();
+		const optionValues = Array.from(select?.querySelectorAll('option') ?? []).map((o) => o.value);
+		expect(optionValues).toEqual(['all', ...DETECTOR_FILTER_OPTIONS]);
+
+		const rowKinds = () =>
+			Array.from(harness.container.querySelectorAll('.sgh-finding-kind')).map((el) => el.textContent);
+		for (const kind of ['isolated-cluster', 'structural-deviation', 'broken-link']) {
+			setControlValue(select as HTMLSelectElement, kind, 'change');
+			expect(rowKinds()).toEqual([kind]);
+		}
+	});
+
+	it('narrows rows by confidence and text inputs and Reset restores the full list and defaults', () => {
+		const harness = createHarness();
+		harness.dispatch(
+			makeReport([
+				makeFinding({ id: 'hi', confidence: 0.95, explanation: 'alpha finding' }),
+				makeFinding({ id: 'lo', confidence: 0.2, explanation: 'alpha finding' }),
+				makeFinding({ id: 'mid', confidence: 0.9, explanation: 'beta finding' }),
+			]),
+		);
+		const rows = () => harness.container.querySelectorAll('.sgh-finding-row');
+		const confidence = harness.container.querySelector<HTMLInputElement>('.sgh-dashboard-confidence-filter');
+		const query = harness.container.querySelector<HTMLInputElement>('.sgh-dashboard-query-filter');
+		expect(confidence).not.toBeNull();
+		expect(query).not.toBeNull();
+
+		setControlValue(confidence as HTMLInputElement, '0.9', 'input');
+		expect(rows()).toHaveLength(2);
+		setControlValue(query as HTMLInputElement, 'ALPHA', 'input');
+		expect(rows()).toHaveLength(1);
+		expect(harness.container.textContent).toContain('alpha finding');
+
+		const reset = harness.container.querySelector<HTMLButtonElement>('.sgh-dashboard-reset');
+		reset?.click();
+		flushSync();
+		expect(rows()).toHaveLength(3);
+		expect((query as HTMLInputElement).value).toBe('');
+		expect(Number((confidence as HTMLInputElement).value)).toBe(0);
+		const select = harness.container.querySelector<HTMLSelectElement>('.sgh-dashboard-kind-filter');
+		expect(select?.value).toBe('all');
+	});
+
+	it('checking a row selection checkbox records the id in the store without repair or ignore callbacks', () => {
+		const harness = createHarness();
+		const finding = makeFinding({ id: 'selectable', notes: ['notes/A.md', 'notes/B.md'] });
+		harness.dispatch(makeReport([finding]));
+
+		const checkbox = harness.container.querySelector<HTMLInputElement>('.sgh-finding-select');
+		expect(checkbox).not.toBeNull();
+		checkbox?.click();
+		flushSync();
+
+		expect([...harness.store.selectedIds]).toEqual(['selectable']);
+		expect(harness.onRepair).not.toHaveBeenCalled();
+		expect(harness.onIgnore).not.toHaveBeenCalled();
+	});
+
+	it('Apply All passes exactly the selected ids, and an empty array when nothing is selected', () => {
+		const harness = createHarness();
+		harness.dispatch(
+			makeReport([
+				makeFinding({ id: 'sel-a' }),
+				makeFinding({ id: 'sel-b' }),
+				makeFinding({ id: 'unsel' }),
+			]),
+		);
+		const applyAll = harness.container.querySelector<HTMLButtonElement>('.sgh-dashboard-apply-all');
+		expect(applyAll).not.toBeNull();
+		applyAll?.click();
+		expect(harness.onApplyAll).toHaveBeenCalledTimes(1);
+		expect(harness.onApplyAll).toHaveBeenCalledWith([]);
+
+		const checkboxes = harness.container.querySelectorAll<HTMLInputElement>('.sgh-finding-select');
+		checkboxes[0]?.click();
+		checkboxes[1]?.click();
+		flushSync();
+		applyAll?.click();
+		expect(harness.onApplyAll).toHaveBeenCalledTimes(2);
+		const passed = harness.onApplyAll.mock.calls[1]?.[0] ?? [];
+		expect([...passed].sort()).toEqual(['sel-a', 'sel-b']);
+		expect(passed).toHaveLength(2);
+	});
+
+	it('Ignore button invokes onIgnore exactly once with the clicked finding', () => {
+		const harness = createHarness();
+		const finding = makeFinding({ id: 'ignorable', notes: ['notes/A.md', 'notes/B.md'] });
+		harness.dispatch(makeReport([finding]));
+
+		const button = harness.container.querySelector<HTMLButtonElement>('.sgh-finding-ignore');
+		expect(button).not.toBeNull();
+		button?.click();
+
+		expect(harness.onIgnore).toHaveBeenCalledTimes(1);
+		expect(harness.onIgnore).toHaveBeenCalledWith(finding);
+	});
+
+	it('renders per-item batch state text from repair and progress events', () => {
+		const harness = createHarness();
+		harness.dispatch(makeReport([makeFinding({ id: 'watched' })]));
+
+		const progress: BatchProgressDetail = {
+			batchId: 'batch-9',
+			planId: 'plan-9',
+			phase: 'written',
+			path: 'notes/A.md',
+			state: 'applied',
+		};
+		const report: BatchReport = {
+			batchId: 'batch-9',
+			state: 'partial',
+			files: [
+				{ path: 'notes/A.md', outcome: 'written' },
+				{ path: 'notes/B.md', outcome: 'conflict' },
+				{ path: 'notes/C.md', outcome: 'not-written' },
+			],
+		};
+		harness.reports.dispatchEvent(new CustomEvent(BATCH_PROGRESS_EVENT, { detail: progress }));
+		harness.reports.dispatchEvent(new CustomEvent(REPAIR_REPORT_EVENT, { detail: report }));
+		flushSync();
+
+		const line = harness.container.querySelector('.sgh-dashboard-batch-state');
+		expect(line?.textContent).toContain('1 applied');
+		expect(line?.textContent).toContain('0 skipped');
+		expect(line?.textContent).toContain('2 failed');
+		expect(line?.textContent).toContain('0 pending');
+		expect(line?.textContent).toContain('applied');
+	});
+
+	it('treats a hostile query string as literal text with no markup created', () => {
+		const harness = createHarness();
+		harness.dispatch(makeReport([makeFinding({ id: 'calm' })]));
+		const query = harness.container.querySelector<HTMLInputElement>('.sgh-dashboard-query-filter');
+		setControlValue(query as HTMLInputElement, '<img src=x onerror="alert(1)">', 'input');
+
+		expect(harness.container.querySelectorAll('img')).toHaveLength(0);
+		expect(harness.container.querySelectorAll('.sgh-finding-row')).toHaveLength(0);
+	});
+});
+
+describe('dashboard scope and ignore helpers', () => {
+	const supported = new Set<SuggestionKind>(['reconnect-orphan']);
+
+	it('scopeApplyAllInputs maps every supported finding for an empty selection and only selected findings otherwise', () => {
+		const report = makeReport([
+			makeFinding({ id: 'sup-1', suggestion: { kind: 'reconnect-orphan', payload: {} } }),
+			makeFinding({ id: 'sup-2', suggestion: { kind: 'reconnect-orphan', payload: {} } }),
+			makeFinding({ id: 'unsup', suggestion: { kind: 'merge-cluster', payload: {} } }),
+		]);
+
+		const all = scopeApplyAllInputs(report, [], supported);
+		expect(all.map((input) => input.finding?.id)).toEqual(['sup-1', 'sup-2']);
+
+		const scoped = scopeApplyAllInputs(report, ['sup-2', 'unsup', 'missing-id'], supported);
+		// The unsupported-kind selected finding reaches prepareBatch (skipped there
+		// with its typed reason) instead of vanishing; unknown ids are ignored.
+		expect(scoped.map((input) => input.finding?.id)).toEqual(['sup-2', 'unsup']);
+		expect(scoped.map((input) => input.suggestion.kind)).toEqual(['reconnect-orphan', 'merge-cluster']);
+	});
+
+	it('ignorePairForFinding derives the canonical pair or a typed skip without throwing', () => {
+		const two = makeFinding({ notes: ['notes/B.md', 'notes/A.md', 'notes/C.md'] });
+		expect(ignorePairForFinding(two)).toEqual({
+			skipped: false,
+			pair: ['notes/A.md', 'notes/B.md'],
+		});
+
+		const single = makeFinding({ notes: ['notes/only.md'] });
+		expect(ignorePairForFinding(single)).toEqual({ skipped: true, reason: 'fewer-than-two-notes' });
+
+		const self = makeFinding({ notes: ['notes/same.md', 'notes/same.md'] });
+		expect(ignorePairForFinding(self)).toEqual({ skipped: true, reason: 'self-pair' });
+
+		const empty = makeFinding({ notes: ['', 'notes/A.md'] });
+		expect(ignorePairForFinding(empty)).toEqual({ skipped: true, reason: 'empty-path' });
 	});
 });

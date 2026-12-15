@@ -11,7 +11,14 @@
  * filter values), and every filter mutation also bumps the version counter,
  * so no stale slice can survive a property-by-property filter change.
  */
-import type { DetectionReport, Finding, HealthReport } from '../core/detection/types';
+import type {
+	DetectionReport,
+	Finding,
+	HealthReport,
+	SuggestionKind,
+} from '../core/detection/types';
+import type { BatchItemInput } from '../core/repair/batch';
+import { normalizePair } from '../core/repair/ignore';
 import type { BatchReport } from '../core/repair/repairPlan';
 import { DETECTION_REPORT_EVENT } from '../services/detectionService';
 import {
@@ -162,7 +169,7 @@ export class DashboardStore {
 		this.version += 1;
 	}
 
-	/** Unsubscribes from the reports target. Idempotent and terminal, like the refresh scheduler. */
+	/** Unsubscribes from all three event targets. Idempotent and terminal, like the refresh scheduler. */
 	dispose(): void {
 		if (this.disposed) return;
 		this.disposed = true;
@@ -170,4 +177,57 @@ export class DashboardStore {
 		this.repairTarget.removeEventListener(REPAIR_REPORT_EVENT, this.onRepairReport);
 		this.repairTarget.removeEventListener(BATCH_PROGRESS_EVENT, this.onBatchProgress);
 	}
+}
+
+/**
+ * Maps a report to Apply All batch inputs. An empty selection keeps today's
+ * all-eligible behavior (every supported-kind finding). A non-empty selection
+ * scopes the batch to exactly the selected report findings - unsupported
+ * kinds included, so `prepareBatch` itself reports them skipped with their
+ * typed reason instead of them vanishing. Selected ids absent from the
+ * report are ignored without throwing.
+ */
+export function scopeApplyAllInputs(
+	report: DetectionReport,
+	selectedIds: readonly string[],
+	supportedKinds: ReadonlySet<SuggestionKind>,
+): BatchItemInput[] {
+	if (selectedIds.length === 0) {
+		return report.findings
+			.filter((finding) => supportedKinds.has(finding.suggestion.kind))
+			.map((finding) => ({ suggestion: finding.suggestion, finding }));
+	}
+	const selected = new Set(selectedIds);
+	return report.findings
+		.filter((finding) => selected.has(finding.id))
+		.map((finding) => ({ suggestion: finding.suggestion, finding }));
+}
+
+/** Why a finding cannot be ignored: too few notes, a self-pair, or an empty path. */
+export type IgnoreSkipReason = 'fewer-than-two-notes' | 'self-pair' | 'empty-path';
+
+/** The derivation outcome: the canonical pair to ignore, or a typed skip reason. */
+export type IgnorePairDerivation =
+	| { readonly skipped: false; readonly pair: readonly [string, string] }
+	| { readonly skipped: true; readonly reason: IgnoreSkipReason };
+
+/**
+ * Derives the ignore pair for one finding from its first two notes through
+ * `normalizePair` (code-unit canonicalized). Never throws: every failure is
+ * a typed skip reason the caller surfaces with zero writes.
+ */
+export function ignorePairForFinding(finding: Finding): IgnorePairDerivation {
+	const [first, second] = finding.notes;
+	if (first === undefined || second === undefined) {
+		return { skipped: true, reason: 'fewer-than-two-notes' };
+	}
+	const normalized = normalizePair(first, second);
+	if (!normalized.ok) {
+		return {
+			skipped: true,
+			reason: normalized.error.kind === 'self_pair' ? 'self-pair' : 'empty-path',
+		};
+	}
+	const [left, right] = normalized.value.split('|');
+	return { skipped: false, pair: [left ?? '', right ?? ''] };
 }

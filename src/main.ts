@@ -84,7 +84,11 @@ import { RefreshScheduler } from './services/refreshScheduler';
 import type { BatchItemInput } from './core/repair/batch';
 import { SemanticGraphHealerSettingTab } from './settings';
 import { DEFAULT_SETTINGS, parseJsonSafe, settingsSchema, type PluginSettings } from './types';
-import { DashboardStore } from './ui/dashboardStore.svelte';
+import {
+	DashboardStore,
+	ignorePairForFinding,
+	scopeApplyAllInputs,
+} from './ui/dashboardStore.svelte';
 import { DashboardView, DASHBOARD_VIEW_TYPE } from './ui/dashboardView';
 import {
 	RepairConfirmationModal,
@@ -140,6 +144,13 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 	// Serializes learned-weight read-modify-write cycles (WR-06): concurrent
 	// records must never share a stale base and lose an increment.
 	private learningWriteChain: Promise<void> = Promise.resolve();
+	// The dashboard Apply All selection scope: one-shot, set by the dashboard
+	// button and read-and-cleared synchronously by the shared loadInputs, so
+	// the palette command (no scope) always keeps all-eligible behavior.
+	private dashboardApplyAllScope: readonly string[] | null = null;
+	// The single Apply All command, named once: the palette registers it and
+	// the dashboard button invokes its callback through the same flow.
+	private applyAllCommand: ReturnType<typeof buildApplyAllCommand> | null = null;
 
 	override async onload() {
 		this.settings = await this.readSettings();
@@ -188,8 +199,11 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 					new DashboardStore({
 						reports: this.detectionService ?? new EventTarget(),
 						getLastReport: () => this.detectionService?.getLastReport() ?? null,
+						repairReports: this.repairService ?? new EventTarget(),
 					}),
 				onRepair: (finding) => this.repairFinding(finding),
+				onApplyAll: (selectedIds) => this.applyAllFromDashboard(selectedIds),
+				onIgnore: (finding) => this.ignoreFinding(finding),
 			});
 		});
 		this.addCommand({
@@ -217,28 +231,28 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 				(summary) => new RepairConfirmationModal(this.app).confirm(summary),
 			),
 		);
-		this.addCommand(
-			buildApplyAllCommand(
-				() => this.applyAllBatchInputs(),
-				{
-					prepareBatch: async (batchInputs) => {
-						if (this.repairService === undefined) throw new Error('Repair is not ready yet');
-						return this.repairService.prepareBatch(batchInputs);
-					},
-					executeBatch: async (prepared, token) => {
-						if (this.repairService === undefined) throw new Error('Repair is not ready yet');
-						return this.repairService.executeBatch(prepared, token);
-					},
+		const applyAllCommand = buildApplyAllCommand(
+			() => this.applyAllBatchInputs(),
+			{
+				prepareBatch: async (batchInputs) => {
+					if (this.repairService === undefined) throw new Error('Repair is not ready yet');
+					return this.repairService.prepareBatch(batchInputs);
 				},
-				async (prepared) => {
-					const summary = await this.summarizePlan(prepared.plan);
-					return new RepairConfirmationModal(this.app).confirm({
-						...summary,
-						title: 'Apply all suggestions',
-					});
+				executeBatch: async (prepared, token) => {
+					if (this.repairService === undefined) throw new Error('Repair is not ready yet');
+					return this.repairService.executeBatch(prepared, token);
 				},
-			),
+			},
+			async (prepared) => {
+				const summary = await this.summarizePlan(prepared.plan);
+				return new RepairConfirmationModal(this.app).confirm({
+					...summary,
+					title: 'Apply all suggestions',
+				});
+			},
 		);
+		this.applyAllCommand = applyAllCommand;
+		this.addCommand(applyAllCommand);
 		this.app.workspace.onLayoutReady(() => {
 			this.metadataSource.start();
 			this.capabilityMatrix.evaluate();
@@ -666,14 +680,50 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 	 * confidence exactly as the single-repair route does. Kinds without a
 	 * planner are excluded here; the gate still decides eligibility, skips
 	 * and reasons for everything that reaches `prepareBatch`.
+	 *
+	 * An explicit scope (or the one-shot dashboard scope, read and cleared
+	 * synchronously at flow start) scopes the batch to the selected
+	 * findings through {@link scopeApplyAllInputs}; no scope keeps today's
+	 * all-eligible behavior for the palette command.
 	 */
-	private applyAllBatchInputs(): BatchItemInput[] {
+	private applyAllBatchInputs(scope?: readonly string[]): BatchItemInput[] {
+		const effectiveScope = scope ?? this.dashboardApplyAllScope;
+		this.dashboardApplyAllScope = null;
 		const report = this.detectionService?.getLastReport() ?? null;
 		if (report === null) return [];
 		const supported = new Set(REPAIR_PLANNERS.map((planner) => planner.kind));
-		return report.findings
-			.filter((finding) => supported.has(finding.suggestion.kind))
-			.map((finding) => ({ suggestion: finding.suggestion, finding }));
+		return scopeApplyAllInputs(report, effectiveScope ?? [], supported);
+	}
+
+	/**
+	 * The dashboard Apply All button: sets the one-shot selection scope and
+	 * invokes the single shared Apply All command, so the identical
+	 * prepare -> token -> execute handshake runs over exactly the selected
+	 * items (an empty selection keeps the all-eligible behavior).
+	 */
+	private applyAllFromDashboard(selectedIds: readonly string[]): void {
+		this.dashboardApplyAllScope = selectedIds;
+		this.applyAllCommand?.callback?.();
+	}
+
+	/**
+	 * A dashboard row's Ignore action: derives the canonical pair from the
+	 * finding's first two notes and reaches the same private ignore entry
+	 * the settings ignore list uses. A typed skip Notices with zero writes;
+	 * any throw from the write becomes one typed failure Notice.
+	 */
+	private ignoreFinding(finding: Finding): void {
+		const derivation = ignorePairForFinding(finding);
+		if (derivation.skipped) {
+			new Notice(`Semantic Graph Healer: ignore skipped (${derivation.reason})`);
+			return;
+		}
+		const [a, b] = derivation.pair;
+		void this.ignorePair(a, b).catch((cause: unknown) => {
+			const error = toGraphError(cause);
+			const detail = error.kind === 'vault' ? `: ${error.message}` : '';
+			new Notice(`Semantic Graph Healer: ignore failed (${error.kind})${detail}`);
+		});
 	}
 
 	/**
