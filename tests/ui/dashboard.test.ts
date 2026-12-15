@@ -730,6 +730,23 @@ describe('dashboard export trigger', () => {
 		expect(fake.messages).toEqual([`Export saved to ${path}`]);
 	});
 
+	it('a throwing builder becomes one typed build-failed Notice with zero adapter calls', async () => {
+		const fake = makeExportFake();
+		// An invalid injected clock makes the Markdown builder throw a RangeError
+		// from Date#toISOString; the handler must map it, never reject unhandled.
+		fake.deps.write.now = () => Number.NaN;
+		const report = makeReport([makeFinding({ id: 'exp-build-boom' })]);
+		const outcome = await runDashboardExport('markdown', report, fake.deps);
+
+		expect(outcome).toEqual({ ok: false, error: { kind: 'build-failed' } });
+		expect(fake.calls.exists).toEqual([]);
+		expect(fake.calls.create).toEqual([]);
+		expect(fake.calls.createFolder).toEqual([]);
+		expect(fake.messages).toHaveLength(1);
+		expect(fake.messages[0]).toContain('build-failed');
+		expect(fake.messages[0]).not.toContain('Invalid time value');
+	});
+
 	it('a writer failure surfaces as exactly one typed Notice line with path and kind and no raw error text', async () => {
 		const fake = makeExportFake(new Error('raw adapter boom secret'));
 		const report = makeReport([makeFinding({ id: 'exp-race' })]);

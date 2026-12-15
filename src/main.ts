@@ -132,13 +132,14 @@ export interface DashboardExportDeps {
 /** The export handler outcome: the written path, or a typed failure kind. */
 export type DashboardExportOutcome =
 	| { ok: true; path: string }
-	| { ok: false; error: { kind: 'nothing-to-export' } | ExportWriteError };
+	| { ok: false; error: { kind: 'nothing-to-export' } | { kind: 'build-failed' } | ExportWriteError };
 
 /**
  * The dashboard export handler: builds content from the snapshot read at
  * click time and writes it through the collision-safe writer, surfacing
  * exactly one typed Notice per outcome. An absent snapshot is the typed
- * nothing-to-export failure with zero adapter calls; a writer failure
+ * nothing-to-export failure with zero adapter calls; a builder throw is the
+ * typed build-failed failure, also with zero adapter calls; a writer failure
  * Notices its kind and the target path or folder - never raw adapter error
  * text. The writer's own notify stays unused here so one attempt can never
  * produce two Notices.
@@ -152,31 +153,40 @@ export async function runDashboardExport(
 		deps.notify('Semantic Graph Healer: export failed (nothing-to-export)');
 		return { ok: false, error: { kind: 'nothing-to-export' } };
 	}
-	const now = deps.write.now();
 	let content: string;
 	let topic: string;
 	let extension: string;
-	switch (format) {
-		case 'csv':
-			content = findingsToCsv(snapshot);
-			topic = 'findings';
-			extension = 'csv';
-			break;
-		case 'json':
-			content = findingsToJson(snapshot, now);
-			topic = 'findings';
-			extension = 'json';
-			break;
-		case 'markdown':
-			content = findingsToMarkdown(snapshot, now);
-			topic = 'findings';
-			extension = 'md';
-			break;
-		case 'health':
-			content = healthReportToMarkdown(snapshot, now);
-			topic = 'health';
-			extension = 'md';
-			break;
+	let now: number;
+	try {
+		now = deps.write.now();
+		switch (format) {
+			case 'csv':
+				content = findingsToCsv(snapshot);
+				topic = 'findings';
+				extension = 'csv';
+				break;
+			case 'json':
+				content = findingsToJson(snapshot, now);
+				topic = 'findings';
+				extension = 'json';
+				break;
+			case 'markdown':
+				content = findingsToMarkdown(snapshot, now);
+				topic = 'findings';
+				extension = 'md';
+				break;
+			case 'health':
+				content = healthReportToMarkdown(snapshot, now);
+				topic = 'health';
+				extension = 'md';
+				break;
+		}
+	} catch {
+		// A throwing builder (e.g. an invalid injected clock reaching
+		// Date#toISOString) maps to one typed failure Notice - never an
+		// unhandled rejection with zero feedback, and never raw error text.
+		deps.notify('Semantic Graph Healer: export failed (build-failed)');
+		return { ok: false, error: { kind: 'build-failed' } };
 	}
 	const result = await writeExport(
 		{
