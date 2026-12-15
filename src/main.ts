@@ -558,6 +558,11 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 			getFile: (path) => vault.getFileByPath(path),
 			read: (path) => vault.read(requireFile(path)),
 			process: (path, fn) => vault.process(requireFile(path), fn),
+			// Vault API only (never adapter writes): create throws on an existing
+			// path, so a create-file step can never overwrite; delete removes the
+			// file the batch created when undo/rollback proves it untouched.
+			create: (path, data) => vault.create(path, data),
+			deleteFile: (path) => vault.delete(requireFile(path)),
 		};
 	}
 
@@ -637,6 +642,8 @@ function previewAfter(step: RepairStep, before: string): string {
 			return orSame(applyFrontmatterLinkRemove(before, {}, step.key, step.linktext), before);
 		case 'body-link-remove':
 			return orSame(applyBodyLinkRemove(before, step.linktext), before);
+		case 'create-file':
+			return step.content;
 		default: {
 			const unhandled: never = step;
 			return unhandled;

@@ -84,6 +84,18 @@ export const bodyLinkRemoveStepSchema = z.object({
 	predicate: z.literal('body-holds-token'),
 });
 
+/**
+ * One brand-new file created with authored `content`. The target must not
+ * exist: the executor re-checks inside the write queue and refuses rather
+ * than overwriting, and undo deletes the file only while it still holds
+ * exactly this content.
+ */
+export const createFileStepSchema = z.object({
+	kind: z.literal('create-file'),
+	file: z.string(),
+	content: z.string(),
+});
+
 /** Discriminated union so a later repair kind extends it without touching the executor. */
 export const repairStepSchema = z.discriminatedUnion('kind', [
 	appendLinkStepSchema,
@@ -93,6 +105,7 @@ export const repairStepSchema = z.discriminatedUnion('kind', [
 	frontmatterValueRewriteStepSchema,
 	frontmatterLinkRemoveStepSchema,
 	bodyLinkRemoveStepSchema,
+	createFileStepSchema,
 ]);
 
 /** One validated append-link step. */
@@ -160,13 +173,19 @@ export const mementoStateSchema = z.enum(MEMENTO_STATES);
 /** One legal batch state. */
 export type MementoState = z.infer<typeof mementoStateSchema>;
 
-/** One file's full pre-image and intended post-image, fingerprinted for honesty checks. */
+/**
+ * One file's full pre-image and intended post-image, fingerprinted for honesty checks.
+ * `created` marks a file the batch itself created (no pre-image: `before` is
+ * the empty string); it is additive and v1-compatible - records written before
+ * the marker existed parse with it absent, meaning false.
+ */
 export const mementoFileSchema = z.object({
 	path: z.string(),
 	before: z.string(),
 	after: z.string(),
 	beforeHash: z.string(),
 	afterHash: z.string(),
+	created: z.optional(z.boolean()),
 });
 
 /** One file's journal entry. */
@@ -188,8 +207,16 @@ export const mementoBatchSchema = z.object({
 export type MementoBatch = z.infer<typeof mementoBatchSchema>;
 
 /** Builds a journal file entry, hashing exactly as the store will re-verify it. */
-export function mementoFileFor(path: string, before: string, after: string): MementoFile {
-	return { path, before, after, beforeHash: fnv1aHex(before), afterHash: fnv1aHex(after) };
+export function mementoFileFor(
+	path: string,
+	before: string,
+	after: string,
+	options?: { readonly created?: boolean },
+): MementoFile {
+	const hashes = { beforeHash: fnv1aHex(before), afterHash: fnv1aHex(after) };
+	return options?.created === true
+		? { path, before, after, ...hashes, created: true }
+		: { path, before, after, ...hashes };
 }
 
 // ---------------------------------------------------------------------------
@@ -266,13 +293,20 @@ export interface RepairFileRef {
 }
 
 /**
- * The vault as the executor sees it. `process` is the only write primitive:
- * atomic read-modify-write where throwing inside the callback aborts the write.
+ * The vault as the executor sees it. `process` is the write primitive for
+ * existing files: atomic read-modify-write where throwing inside the callback
+ * aborts the write. `create` and `deleteFile` exist only for files a repair
+ * batch itself creates (and therefore must be able to delete on undo); both
+ * still run exclusively inside the executor's write queue.
  */
 export interface RepairVault {
 	getFile(path: string): RepairFileRef | null;
 	read(path: string): Promise<string>;
 	process(path: string, fn: (data: string) => string): Promise<string>;
+	/** Creates a new file; rejects when the path already exists - never overwrites. */
+	create(path: string, data: string): Promise<RepairFileRef>;
+	/** Deletes the file at `path`; rejects when it does not exist. */
+	deleteFile(path: string): Promise<void>;
 }
 
 /**

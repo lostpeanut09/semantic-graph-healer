@@ -35,16 +35,20 @@ export interface RepairVaultFixture {
 	externalDelete(path: string): Promise<void>;
 	/** Current mtime of one note, to prove a failed write did not touch it. */
 	mtime(path: string): number;
-	/** Runs `hook` right before the `position`-th (1-based) `process` call. */
+	/** Runs `hook` right before the `position`-th (1-based) write call (process/create/deleteFile share one sequence). */
 	beforeWrite(position: number, hook: () => Promise<void>): void;
-	/** Makes the `position`-th (1-based) `process` call reject. */
+	/** Makes the `position`-th (1-based) write call reject. */
 	failWriteAt(position: number): void;
-	/** Holds the next `process` call until the returned release runs (idempotent). */
+	/** Holds the next write call until the returned release runs (idempotent). */
 	pauseWrites(): () => void;
 	/** `start:<path>` / `end:<path>` in the order writes actually happened. */
 	writeLog(): readonly string[];
-	/** How many `process` calls the executor made. */
+	/** How many write calls (process/create/deleteFile) the executor made. */
 	processCalls(): number;
+	/** How many `create` calls actually reached the vault. */
+	createCalls(): number;
+	/** How many `deleteFile` calls actually reached the vault. */
+	deleteCalls(): number;
 }
 
 export function createRepairVault(options: RepairVaultOptions = {}): RepairVaultFixture {
@@ -52,6 +56,8 @@ export function createRepairVault(options: RepairVaultOptions = {}): RepairVault
 	const log: string[] = [];
 	const hooks = new Map<number, () => Promise<void>>();
 	let calls = 0;
+	let creates = 0;
+	let deletes = 0;
 	let failAt = -1;
 	let hold: { promise: Promise<void>; release: () => void } | null = null;
 
@@ -67,25 +73,39 @@ export function createRepairVault(options: RepairVaultOptions = {}): RepairVault
 		app.vault,
 	);
 
+	// One instrumentation gate for every write primitive: process, create and
+	// deleteFile share the fail/hook/hold/log sequence, counted in call order.
+	async function gate<T>(path: string, op: () => Promise<T>): Promise<T> {
+		calls += 1;
+		if (calls === failAt) throw new Error(`injected write failure at call ${calls}`);
+		const hook = hooks.get(calls);
+		hooks.delete(calls);
+		if (hook !== undefined) await hook();
+		log.push(`start:${path}`);
+		if (hold !== null) {
+			const held = hold;
+			hold = null;
+			await held.promise;
+		}
+		const result = await op();
+		log.push(`end:${path}`);
+		return result;
+	}
+
 	const vault: RepairVault = {
 		getFile: (path) => app.vault.getFileByPath(path),
 		read: (path) => app.vault.read(requireFile(path)),
-		process: async (path, fn) => {
-			calls += 1;
-			if (calls === failAt) throw new Error(`injected write failure at call ${calls}`);
-			const hook = hooks.get(calls);
-			hooks.delete(calls);
-			if (hook !== undefined) await hook();
-			log.push(`start:${path}`);
-			if (hold !== null) {
-				const held = hold;
-				hold = null;
-				await held.promise;
-			}
-			const written = await app.vault.process(requireFile(path), fn);
-			log.push(`end:${path}`);
-			return written;
-		},
+		process: (path, fn) => gate(path, () => app.vault.process(requireFile(path), fn)),
+		create: (path, data) =>
+			gate(path, async () => {
+				creates += 1;
+				return app.vault.create(path, data);
+			}),
+		deleteFile: (path) =>
+			gate(path, async () => {
+				deletes += 1;
+				await app.vault.delete(requireFile(path));
+			}),
 	};
 
 	return {
@@ -117,5 +137,7 @@ export function createRepairVault(options: RepairVaultOptions = {}): RepairVault
 		},
 		writeLog: () => [...log],
 		processCalls: () => calls,
+		createCalls: () => creates,
+		deleteCalls: () => deletes,
 	};
 }

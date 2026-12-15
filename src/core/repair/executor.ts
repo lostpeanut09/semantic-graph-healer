@@ -91,6 +91,8 @@ interface WrittenStep {
 	readonly path: string;
 	readonly before: string;
 	readonly after: string;
+	/** The file did not exist before this batch: rollback deletes it, never rewrites it. */
+	readonly created?: boolean;
 }
 
 /** The executor: the only owner of the repair writer queue. */
@@ -195,14 +197,30 @@ export class RepairExecutor {
 		const entries: { steps: readonly RepairStep[]; file: MementoFile }[] = [];
 		try {
 			for (const [file, steps] of stepsByFile) {
-				const before = await this.deps.vault.read(file);
+				// A create-file group has no pre-image to read: its before-image is
+				// the empty string and existence is re-checked at write time,
+				// inside the queue, because the file may appear between now and then.
+				const created = steps[0]?.kind === 'create-file';
+				if (!created && steps.some((step) => step.kind === 'create-file')) {
+					return err({
+						kind: 'vault',
+						path: file,
+						message: `create-file must be the first step for ${file}; a later create would discard earlier content`,
+					});
+				}
+				const before = created ? '' : await this.deps.vault.read(file);
 				let current = before;
 				for (const step of steps) {
 					const after = afterForStep(step, current);
 					if (!after.ok) return after;
 					current = after.value;
 				}
-				entries.push({ steps, file: mementoFileFor(file, before, current) });
+				entries.push({
+					steps,
+					file: created
+						? mementoFileFor(file, before, current, { created: true })
+						: mementoFileFor(file, before, current),
+				});
 			}
 		} catch (cause) {
 			return err({ kind: 'vault', message: messageOf(cause) });
@@ -228,18 +246,33 @@ export class RepairExecutor {
 
 		const written: WrittenStep[] = [];
 		for (const entry of entries) {
+			const created = entry.file.created === true;
 			try {
-				// Re-fetched by path per step: a rename/delete mid-batch is detected here,
-				// never masked by a stale TFile captured before the first write.
-				if (this.deps.vault.getFile(entry.file.path) === null) {
-					throw new FileNotFound(entry.file.path);
+				if (created) {
+					// Existence is re-checked here, inside the queue, immediately before
+					// the create: a file that appeared since planning is a typed
+					// conflict and is never overwritten (vault.create itself also
+					// throws on an existing path - this check keeps it unreachable).
+					if (this.deps.vault.getFile(entry.file.path) !== null) {
+						throw new SemanticConflict(
+							entry.file.path,
+							`${entry.file.path} already exists; refusing to overwrite it`,
+						);
+					}
+					await this.createVerified(entry.file.path, entry.file.after);
+				} else {
+					// Re-fetched by path per step: a rename/delete mid-batch is detected here,
+					// never masked by a stale TFile captured before the first write.
+					if (this.deps.vault.getFile(entry.file.path) === null) {
+						throw new FileNotFound(entry.file.path);
+					}
+					await this.writeVerified(
+						entry.file.path,
+						entry.file.before,
+						entry.file.after,
+						(data) => foldedSemanticCheckFails(entry.steps, data),
+					);
 				}
-				await this.writeVerified(
-					entry.file.path,
-					entry.file.before,
-					entry.file.after,
-					(data) => foldedSemanticCheckFails(entry.steps, data),
-				);
 			} catch (cause) {
 				// The write may have landed even though it failed its post-check: count it
 				// as written so the rollback covers it instead of leaving it in place.
@@ -248,11 +281,17 @@ export class RepairExecutor {
 						path: entry.file.path,
 						before: entry.file.before,
 						after: entry.file.after,
+						...(created ? { created: true } : {}),
 					});
 				}
 				return this.abortBatch(plan, batch.files, written, cause, hooks);
 			}
-			written.push({ path: entry.file.path, before: entry.file.before, after: entry.file.after });
+			written.push({
+				path: entry.file.path,
+				before: entry.file.before,
+				after: entry.file.after,
+				...(created ? { created: true } : {}),
+			});
 			this.notifyWritten(plan, entry.file.path, hooks);
 		}
 
@@ -356,6 +395,31 @@ export class RepairExecutor {
 		}
 	}
 
+	/**
+	 * The one create shape: `vault.create` for a path the caller just verified
+	 * absent, then a read-back proving the vault holds exactly the intended
+	 * content. A create that loses the race to an existing file is reclassified
+	 * as the same typed conflict the pre-check produces.
+	 */
+	private async createVerified(path: string, next: string): Promise<void> {
+		if (this.inFlightPaths.has(path)) throw new Error(`repair already writes ${path}`);
+		this.inFlightPaths.add(path);
+		try {
+			try {
+				await this.deps.vault.create(path, next);
+			} catch (cause) {
+				if (this.deps.vault.getFile(path) !== null) {
+					throw new SemanticConflict(path, `${path} already exists; refusing to overwrite it`);
+				}
+				throw cause;
+			}
+			const written = await this.deps.vault.read(path);
+			if (written !== next) throw new PostWriteMismatch(path);
+		} finally {
+			this.inFlightPaths.delete(path);
+		}
+	}
+
 	/** Invokes a progress hook; a throwing observer is logged, never allowed to break the write. */
 	private notifyWritten(plan: RepairPlan, path: string, hooks?: ExecuteProgressHooks): void {
 		if (hooks?.onFileWritten === undefined) return;
@@ -392,8 +456,31 @@ export class RepairExecutor {
 		const reports: FileReport[] = [];
 		for (const step of [...written].reverse()) {
 			try {
-				await this.writeVerified(step.path, step.after, step.before, () => false);
-				reports.push({ path: step.path, outcome: 'rolled-back' });
+				if (step.created === true) {
+					// Delete-if-byte-equal: the created file is removed only while it
+					// still holds exactly the content this batch wrote. Anything
+					// else is the user's later content and is never deleted.
+					const existed = this.deps.vault.getFile(step.path) !== null;
+					if (!existed) {
+						reports.push({ path: step.path, outcome: 'already-restored' });
+						continue;
+					}
+					const current = await this.deps.vault.read(step.path);
+					if (current !== step.after) {
+						throw new SemanticConflict(
+							step.path,
+							`${step.path} changed since it was created; rollback refuses to delete it`,
+						);
+					}
+					await this.deps.vault.deleteFile(step.path);
+					if (this.deps.vault.getFile(step.path) !== null) {
+						throw new Error(`delete did not remove ${step.path}`);
+					}
+					reports.push({ path: step.path, outcome: 'rolled-back' });
+				} else {
+					await this.writeVerified(step.path, step.after, step.before, () => false);
+					reports.push({ path: step.path, outcome: 'rolled-back' });
+				}
 				this.notifyRolledBack(plan, step.path, hooks);
 			} catch (cause) {
 				reports.push({ path: step.path, outcome: 'conflict', message: messageOf(cause) });
@@ -519,6 +606,10 @@ function afterForStep(step: RepairStep, before: string): Result<string, RepairEr
 			);
 		case 'body-link-remove':
 			return fromLinkEdit(step.file, applyBodyLinkRemove(before, step.linktext));
+		case 'create-file':
+			// The authored content is the after-image; the fold starts from the
+			// empty pre-image of a not-yet-existing file.
+			return { ok: true, value: step.content };
 	}
 }
 
@@ -571,6 +662,10 @@ function semanticCheckFails(step: RepairStep, data: string): boolean {
 			return !applyFrontmatterLinkRemove(data, {}, step.key, step.linktext).ok;
 		case 'body-link-remove':
 			return !applyBodyLinkRemove(data, step.linktext).ok;
+		case 'create-file':
+			// Creation has no content basis to hold: its precondition is absence,
+			// checked inside the queue immediately before vault.create.
+			return false;
 	}
 }
 

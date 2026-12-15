@@ -70,6 +70,10 @@ function expectedToken(step: RepairStep): string | null {
 			return null;
 		case 'body-link-remove':
 			return null;
+		case 'create-file':
+			// No pre-existing token to look for: the cache only has to parse the
+			// new file (verified via the frontmatter check in `verify`).
+			return null;
 	}
 }
 
