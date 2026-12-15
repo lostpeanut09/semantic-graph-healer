@@ -176,7 +176,7 @@ describe('SemanticGraphHealerPlugin', () => {
 			const first = record('add-reciprocal', 'accepted');
 			const second = record('add-reciprocal', 'accepted');
 			for (let i = 0; i < 20; i += 1) {
-				await new Promise((resolve) => setTimeout(resolve, 0));
+				await new Promise((resolve) => window.setTimeout(resolve, 0));
 				saves.shift()?.release();
 			}
 			await Promise.all([first, second]);

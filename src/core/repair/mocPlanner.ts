@@ -82,6 +82,7 @@ export function planCreateMoc(
 	// The title becomes a file path and a heading line: traversal segments,
 	// backslashes and control characters (incl. newlines) are refused typed.
 	if (
+		// eslint-disable-next-line no-control-regex -- control characters are exactly what is refused
 		/[\u0000-\u001f\u007f\\]/.test(title) ||
 		title.split('/').some((segment) => segment === '..')
 	) {
