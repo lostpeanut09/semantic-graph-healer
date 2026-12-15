@@ -504,7 +504,15 @@ export function composeBatch(
 		.sort((a, b) => compareCodeUnits(a.step.file, b.step.file) || a.index - b.index)
 		.map((entry) => entry.step);
 
-	const distinctKinds = [...new Set<string>(planned.map((item) => item.suggestion.kind))];
+	// Label from the surviving items only: a conflicted kind must not turn a
+	// single-kind batch into the 'batch' sentinel.
+	const distinctKinds = [
+		...new Set<string>(
+			planned
+				.filter((_, index) => !conflictedItems.has(index))
+				.map((item) => item.suggestion.kind),
+		),
+	];
 	const plan = repairPlanSchema.parse({
 		id: options.ids?.id ?? nextRepairId('plan'),
 		batchId: options.ids?.batchId ?? nextRepairId('batch'),

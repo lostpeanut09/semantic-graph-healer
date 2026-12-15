@@ -573,6 +573,9 @@ export class RepairService extends EventTarget {
 		token?: ConfirmationToken,
 	): Promise<Result<BatchResult, RepairError>> {
 		const plan = prepared.plan;
+		if (plan.steps.length === 0) {
+			return { ok: false, error: { kind: 'vault', message: 'empty batch: no steps to execute' } };
+		}
 		// The token requirement is recomputed from the plan itself (flag,
 		// reason, destructive steps/kind) - never trusted from the caller.
 		// The composed 'batch' sentinel kind is exempt from the kind check:

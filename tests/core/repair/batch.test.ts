@@ -362,6 +362,8 @@ describe('batch tracer: prepare -> execute (one plan, one memento) -> undoBatch'
 		expect(prepared.items[0]?.reason).toContain('batch-file-conflict');
 		expect(prepared.items[1]?.reason).toContain('batch-file-conflict');
 		expect(prepared.plan.steps).toHaveLength(1);
+		// The label comes from the surviving items only, not the conflicted kind.
+		expect(prepared.plan.reason.suggestionKind).toBe('add-reciprocal');
 
 		const result = await harness.service.executeBatch(prepared);
 		expect(result.ok).toBe(true);
@@ -409,6 +411,19 @@ describe('batch tracer: prepare -> execute (one plan, one memento) -> undoBatch'
 		expect(result.ok).toBe(false);
 		expect(harness.fixture.app.vault.getFileByPath('MOC - Notes.md')).toBeNull();
 		expect(harness.fixture.createCalls()).toBe(0);
+	});
+
+	it('refuses an empty composed plan instead of journaling an empty batch', async () => {
+		const harness = createHarness();
+		const prepared = await harness.service.prepareBatch([
+			inputFor(reciprocal('A.md', 'B.md'), 0.5),
+		]);
+		expect(prepared.plan.steps).toHaveLength(0);
+		const result = await harness.service.executeBatch(prepared);
+		expect(result.ok).toBe(false);
+		if (!result.ok) expect(result.error.kind).toBe('vault');
+		expect(harness.fixture.processCalls()).toBe(0);
+		expect(await harness.memento.load(prepared.plan.batchId)).toBeNull();
 	});
 
 	it('publishes the batch report through the existing repair-report event', async () => {
