@@ -541,8 +541,11 @@ describe('dashboard filters and row actions', () => {
 			state: 'partial',
 			files: [
 				{ path: 'notes/A.md', outcome: 'written' },
-				{ path: 'notes/B.md', outcome: 'conflict' },
-				{ path: 'notes/C.md', outcome: 'not-written' },
+				{ path: 'notes/B.md', outcome: 'restored' },
+				{ path: 'notes/C.md', outcome: 'rolled-back' },
+				{ path: 'notes/D.md', outcome: 'already-restored' },
+				{ path: 'notes/E.md', outcome: 'conflict' },
+				{ path: 'notes/F.md', outcome: 'not-written' },
 			],
 		};
 		harness.reports.dispatchEvent(new CustomEvent(BATCH_PROGRESS_EVENT, { detail: progress }));
@@ -551,10 +554,13 @@ describe('dashboard filters and row actions', () => {
 
 		const line = harness.container.querySelector('.sgh-dashboard-batch-state');
 		expect(line?.textContent).toContain('1 applied');
-		expect(line?.textContent).toContain('0 skipped');
+		// Restored-family outcomes (an undo!) are reported as restored, never failed.
+		expect(line?.textContent).toContain('3 restored');
 		expect(line?.textContent).toContain('2 failed');
-		expect(line?.textContent).toContain('0 pending');
-		expect(line?.textContent).toContain('applied');
+		expect(line?.textContent).toContain('partial');
+		// No fabricated skipped/pending counts: BatchReport does not carry them.
+		expect(line?.textContent).not.toContain('skipped');
+		expect(line?.textContent).not.toContain('pending');
 	});
 
 	it('treats a hostile query string as literal text with no markup created', () => {

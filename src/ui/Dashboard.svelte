@@ -144,16 +144,20 @@
 	}
 
 	// Per-item batch state counts projected from the last repair report's
-	// per-file outcomes: written files applied, the rest failed, none pending
-	// once a final report exists.
+	// per-file outcomes: written files applied; the restored family (an undo
+	// or rollback) reported as restored, never as failures; everything else
+	// failed. BatchReport carries no skipped/pending counts, so none are shown.
 	function batchCounts(files: readonly { outcome: FileOutcome }[]): string {
 		let applied = 0;
+		let restored = 0;
 		let failed = 0;
 		for (const file of files) {
 			if (file.outcome === 'written') applied += 1;
-			else failed += 1;
+			else if (file.outcome === 'restored' || file.outcome === 'rolled-back' || file.outcome === 'already-restored') {
+				restored += 1;
+			} else failed += 1;
 		}
-		return `${applied} applied, 0 skipped, ${failed} failed, 0 pending`;
+		return `${applied} applied, ${restored} restored, ${failed} failed`;
 	}
 
 	// --- Virtualized findings window -------------------------------------------------
