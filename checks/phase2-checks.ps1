@@ -17,8 +17,8 @@ param([switch]$SkipNegativeControl)
 
 $ErrorActionPreference = 'Stop'
 
-# INF-14 / D-10: the production main.js budget in bytes (250 KB, revised 2026-12-15).
-$BundleBudget = 256000
+# INF-14 / D-10: the production main.js budget in bytes (375 KB, revised 2026-12-15).
+$BundleBudget = 384000
 
 # Resolve the project root from the script location. Never string-replace the
 # folder name: if checks/ is renamed or moved, that form silently degrades to

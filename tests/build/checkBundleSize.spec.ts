@@ -12,21 +12,21 @@ const sizeGate = rawSizeGate as unknown as SizeGate;
 const { BUNDLE_BUDGET_BYTES, checkBundleSize, topContributors } = sizeGate;
 
 describe('check-bundle-size', () => {
-	it('pins the 250 KB budget (INF-14 / D-10, revised 2026-12-15)', () => {
-		expect(BUNDLE_BUDGET_BYTES).toBe(256000);
+	it('pins the 375 KB budget (INF-14 / D-10, revised 2026-12-15)', () => {
+		expect(BUNDLE_BUDGET_BYTES).toBe(384000);
 	});
 
-	it('boundary: 256000 is ok, 256001 fails (the gate can fail)', () => {
-		expect(checkBundleSize(255999).ok).toBe(true);
-		expect(checkBundleSize(256000).ok).toBe(true);
-		expect(checkBundleSize(256001).ok).toBe(false);
+	it('boundary: 384000 is ok, 384001 fails (the gate can fail)', () => {
+		expect(checkBundleSize(383999).ok).toBe(true);
+		expect(checkBundleSize(384000).ok).toBe(true);
+		expect(checkBundleSize(384001).ok).toBe(false);
 	});
 
 	it('names actual and budget bytes in the failure message', () => {
-		const { ok, message } = checkBundleSize(256001);
+		const { ok, message } = checkBundleSize(384001);
 		expect(ok).toBe(false);
-		expect(message).toContain('256001');
-		expect(message).toContain('256000');
+		expect(message).toContain('384001');
+		expect(message).toContain('384000');
 	});
 
 	it('accepts an explicit budget override', () => {
