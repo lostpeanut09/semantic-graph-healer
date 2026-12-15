@@ -448,4 +448,41 @@ describe('executor.recover', () => {
 		expect(fixture.content('A.md')).toBe(afterA);
 		expect(fixture.content('C.md')).toBe(beforeC);
 	});
+
+	it('undoes a crash-partial batch: applied files roll back, untouched ones already match', async () => {
+		const { fixture, executor, memento } = createHarness();
+		const beforeA = fixture.content('A.md');
+		const afterA = appendManagedLink(beforeA, 'B');
+		const beforeC = fixture.content('C.md');
+		await memento.prepare({
+			batchId: 'batch-partial-undo',
+			schemaVersion: MEMENTO_SCHEMA_VERSION,
+			createdAt: 1,
+			lastAccessedAt: 1,
+			state: 'prepared',
+			reason: { suggestionKind: 'add-reciprocal' },
+			files: [
+				mementoFileFor('A.md', beforeA, afterA),
+				mementoFileFor('C.md', beforeC, appendManagedLink(beforeC, 'B')),
+			],
+		});
+		// The crash landed after A was written; C was untouched.
+		await fixture.externalModify('A.md', afterA);
+		expect((await executor.recover()).ok).toBe(true);
+		expect(await memento.load('batch-partial-undo')).toMatchObject({ state: 'partial' });
+
+		const undone = await undoBatch('batch-partial-undo', { memento, vault: fixture.vault });
+
+		expect(undone.ok).toBe(true);
+		if (!undone.ok) return;
+		expect(fixture.content('A.md')).toBe(beforeA);
+		expect(fixture.content('C.md')).toBe(beforeC);
+		expect(undone.value.files).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ path: 'A.md', outcome: 'restored' }),
+				expect.objectContaining({ path: 'C.md', outcome: 'already-restored' }),
+			]),
+		);
+		expect(await memento.load('batch-partial-undo')).toMatchObject({ state: 'undone' });
+	});
 });

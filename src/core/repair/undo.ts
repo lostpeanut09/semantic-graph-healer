@@ -118,11 +118,13 @@ export interface UndoDeps {
 }
 
 /**
- * Atomically restores one applied batch: classify every file against its
- * before/after image, refuse all-or-none on any conflict, restore in reverse
- * order through the same verified write shape, and mark the batch `undone` only
- * after every restore verified. Enters no queue itself - `executor.undo` is the
- * single entry - and a second undo writes nothing.
+ * Atomically restores one applied (or crash-`partial`) batch: classify every
+ * file against its before/after image, refuse all-or-none on any conflict,
+ * restore in reverse order through the same verified write shape, and mark the
+ * batch `undone` only after every restore verified. A `partial` batch is
+ * undoable so a crash never strands the vault without a path back. Enters no
+ * queue itself - `executor.undo` is the single entry - and a second undo writes
+ * nothing.
  */
 export async function undoBatch(
 	batchId: string,
@@ -139,11 +141,11 @@ export async function undoBatch(
 			message: `batch ${batchId} is already undone; nothing was written`,
 		});
 	}
-	if (batch.state !== 'applied') {
+	if (batch.state !== 'applied' && batch.state !== 'partial') {
 		return err({
 			kind: 'not_applied',
 			batchId,
-			message: `batch ${batchId} is ${batch.state}, not applied - nothing to undo`,
+			message: `batch ${batchId} is ${batch.state}, not applied or partial - nothing to undo`,
 		});
 	}
 
