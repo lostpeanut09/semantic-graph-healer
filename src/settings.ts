@@ -17,6 +17,136 @@ import {
 
 export { DEFAULT_SETTINGS };
 
+type SettingsSection = 'ai' | 'diagnostics' | 'thresholds' | 'repair' | 'profile';
+
+interface SectionPatch {
+	section: SettingsSection;
+	values: Record<string, unknown>;
+}
+
+/**
+ * The plugin-like surface the profile helpers write through (injected so tests and the
+ * onboarding wiring drive the same code as the settings tab). `settings` is read for the
+ * parse fallback and reassigned to the parsed persisted object after every save.
+ */
+export interface SettingsProfileDeps {
+	settings?: PluginSettings;
+	loadData(): Promise<unknown>;
+	saveData(data: unknown): Promise<void>;
+}
+
+/** The three preset identities {@link applySettingsProfile} accepts (manual `custom` is not a preset). */
+export type SettingsProfilePreset = 'balanced' | 'privacy' | 'performance';
+
+const PROFILE_PRESETS: readonly SettingsProfilePreset[] = ['balanced', 'privacy', 'performance'];
+
+/** Control keys whose manual edit diverges from the active preset (VIW-08 override tracking). */
+const PROFILED_CONTROL_KEYS: ReadonlySet<string> = new Set([
+	'ai-enabled',
+	'ai-provider',
+	'worker-threshold',
+	'max-batch-size',
+	'persist-index',
+	'repair-tag-threshold',
+	'repair-tag-exclusions',
+]);
+
+/**
+ * The one merge-on-write cycle every settings save goes through: re-read the raw data.json,
+ * merge each section patch over its raw section, save ONCE, then re-parse so the in-memory
+ * settings follow what was actually persisted (a concurrent Sync change to any other field
+ * stays visible instead of being overwritten by the next save). Multi-section patches land
+ * atomically in this single cycle — a save can never interleave half a profile apply.
+ */
+async function persistSectionPatches(
+	deps: SettingsProfileDeps,
+	patches: SectionPatch[],
+	fallback: PluginSettings,
+): Promise<void> {
+	const raw: unknown = await deps.loadData();
+	const base = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+	const merged: Record<string, unknown> = { ...base };
+	for (const patch of patches) {
+		const rawSection = base[patch.section];
+		const baseSection =
+			rawSection && typeof rawSection === 'object' && !Array.isArray(rawSection)
+				? (rawSection as Record<string, unknown>)
+				: {};
+		merged[patch.section] = { ...baseSection, ...patch.values };
+	}
+	await deps.saveData(merged);
+	deps.settings = parseJsonSafe(merged, settingsSchema, fallback);
+}
+
+/** The parse fallback with the patches applied, for the (near-impossible) parse-failure path. */
+function settingsWithPatches(current: PluginSettings | undefined, patches: SectionPatch[]): PluginSettings {
+	const next: PluginSettings = structuredClone(current ?? DEFAULT_SETTINGS);
+	next.profile = next.profile ?? structuredClone(DEFAULT_SETTINGS.profile);
+	const sections = next as unknown as Record<string, Record<string, unknown>>;
+	for (const patch of patches) {
+		const section = sections[patch.section];
+		if (section) Object.assign(section, patch.values);
+	}
+	return next;
+}
+
+/**
+ * VIW-08 preset matrix over existing leaves (RESEARCH Q4): balanced restores every matrix
+ * leaf to its schema default; privacy guarantees only the AI kill-switch (enabled off,
+ * provider disabled); performance changes only the two routing thresholds. Profile identity
+ * (active + cleared overrides) rides along in the same atomic save. Secret references,
+ * endpoint/model strings, ignored pairs, learned weights, the export folder, and the
+ * onboarding flag are NEVER preset-written.
+ */
+function presetPatches(preset: SettingsProfilePreset): SectionPatch[] {
+	const patches: SectionPatch[] = [];
+	if (preset === 'balanced' || preset === 'privacy') {
+		patches.push({ section: 'ai', values: { enabled: false, provider: 'disabled' } });
+	}
+	if (preset === 'balanced') {
+		patches.push(
+			{ section: 'thresholds', values: { workerThreshold: 2000, maxBatchSize: 500, persistIndex: true } },
+			{
+				section: 'repair',
+				values: { tagPropagation: { threshold: 0.8, exclusions: [...DEFAULT_TAG_EXCLUSIONS] } },
+			},
+		);
+	}
+	if (preset === 'performance') {
+		patches.push({ section: 'thresholds', values: { workerThreshold: 500, maxBatchSize: 1000 } });
+	}
+	patches.push({ section: 'profile', values: { active: preset, overrides: [] as string[] } });
+	return patches;
+}
+
+/**
+ * Applies a named profile atomically: every preset leaf plus the profile identity lands in
+ * ONE load-merge-save-parse cycle, and overrides reset to []. An unknown preset writes
+ * nothing. Exported for the onboarding wizard (profile choice step).
+ */
+export async function applySettingsProfile(deps: SettingsProfileDeps, preset: SettingsProfilePreset): Promise<void> {
+	if (!PROFILE_PRESETS.includes(preset)) return;
+	const patches = presetPatches(preset);
+	await persistSectionPatches(deps, patches, settingsWithPatches(deps.settings, patches));
+}
+
+/** Persists only the onboarding-completion flag in one save. Exported for the wizard. */
+export async function markOnboardingCompleted(deps: SettingsProfileDeps, value: boolean): Promise<void> {
+	if (typeof value !== 'boolean') return;
+	const patches: SectionPatch[] = [{ section: 'profile', values: { onboardingCompleted: value } }];
+	await persistSectionPatches(deps, patches, settingsWithPatches(deps.settings, patches));
+}
+
+/**
+ * Persists only the export-folder leaf in one save (idempotent for the already-stored
+ * value). Path policy stays the export writer's job; this helper never sanitizes.
+ */
+export async function setProfileExportFolder(deps: SettingsProfileDeps, folder: string): Promise<void> {
+	if (typeof folder !== 'string') return;
+	const patches: SectionPatch[] = [{ section: 'profile', values: { exportFolder: folder } }];
+	await persistSectionPatches(deps, patches, settingsWithPatches(deps.settings, patches));
+}
+
 /**
  * Declarative settings tab (API 1.13+): the controls read and write plugin settings through
  * getControlValue/setControlValue, and each save merges into the raw data.json so unknown
@@ -320,33 +450,32 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 		const next: PluginSettings = structuredClone(current);
 		// A settings object parsed before the profile section existed still gets profile leaves.
 		next.profile = next.profile ?? structuredClone(DEFAULT_SETTINGS.profile);
-		// The one field this control changes: only it is merged into the raw data.json, so
-		// a concurrent Sync change to the same section (or any other) is never clobbered.
-		let patch: { section: 'ai' | 'diagnostics' | 'thresholds' | 'repair' | 'profile'; values: Record<string, unknown> } | null =
-			null;
+		// The section patch(es) this control changes: only these leaves are merged into the raw
+		// data.json, so a concurrent Sync change to any other field is never clobbered.
+		let patches: SectionPatch[] = [];
 		switch (key) {
 			case 'ai-enabled':
 				if (typeof value !== 'boolean') return;
 				next.ai.enabled = value;
-				patch = { section: 'ai', values: { enabled: value } };
+				patches.push({ section: 'ai', values: { enabled: value } });
 				break;
 			case 'ai-provider': {
 				if (typeof value !== 'string') return;
 				const prov = AI_PROVIDERS.find((p) => p === value);
 				if (!prov) return;
 				next.ai.provider = prov;
-				patch = { section: 'ai', values: { provider: prov } };
+				patches.push({ section: 'ai', values: { provider: prov } });
 				break;
 			}
 			case 'ai-endpoint':
 				if (typeof value !== 'string') return;
 				next.ai.endpoint = value;
-				patch = { section: 'ai', values: { endpoint: value } };
+				patches.push({ section: 'ai', values: { endpoint: value } });
 				break;
 			case 'ai-model':
 				if (typeof value !== 'string') return;
 				next.ai.model = value;
-				patch = { section: 'ai', values: { model: value } };
+				patches.push({ section: 'ai', values: { model: value } });
 				break;
 			case 'ai-secret': {
 				// SecretComponent.onChange yields the secret NAME, never the value: persist the
@@ -363,7 +492,7 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 				} else {
 					next.ai.apiKeySecretId = entered;
 				}
-				patch = { section: 'ai', values: { apiKeySecretId: next.ai.apiKeySecretId } };
+				patches.push({ section: 'ai', values: { apiKeySecretId: next.ai.apiKeySecretId } });
 				break;
 			}
 			case 'worker-threshold': {
@@ -371,19 +500,19 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 				// scheduling math - only a finite, non-negative number is accepted, rounded.
 				if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return;
 				next.thresholds.workerThreshold = Math.round(value);
-				patch = { section: 'thresholds', values: { workerThreshold: next.thresholds.workerThreshold } };
+				patches.push({ section: 'thresholds', values: { workerThreshold: next.thresholds.workerThreshold } });
 				break;
 			}
 			case 'max-batch-size': {
 				if (typeof value !== 'number' || !Number.isFinite(value)) return;
 				next.thresholds.maxBatchSize = Math.min(2000, Math.max(1, Math.round(value)));
-				patch = { section: 'thresholds', values: { maxBatchSize: next.thresholds.maxBatchSize } };
+				patches.push({ section: 'thresholds', values: { maxBatchSize: next.thresholds.maxBatchSize } });
 				break;
 			}
 			case 'persist-index':
 				if (typeof value !== 'boolean') return;
 				next.thresholds.persistIndex = value;
-				patch = { section: 'thresholds', values: { persistIndex: value } };
+				patches.push({ section: 'thresholds', values: { persistIndex: value } });
 				break;
 			case 'repair-ignored-pairs': {
 				// The control hands back persisted or legacy shapes: one canonicalizer
@@ -396,7 +525,7 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 				if (dropped > 0) {
 					new Notice(`Ignore list is full: dropped ${dropped} oldest pair(s)`);
 				}
-				patch = { section: 'repair', values: { ignoredPairs: next.repair.ignoredPairs } };
+				patches.push({ section: 'repair', values: { ignoredPairs: next.repair.ignoredPairs } });
 				break;
 			}
 			case 'repair-learned-weights': {
@@ -405,7 +534,7 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 				// into the re-read raw data.json below, never a whole-object save.
 				if (typeof value !== 'object' || value === null || Array.isArray(value)) return;
 				next.repair.learnedWeights = canonicalizeLearnedWeights(value);
-				patch = { section: 'repair', values: { learnedWeights: next.repair.learnedWeights } };
+				patches.push({ section: 'repair', values: { learnedWeights: next.repair.learnedWeights } });
 				break;
 			}
 			case 'repair-tag-threshold': {
@@ -415,7 +544,7 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 				const threshold = Math.min(1, Math.max(0, value));
 				const exclusions = next.repair.tagPropagation?.exclusions ?? [...DEFAULT_TAG_EXCLUSIONS];
 				next.repair.tagPropagation = { threshold, exclusions: [...exclusions] };
-				patch = { section: 'repair', values: { tagPropagation: next.repair.tagPropagation } };
+				patches.push({ section: 'repair', values: { tagPropagation: next.repair.tagPropagation } });
 				break;
 			}
 			case 'repair-tag-exclusions': {
@@ -432,38 +561,43 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 				}
 				const threshold = next.repair.tagPropagation?.threshold ?? 0.8;
 				next.repair.tagPropagation = { threshold, exclusions };
-				patch = { section: 'repair', values: { tagPropagation: next.repair.tagPropagation } };
+				patches.push({ section: 'repair', values: { tagPropagation: next.repair.tagPropagation } });
 				break;
 			}
 			case 'profile-active': {
 				if (typeof value !== 'string') return;
 				const profileId = PROFILE_IDS.find((p) => p === value);
 				if (!profileId) return;
-				next.profile.active = profileId;
-				patch = { section: 'profile', values: { active: profileId } };
-				break;
+				if (profileId === 'custom') {
+					// Choosing Custom records identity only; preset leaves are untouched.
+					next.profile.active = 'custom';
+					patches.push({ section: 'profile', values: { active: 'custom' } });
+					break;
+				}
+				// Choosing a preset applies it atomically (one load-merge-save-parse cycle).
+				await applySettingsProfile(this.plugin as unknown as SettingsProfileDeps, profileId);
+				return;
 			}
 			case 'export-folder':
 				if (typeof value !== 'string') return;
 				next.profile.exportFolder = value;
-				patch = { section: 'profile', values: { exportFolder: value } };
+				patches.push({ section: 'profile', values: { exportFolder: value } });
 				break;
 			default:
 				// An unhandled key must not rewrite data.json.
 				return;
 		}
-		if (patch === null) return;
-		const raw: unknown = await this.plugin.loadData();
-		const base = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
-		const rawSection = base[patch.section];
-		const baseSection =
-			rawSection && typeof rawSection === 'object' && !Array.isArray(rawSection)
-				? (rawSection as Record<string, unknown>)
-				: {};
-		const merged = { ...base, [patch.section]: { ...baseSection, ...patch.values } };
-		await this.plugin.saveData(merged);
-		// In-memory follows what was actually persisted: a concurrent external change to
-		// any other field is visible instead of being overwritten by the next save.
-		this.plugin.settings = parseJsonSafe(merged, settingsSchema, next);
+		if (patches.length === 0) return;
+		// VIW-08: a manual edit of a profiled control diverges from the active preset: record the
+		// control key in profile.overrides (deduplicated) and flip active to 'custom' in the SAME
+		// save. Non-profiled keys (secret, endpoint/model, ignore pairs, learned weights, export
+		// folder, the profile dropdown itself) never trigger this.
+		if (PROFILED_CONTROL_KEYS.has(key)) {
+			const overrides = [...new Set([...(next.profile.overrides ?? []), key])];
+			next.profile.active = 'custom';
+			next.profile.overrides = overrides;
+			patches.push({ section: 'profile', values: { active: 'custom', overrides } });
+		}
+		await persistSectionPatches(this.plugin as unknown as SettingsProfileDeps, patches, next);
 	}
 }
