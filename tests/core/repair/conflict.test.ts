@@ -586,6 +586,50 @@ describe('planConflictResolution', () => {
 		expect(planned.error.kind).toBe('pre_state_mismatch');
 	});
 
+	it('rejects a loser that is not one of the ranked candidates', async () => {
+		const payload = { note: 'A.md', key: 'up', values: ['[[B]]', '[[C]]'] };
+		const { deps } = conflictHarness(
+			{ 'A.md': '---\nup:\n  - "[[B]]"\n  - "[[C]]"\n---\n' },
+			{
+				'A.md': [
+					edge({ source: 'A.md', target: 'B.md', linktext: '[[B]]', provenanceKey: 'up', confidence: 1 }),
+					edge({ source: 'A.md', target: 'C.md', linktext: '[[C]]', provenanceKey: 'up', confidence: 0.9 }),
+				],
+			},
+		);
+		const winner = topCandidate(payload, deps.edges);
+
+		const planned = await planConflictResolution(
+			payload,
+			{ winner, loser: candidate('explicit', 1, '[[Z]]') },
+			deps,
+		);
+
+		expect(planned.ok).toBe(false);
+		if (planned.ok) return;
+		expect(planned.error.kind).toBe('pre_state_mismatch');
+	});
+
+	it('rejects a loser equal to the winner instead of removing the winner', async () => {
+		const payload = { note: 'A.md', key: 'up', values: ['[[B]]', '[[C]]'] };
+		const { deps } = conflictHarness(
+			{ 'A.md': '---\nup:\n  - "[[B]]"\n  - "[[C]]"\n---\n' },
+			{
+				'A.md': [
+					edge({ source: 'A.md', target: 'B.md', linktext: '[[B]]', provenanceKey: 'up', confidence: 1 }),
+					edge({ source: 'A.md', target: 'C.md', linktext: '[[C]]', provenanceKey: 'up', confidence: 0.9 }),
+				],
+			},
+		);
+		const winner = topCandidate(payload, deps.edges);
+
+		const planned = await planConflictResolution(payload, { winner, loser: winner }, deps);
+
+		expect(planned.ok).toBe(false);
+		if (planned.ok) return;
+		expect(planned.error.kind).toBe('pre_state_mismatch');
+	});
+
 	it('registers the resolve-conflict planner: without a chosen winner it demands confirmation', async () => {
 		const payload = { note: 'A.md', key: 'up', values: ['[[B]]'] };
 		const { deps } = conflictHarness(

@@ -478,6 +478,26 @@ export async function planConflictResolution(
 			message: 'a conflict needs two candidates; there is nothing to resolve against',
 		});
 	}
+	if (choice.loser !== undefined) {
+		// An explicit loser must be a ranked candidate and must differ from the winner:
+		// a loser equal to the winner would rewrite the winner's value to itself and
+		// then remove it, the opposite of the user's choice.
+		const loserIndex = ordered.findIndex((entry) => sameCandidate(entry, choice.loser));
+		if (loserIndex === -1) {
+			return err({
+				kind: 'pre_state_mismatch',
+				path: conflict.note,
+				message: 'the chosen loser is not one of the conflict candidates',
+			});
+		}
+		if (loserIndex === winnerIndex) {
+			return err({
+				kind: 'pre_state_mismatch',
+				path: conflict.note,
+				message: 'the winner and the loser must be different candidates',
+			});
+		}
+	}
 	const step = conflictStep(conflict, winner, loser);
 	if (!step.ok) return step;
 	const preState = await checkStepPreState(step.value, deps.vault);
