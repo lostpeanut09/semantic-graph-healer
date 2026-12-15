@@ -154,6 +154,39 @@ describe('SemanticGraphHealerPlugin', () => {
 		});
 	});
 
+	describe('learned weight writes', () => {
+		it('serializes concurrent records so no increment is lost', async () => {
+			const app = App.createConfigured__({ files: {} });
+			const plugin = new SemanticGraphHealerPlugin(app, createManifest());
+			type DataPlugin = Plugin & { data__: unknown };
+			(plugin as unknown as DataPlugin).data__ = {};
+			await plugin.onload();
+			const saves: { release: () => void }[] = [];
+			const host = plugin as unknown as Record<string, unknown>;
+			host['saveData'] = async (data: unknown) => {
+				await new Promise<void>((resolve) => saves.push({ release: resolve }));
+				(plugin as unknown as DataPlugin).data__ = data;
+			};
+			host['loadData'] = async () => (plugin as unknown as DataPlugin).data__;
+			const record = (
+				plugin as unknown as {
+					recordLearnedWeight(kind: string, direction: string): Promise<void>;
+				}
+			).recordLearnedWeight.bind(plugin);
+			const first = record('add-reciprocal', 'accepted');
+			const second = record('add-reciprocal', 'accepted');
+			for (let i = 0; i < 20; i += 1) {
+				await new Promise((resolve) => setTimeout(resolve, 0));
+				saves.shift()?.release();
+			}
+			await Promise.all([first, second]);
+			const persisted = (plugin as unknown as DataPlugin).data__ as {
+				repair: { learnedWeights: Record<string, number> };
+			};
+			expect(persisted.repair.learnedWeights['add-reciprocal']).toBeCloseTo(1.21);
+		});
+	});
+
 	describe('lifecycle ordering', () => {
 		it('registers every event inside onLayoutReady', async () => {
 			const app = App.createConfigured__({ files: {} });

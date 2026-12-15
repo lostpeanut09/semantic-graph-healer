@@ -134,6 +134,9 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 	// The note count captured at pipeline setup: the first published state still has
 	// progress.total 0, so the one-time worker Notice must not read it from there.
 	private workerModeNoteCount = 0;
+	// Serializes learned-weight read-modify-write cycles (WR-06): concurrent
+	// records must never share a stale base and lose an increment.
+	private learningWriteChain: Promise<void> = Promise.resolve();
 
 	override async onload() {
 		this.settings = await this.readSettings();
@@ -598,7 +601,16 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 	 * the identical sync-clobber discipline as {@link ignorePair} - so a
 	 * concurrent edit to any other section survives a learning write.
 	 */
-	private async recordLearnedWeight(kind: SuggestionKind, direction: LearningDirection): Promise<void> {
+	private recordLearnedWeight(kind: SuggestionKind, direction: LearningDirection): Promise<void> {
+		const run = this.learningWriteChain.then(() => this.writeLearnedWeight(kind, direction));
+		this.learningWriteChain = run.then(
+			() => undefined,
+			() => undefined,
+		);
+		return run;
+	}
+
+	private async writeLearnedWeight(kind: SuggestionKind, direction: LearningDirection): Promise<void> {
 		const raw: unknown = await this.loadData();
 		const base =
 			raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
