@@ -135,4 +135,20 @@
 .sgh-reasoning-consensus {
 	padding: 0.25em 0;
 }
+.sgh-analysis-truncated {
+	padding: 0.25em 0;
+}
+.sgh-analysis-table {
+	border-collapse: collapse;
+	width: 100%;
+}
+.sgh-analysis-table th,
+.sgh-analysis-table td {
+	padding: 0.25em 0.5em;
+	text-align: left;
+}
+.sgh-analysis-table th button {
+	min-height: 44px;
+	min-width: 44px;
+}
 

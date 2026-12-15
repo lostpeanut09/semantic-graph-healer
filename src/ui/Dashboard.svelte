@@ -4,6 +4,7 @@
 	import type { Finding } from '../core/detection/types';
 	import type { DashboardStore } from './dashboardStore.svelte';
 	import { DETECTOR_FILTER_OPTIONS, type DashboardFilters } from './filters';
+	import AnalysisTable from './AnalysisTable.svelte';
 	import FindingRow from './FindingRow.svelte';
 	import ReasoningShell from './ReasoningShell.svelte';
 	import { NULL_RATIONALE_SUPPLIER, type RationaleSupplier } from './graphDetail';
@@ -34,8 +35,9 @@
 
 	// --- Dashboard tabs ------------------------------------------------------------------
 	// Findings is the default tab; the reasoning tab shows the selected finding
-	// through the injected supplier. The analysis tab joins in its own task.
-	let activeTab = $state<'findings' | 'reasoning'>('findings');
+	// through the injected supplier; the analysis tab is a read-only projection
+	// of the store report's metrics.
+	let activeTab = $state<'findings' | 'analysis' | 'reasoning'>('findings');
 	let selectedFinding = $state<Finding | null>(null);
 	const selectedRationale = $derived(
 		selectedFinding === null ? null : rationaleSupplier(selectedFinding.id),
@@ -45,6 +47,13 @@
 		selectedFinding = finding;
 		activeTab = 'reasoning';
 	}
+
+	// Truncation derivation: the dashboard event carries no transport flag, so
+	// completeness is stated from the counts themselves - the metric list is
+	// truncated exactly when it is shorter than the graph's note count.
+	const analysisMetrics = $derived(store.report?.metrics ?? []);
+	const analysisTotalNotes = $derived(store.report?.graph.nodes ?? 0);
+	const analysisTruncated = $derived(analysisMetrics.length < analysisTotalNotes);
 
 	// Health axes render as percent text, never color-only.
 	function percent(value: number): string {
@@ -334,6 +343,16 @@
 		<button
 			type="button"
 			class="sgh-dashboard-tab"
+			data-tab="analysis"
+			role="tab"
+			aria-selected={activeTab === 'analysis'}
+			onclick={() => {
+				activeTab = 'analysis';
+			}}>Analysis table</button
+		>
+		<button
+			type="button"
+			class="sgh-dashboard-tab"
 			data-tab="reasoning"
 			role="tab"
 			aria-selected={activeTab === 'reasoning'}
@@ -377,6 +396,14 @@
 					{/each}
 				</div>
 			</div>
+		</div>
+	{:else if activeTab === 'analysis'}
+		<div role="tabpanel" aria-label="Analysis table">
+			<AnalysisTable
+				metrics={analysisMetrics}
+				truncatedMetrics={analysisTruncated}
+				totalNotes={analysisTotalNotes}
+			/>
 		</div>
 	{:else}
 		<div role="tabpanel" aria-label="Reasoning">
