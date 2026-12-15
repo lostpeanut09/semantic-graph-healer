@@ -158,6 +158,39 @@ describe('onboarding wizard component', () => {
 		expect(onFinish).toHaveBeenCalledTimes(1);
 	});
 
+	it('preselects the current custom profile instead of silently falling back to balanced', () => {
+		const { container, onFinish } = mountOnboarding({ initialProfile: 'custom' });
+		clickByText(container, 'Next');
+		expect(stepTitle(container)).toBe('Profile choice');
+		const customRadio = container.querySelector<HTMLInputElement>('input[type="radio"][value="custom"]');
+		expect(customRadio).not.toBeNull();
+		expect(customRadio?.checked).toBe(true);
+		const balancedRadio = container.querySelector<HTMLInputElement>('input[type="radio"][value="balanced"]');
+		expect(balancedRadio?.checked).toBe(false);
+		expect(container.textContent).toContain('Custom (current)');
+
+		clickByText(container, 'Next');
+		clickByText(container, 'Next');
+		clickByText(container, 'Next');
+		expect(container.querySelector('.sgh-onboarding-summary-profile')?.textContent).toBe('custom');
+		clickByText(container, 'Finish');
+		expect(onFinish).toHaveBeenCalledTimes(1);
+		// An unedited Finish carries the custom identity: no preset is applied.
+		expect(onFinish.mock.calls[0]?.[0]?.profile).toBe('custom');
+	});
+
+	it('still lets a preset radio replace a preselected custom profile', () => {
+		const { container, onFinish } = mountOnboarding({ initialProfile: 'custom' });
+		clickByText(container, 'Next');
+		container.querySelector<HTMLInputElement>('input[type="radio"][value="privacy"]')?.click();
+		flushSync();
+		clickByText(container, 'Next');
+		clickByText(container, 'Next');
+		clickByText(container, 'Next');
+		clickByText(container, 'Finish');
+		expect(onFinish.mock.calls[0]?.[0]?.profile).toBe('privacy');
+	});
+
 	it('skip settles exactly once with no finished payload', () => {
 		const { container, onFinish, onSkip } = mountOnboarding();
 		clickByText(container, 'Skip');

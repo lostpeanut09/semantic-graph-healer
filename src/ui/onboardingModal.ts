@@ -21,13 +21,17 @@ export interface OnboardingData {
 
 /** The payload a finished wizard carries to the persistence seam. */
 export interface OnboardingFinishPayload {
-	readonly profile: SettingsProfilePreset;
+	readonly profile: SettingsProfilePreset | 'custom';
 	readonly exportFolder: string;
 }
 
 /** The wizard outcome: a finished payload, or a plain skip with no payload. */
 export type OnboardingDecision =
-	| { readonly decision: 'finished'; readonly profile: SettingsProfilePreset; readonly exportFolder: string }
+	| {
+			readonly decision: 'finished';
+			readonly profile: SettingsProfilePreset | 'custom';
+			readonly exportFolder: string;
+	  }
 	| { readonly decision: 'skipped' };
 
 /** The persistence surface the finished/skipped decision writes through. */

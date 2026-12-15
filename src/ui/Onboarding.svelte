@@ -27,7 +27,14 @@
 	];
 	const DEFAULT_FOLDER = 'Semantic Graph Healer/exports';
 
-	function initialChoice(): SettingsProfilePreset {
+	// A persisted 'custom' active profile is shown honestly as its own
+	// preselected choice: an unedited Finish then carries the custom identity
+	// (no preset leaves overwritten), never a silent fallback to balanced.
+	type ProfileChoice = SettingsProfilePreset | 'custom';
+	const isCustom = initialProfile === 'custom';
+
+	function initialChoice(): ProfileChoice {
+		if (isCustom) return 'custom';
 		return PROFILE_OPTIONS.some((option) => option.id === initialProfile)
 			? (initialProfile as SettingsProfilePreset)
 			: 'balanced';
@@ -35,7 +42,7 @@
 
 	let step = $state(0);
 	// svelte-ignore state_referenced_locally -- one-shot wizard: props are fixed at mount, so seeding local state from them is intended.
-	let chosenProfile = $state<SettingsProfilePreset>(initialChoice());
+	let chosenProfile = $state<ProfileChoice>(initialChoice());
 	// svelte-ignore state_referenced_locally -- one-shot wizard: props are fixed at mount, so seeding local state from them is intended.
 	let folder = $state(exportFolder.trim() ? exportFolder : DEFAULT_FOLDER);
 	let done = false;
@@ -72,6 +79,20 @@
 		</p>
 	{:else if step === 1}
 		<div class="sgh-onboarding-profiles">
+			{#if isCustom}
+				<label class="sgh-onboarding-profile-option">
+					<input
+						type="radio"
+						name="onboarding-profile"
+						value="custom"
+						checked={chosenProfile === 'custom'}
+						onchange={() => {
+							chosenProfile = 'custom';
+						}}
+					/>
+					Custom (current)
+				</label>
+			{/if}
 			{#each PROFILE_OPTIONS as option}
 				<label class="sgh-onboarding-profile-option">
 					<input
