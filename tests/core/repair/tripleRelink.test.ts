@@ -173,6 +173,26 @@ describe('planTripleRelink', () => {
 		]);
 	});
 
+	it('flags the interpretations that remove or retarget content as destructive', async () => {
+		const chain = await planTripleRelink(SUGGESTION, harness().deps);
+		expect(chain.ok).toBe(true);
+		if (!chain.ok) return;
+		expect(chain.value.reason.destructive).toBe(true);
+
+		const addOnly = await planTripleRelink(SUGGESTION, harness(BODY_FILES).deps);
+		expect(addOnly.ok).toBe(true);
+		if (!addOnly.ok) return;
+		expect(addOnly.value.reason.destructive).toBe(false);
+
+		const replace = await planTripleRelink(SUGGESTION, {
+			...harness(BODY_FILES).deps,
+			removeDirect: true,
+		});
+		expect(replace.ok).toBe(true);
+		if (!replace.ok) return;
+		expect(replace.value.reason.destructive).toBe(true);
+	});
+
 	it('mints a fresh batch id for two identical plans, so no journal record is overwritten', async () => {
 		const { deps } = harness();
 		const one = await planTripleRelink(SUGGESTION, deps);
