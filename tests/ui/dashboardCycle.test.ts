@@ -12,9 +12,8 @@ import SemanticGraphHealerPlugin, {
 	type DashboardExportDeps,
 } from '../../src/main';
 import {
-	applySettingsProfile,
+	applyOnboardingFinish,
 	markOnboardingCompleted,
-	setProfileExportFolder,
 	type SettingsProfileDeps,
 } from '../../src/settings';
 import { DEFAULT_SETTINGS, parseJsonSafe, settingsSchema } from '../../src/types';
@@ -421,13 +420,9 @@ describe('dashboard cycle', () => {
 			await persistOnboardingDecision(
 				decision,
 				{
-					applyProfile: async (profile) => {
-						order.push(`apply:${profile}`);
-						await applySettingsProfile(storeDeps, profile);
-					},
-					setExportFolder: async (folder) => {
-						order.push(`folder:${folder}`);
-						await setProfileExportFolder(storeDeps, folder);
+					finish: async (profile, folder, markCompleted) => {
+						order.push(`finish:${profile}:${folder}:${String(markCompleted)}`);
+						await applyOnboardingFinish(storeDeps, profile, folder, markCompleted);
 					},
 					completeOnboarding: async () => {
 						order.push('complete');
@@ -437,7 +432,7 @@ describe('dashboard cycle', () => {
 				true,
 			);
 			// Scalar assertion on purpose: vitest's multi-line array diff is not parseable TAP.
-			expect(order.join(',')).toBe('apply:privacy,folder:Edited/Exports,complete');
+			expect(order.join(',')).toBe('finish:privacy:Edited/Exports:true');
 			expect(storeDeps.settings?.profile.active).toBe('privacy');
 			expect(storeDeps.settings?.profile.exportFolder).toBe('Edited/Exports');
 			expect(storeDeps.settings?.profile.onboardingCompleted).toBe(true);
