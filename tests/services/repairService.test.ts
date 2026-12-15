@@ -96,7 +96,6 @@ interface HarnessOptions {
 	plannerSnapshot?: () => PlannerSnapshot | undefined;
 	tagSettings?: () => { threshold: number; exclusions: readonly string[] };
 	plannerValidators?: readonly RepairValidator[];
-	validatorTimeoutMs?: number;
 }
 
 function createHarness(options: HarnessOptions = {}) {
@@ -150,9 +149,6 @@ function createHarness(options: HarnessOptions = {}) {
 		...(options.plannerValidators === undefined
 			? {}
 			: { plannerValidators: options.plannerValidators }),
-		...(options.validatorTimeoutMs === undefined
-			? {}
-			: { validatorTimeoutMs: options.validatorTimeoutMs }),
 		...(options.plannerSnapshot === undefined ? {} : { plannerSnapshot: options.plannerSnapshot }),
 		...(options.tagSettings === undefined ? {} : { tagSettings: options.tagSettings }),
 	});
@@ -483,17 +479,16 @@ describe('RepairService', () => {
 			expect(harness.fixture.processCalls()).toBe(0);
 		});
 
-		it('times out a slow validator only when a timeout budget is injected', async () => {
+		it('awaits a slow validator directly (no timeout race until Phase 10)', async () => {
 			const slow: RepairValidator = {
 				validate: async () => {
-					await new Promise((resolve) => window.setTimeout(resolve, 60));
+					await new Promise((resolve) => window.setTimeout(resolve, 20));
 					return { ok: true };
 				},
 			};
-			const harness = createHarness({ plannerValidators: [slow], validatorTimeoutMs: 10 });
+			const harness = createHarness({ plannerValidators: [slow] });
 			const reviewed = await harness.service.review(reciprocalSuggestion());
-			expect(reviewed.ok).toBe(false);
-			if (!reviewed.ok) expect(reviewed.error.message).toContain('timed out');
+			expect(reviewed.ok).toBe(true);
 		});
 	});
 });

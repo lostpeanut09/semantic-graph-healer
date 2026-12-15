@@ -402,6 +402,8 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 			now: () => Date.now(),
 			log: (message) => this.logger.debug(message),
 		});
+		// No plannerValidators are wired until the AI phase lands its first
+		// validator (with its timeout budget); the seam is a no-op meanwhile.
 		this.repairService = new RepairService({
 			executor,
 			planner: (suggestion, deps) => {

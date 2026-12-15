@@ -148,12 +148,8 @@ export interface RepairServiceDeps {
 	 * weights only ever reach the batch gate's effective confidence.
 	 */
 	readonly learning?: LearningPort;
-	/**
-	 * Validator timeout budget in milliseconds. Phase 10 owns finite timeout
-	 * budgets (AIS-19); this seam defaults to NO race-timeout (undefined) rather
-	 * than inventing a budget here. When set, a slow validator rejects its item.
-	 */
-	readonly validatorTimeoutMs?: number;
+	// No validator timeout budget before Phase 10 wires its first validator:
+	// the seam runs validators directly (see runValidators).
 }
 
 /** Why a pair could not be ignored: the canonicalizer's rejection or a failed settings write. */
@@ -405,8 +401,10 @@ export class RepairService extends EventTarget {
 
 	/**
 	 * Runs the kind-matching validators over one planned suggestion. A
-	 * rejection - including a throwing or (when a budget is injected) timed-out
-	 * validator - is a verdict, never an exception escaping this boundary.
+	 * rejection - including a throwing validator - is a verdict, never an
+	 * exception escaping this boundary. No timeout race exists yet: Phase 10
+	 * owns budgets when it wires its first validator (production wiring
+	 * supplies no validators today, so this loop is a no-op there).
 	 */
 	private async runValidators(
 		suggestion: Suggestion,
@@ -417,10 +415,7 @@ export class RepairService extends EventTarget {
 				continue;
 			}
 			try {
-				const verdict =
-					this.deps.validatorTimeoutMs === undefined
-						? await validator.validate(suggestion, plan)
-						: await this.withValidatorTimeout(validator, suggestion, plan);
+				const verdict = await validator.validate(suggestion, plan);
 				if (!verdict.ok) return verdict;
 			} catch (cause) {
 				const message = cause instanceof Error ? cause.message : String(cause);
@@ -428,29 +423,6 @@ export class RepairService extends EventTarget {
 			}
 		}
 		return { ok: true };
-	}
-
-	/** One validator call raced against the injected budget; a timeout is a rejection verdict. */
-	private async withValidatorTimeout(
-		validator: RepairValidator,
-		suggestion: Suggestion,
-		plan: RepairPlan,
-	): Promise<{ ok: true } | { ok: false; reason: string }> {
-		const budget = this.deps.validatorTimeoutMs as number;
-		let timer: number | undefined;
-		try {
-			return await Promise.race([
-				validator.validate(suggestion, plan),
-				new Promise<{ ok: false; reason: string }>((resolve) => {
-					timer = window.setTimeout(
-						() => resolve({ ok: false, reason: `validator timed out after ${budget}ms` }),
-						budget,
-					);
-				}),
-			]);
-		} finally {
-			if (timer !== undefined) window.clearTimeout(timer);
-		}
 	}
 
 	/** The typed planner error as an item reason: kind first, message when present. */
