@@ -4,6 +4,17 @@ import type { NoteFacts } from '../../../src/model/noteFacts';
 import { effectiveConfidence } from '../../../src/core/repair/batch';
 import { planForSuggestion, type PlannerDeps } from '../../../src/core/repair/planner';
 import type { Suggestion } from '../../../src/core/detection/types';
+import { SerialQueue } from '../../../src/infra/serialQueue';
+import { RepairExecutor } from '../../../src/core/repair/executor';
+import {
+	InMemoryMemento,
+	SessionHistory,
+} from '../../../src/services/repairService';
+import { createDetectionContext } from '../../../src/core/detection/context';
+import { tagPropagation } from '../../../src/core/detection/detectors/tagPropagation';
+import { createGraphView } from '../../../src/core/detection/graphView';
+import { applyDelta, createAnalysisState } from '../../../src/workers/analysisCore';
+import { createRepairVault } from '../../fixtures/repairVault';
 
 /** One note's facts: merged tags and frontmatter tags are set independently (body vs frontmatter pin). */
 function facts(
@@ -302,5 +313,107 @@ describe('propagate-tags batch gate confidence', () => {
 		expect(effective.value).toBeCloseTo(0.8);
 		expect(effective.source).toContain('planner');
 		expect(effective.destructive).toBe(false);
+	});
+});
+
+describe('emitted suggestion consumer proof (B-04-1)', () => {
+	it('plans and executes a detector-emitted propagate-tags suggestion end to end', async () => {
+		const children = ['C1.md', 'C2.md', 'C3.md', 'C4.md', 'C5.md'];
+		const state = createAnalysisState();
+		applyDelta(state, {
+			upserts: [
+				{ path: 'P.md', edges: [] },
+				...children.map((child) => ({ path: child, edges: [upEdge(child, 'P.md')] })),
+			],
+			deletes: [],
+		});
+		const notes = new Map<string, NoteFacts>([
+			['P.md', facts('P.md', ['chemistry'], ['chemistry'])],
+			...children.map(
+				(child) =>
+					[
+						child,
+						facts(
+							child,
+							child === 'C5.md' ? [] : ['chemistry'],
+							child === 'C5.md' ? [] : ['chemistry'],
+						),
+					] as const,
+			),
+		]);
+		const findings = tagPropagation.detect(
+			createDetectionContext({ graph: createGraphView(state), notes, now: 1 }),
+		);
+		expect(findings).toHaveLength(1);
+		const emitted = findings[0]?.suggestion;
+		expect(emitted?.kind).toBe('propagate-tags');
+		if (emitted === undefined) return;
+		const planned = await planForSuggestion(emitted, {}, depsFor());
+		expect(planned.ok).toBe(true);
+		if (!planned.ok) return;
+		expect(planned.value.steps).toEqual([
+			{ kind: 'frontmatter-tag-insert', file: 'C5.md', tag: 'chemistry' },
+		]);
+
+		const fixture = createRepairVault({
+			files: {
+				'P.md': '---\ntags:\n  - chemistry\n---\n# P\n',
+				...Object.fromEntries(
+					children.map((child) => [
+						child,
+						child === 'C5.md' ? '---\ntags: [hub]\n---\n# C5\n' : '# child\n',
+					]),
+				),
+			},
+		});
+		const executor = new RepairExecutor({
+			queue: new SerialQueue(),
+			memento: new InMemoryMemento(),
+			history: new SessionHistory(),
+			vault: fixture.vault,
+			now: () => 42,
+		});
+		const executed = await executor.execute(planned.value);
+		expect(executed.ok).toBe(true);
+		expect(fixture.content('C5.md')).toBe('---\ntags: [hub, chemistry]\n---\n# C5\n');
+		expect(fixture.content('C1.md')).toBe('# child\n');
+	});
+
+	it('refuses a detector-emitted body-tag candidate at planner re-validation', async () => {
+		const children = ['C1.md', 'C2.md', 'C3.md', 'C4.md', 'C5.md'];
+		const state = createAnalysisState();
+		applyDelta(state, {
+			upserts: [
+				{ path: 'P.md', edges: [] },
+				...children.map((child) => ({ path: child, edges: [upEdge(child, 'P.md')] })),
+			],
+			deletes: [],
+		});
+		const notes = new Map<string, NoteFacts>([
+			['P.md', facts('P.md', ['chemistry'], [])],
+			...children.map(
+				(child) =>
+					[
+						child,
+						facts(
+							child,
+							child === 'C5.md' ? [] : ['chemistry'],
+							child === 'C5.md' ? [] : ['chemistry'],
+						),
+					] as const,
+			),
+		]);
+		const findings = tagPropagation.detect(
+			createDetectionContext({ graph: createGraphView(state), notes, now: 1 }),
+		);
+		expect(findings).toHaveLength(1);
+		const emitted = findings[0]?.suggestion;
+		if (emitted === undefined) return;
+		const planned = await planForSuggestion(
+			emitted,
+			{},
+			depsFor({ parentFrontmatterTags: [], parentMergedTags: ['chemistry'] }),
+		);
+		expect(planned.ok).toBe(false);
 	});
 });

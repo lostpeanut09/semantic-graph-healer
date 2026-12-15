@@ -13,7 +13,7 @@ import {
 } from '../../fixtures/detectionScenarios';
 
 /**
- * registry.test.ts - the complete fixed-order registry: thirteen detectors (every
+ * registry.test.ts - the complete fixed-order registry: fourteen detectors (every
  * DetectorId except the canvas adapter's) in the documented order, and one
  * end-to-end pass over each named mock-vault scenario producing its expected kinds.
  */
@@ -33,6 +33,7 @@ const EXPECTED_REGISTRY_ORDER: readonly DetectorId[] = [
 	'bridge-note',
 	'isolated-cluster',
 	'structural-deviation',
+	'tag-propagation',
 ];
 
 /** The mock-vault scenario as an indexed state: every fact path is upserted, edge-less ones included. */
@@ -60,8 +61,8 @@ function kindsFor(name: (typeof SCENARIO_NAMES)[number]): string[] {
 }
 
 describe('DETECTOR_REGISTRY', () => {
-	it('registers exactly thirteen detectors', () => {
-		expect(DETECTOR_REGISTRY.length).toBe(13);
+	it('registers exactly fourteen detectors', () => {
+		expect(DETECTOR_REGISTRY.length).toBe(14);
 	});
 
 	it('keeps the documented fixed order with unique ids', () => {
@@ -80,8 +81,8 @@ describe('DETECTOR_REGISTRY', () => {
 		type MissingId = Exclude<DetectorId, (typeof covered)[number]>;
 		const totality: MissingId extends never ? true : never = true;
 		expect(totality).toBe(true);
-		expect(covered.length).toBe(14);
-		expect(new Set(covered).size).toBe(14);
+		expect(covered.length).toBe(15);
+		expect(new Set(covered).size).toBe(15);
 		expect(DETECTOR_REGISTRY.map((detector) => detector.id)).not.toContain('canvas-black-hole');
 	});
 

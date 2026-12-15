@@ -15,6 +15,7 @@ import { orphans } from './detectors/orphans';
 import { semanticIncongruences } from './detectors/semanticIncongruences';
 import { structuralDeviation } from './detectors/structuralDeviation';
 import { structuralGaps } from './detectors/structuralGaps';
+import { tagPropagation } from './detectors/tagPropagation';
 import { taxonomicSkips } from './detectors/taxonomicSkips';
 import { buildReport } from './report';
 import type { DetectionContext, DetectionReport, Detector, DetectorError, Finding } from './types';
@@ -27,7 +28,7 @@ export interface DetectorRunResult {
 
 /**
  * The fixed registration order: every registry detector, exactly once. The
- * fourteenth DetectorId, canvas-black-hole, is emitted by the canvas adapter,
+ * fifteenth DetectorId, canvas-black-hole, is emitted by the canvas adapter,
  * never here. Detectors are pure and stateless, so the order only fixes the
  * concatenation sequence; the report re-sorts canonically anyway.
  */
@@ -45,6 +46,7 @@ export const DETECTOR_REGISTRY: readonly Detector[] = [
 	bridgeNotes,
 	isolatedClusters,
 	structuralDeviation,
+	tagPropagation,
 ];
 
 /** A human-readable message for any boundary error without leaking an exception shape. */
