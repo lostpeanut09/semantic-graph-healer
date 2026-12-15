@@ -72,25 +72,6 @@ export class MementoStoreError extends Error {
 	}
 }
 
-/** How one journaled file looks now, by exact content comparison. */
-export type MementoFileClassification = 'applied' | 'not-applied' | 'conflict';
-
-/** One file's crash classification. */
-export interface MementoFileRecovery {
-	readonly path: string;
-	readonly outcome: MementoFileClassification;
-}
-
-/** One prepared batch's crash classification, persisted back to the store. */
-export interface MementoRecoverySummary {
-	readonly batchId: string;
-	readonly state: MementoState;
-	readonly files: readonly MementoFileRecovery[];
-}
-
-/** Reads the current content of a vault-relative path (the caller owns vault access). */
-export type MementoContentReader = (path: string) => Promise<string>;
-
 /** Constructor seams: caps, clock, sizing and log sink are all injected. */
 export interface MementoStoreOptions {
 	/** Batch count cap; defaults to the repair constant. */
@@ -219,37 +200,9 @@ export class MementoStore implements MementoPort {
 		await this.transition(batchId, 'partial', this.reportMessage(report));
 	}
 
-	/**
-	 * Without a reader: every batch still in `prepared`.
-	 * With a reader: classifies each file as applied / not-applied / conflict,
-	 * persists the reconciled batch state and returns one summary per batch.
-	 */
-	scanPrepared(): Promise<readonly MementoBatch[]>;
-	scanPrepared(read: MementoContentReader): Promise<readonly MementoRecoverySummary[]>;
-	async scanPrepared(
-		read?: MementoContentReader,
-	): Promise<readonly MementoBatch[] | readonly MementoRecoverySummary[]> {
-		const prepared = await this.readPrepared();
-		if (!read) return prepared;
-		const summaries: MementoRecoverySummary[] = [];
-		for (const batch of prepared) {
-			const files: MementoFileRecovery[] = [];
-			for (const file of batch.files) {
-				files.push({ path: file.path, outcome: await this.classifyFile(file, read) });
-			}
-			const state = recoveredState(files);
-			if (state !== batch.state) {
-				await this.transition(
-					batch.batchId,
-					state,
-					state === 'partial'
-						? 'crash recovery: a file matches neither the before nor the after image'
-						: undefined,
-				);
-			}
-			summaries.push({ batchId: batch.batchId, state, files });
-		}
-		return summaries;
+	/** Every batch still in `prepared`; the caller with vault access classifies them. */
+	async scanPrepared(): Promise<readonly MementoBatch[]> {
+		return this.readPrepared();
 	}
 
 	/** Reads one batch, touches its LRU stamp and drops it if it fails validation. */
@@ -422,25 +375,6 @@ export class MementoStore implements MementoPort {
 		return prepared;
 	}
 
-	/** Exact content classification against the journaled images, hashes verified first. */
-	private async classifyFile(
-		file: MementoFile,
-		read: MementoContentReader,
-	): Promise<MementoFileClassification> {
-		// Persisted history is untrusted (T-07-04): a hash that disagrees with its own
-		// image means the record was tampered with, so no content decision is trusted.
-		if (fnv1aHex(file.before) !== file.beforeHash) return 'conflict';
-		if (fnv1aHex(file.after) !== file.afterHash) return 'conflict';
-		try {
-			const current = await read(file.path);
-			if (current === file.after) return 'applied';
-			if (current === file.before) return 'not-applied';
-			return 'conflict';
-		} catch {
-			return 'conflict';
-		}
-	}
-
 	/** One line per problem file for the persisted `lastError`. */
 	private reportMessage(report: BatchReport): string | undefined {
 		if (report.message) return report.message;
@@ -450,14 +384,6 @@ export class MementoStore implements MementoPort {
 		if (problems.length === 0) return undefined;
 		return problems.map((file) => `${file.path}: ${file.outcome}`).join('; ');
 	}
-}
-
-/** The batch state a crash classification proves: applied only when every file equals after. */
-function recoveredState(files: readonly MementoFileRecovery[]): MementoState {
-	if (files.length === 0) return 'prepared';
-	if (files.every((file) => file.outcome === 'applied')) return 'applied';
-	if (files.every((file) => file.outcome === 'not-applied')) return 'prepared';
-	return 'partial';
 }
 
 /**
