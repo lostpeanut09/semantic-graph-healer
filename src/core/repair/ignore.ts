@@ -38,14 +38,26 @@ function canonicalKey(key: string): string | null {
 	return compareCodeUnits(left, right) <= 0 ? `${left}|${right}` : `${right}|${left}`;
 }
 
-/** Canonical undirected key for two vault paths, or a typed rejection. */
-export function normalizePair(a: string, b: string): Result<string, IgnoreError> {
+/**
+ * Canonical undirected pair as a tuple, or a typed rejection. Kept separate
+ * from the joined key so callers never have to recover the sides by splitting
+ * on `|` (which a path containing the separator would corrupt).
+ */
+export function normalizePairTuple(a: string, b: string): Result<readonly [string, string], IgnoreError> {
 	const left = normalizePath(a);
 	const right = normalizePath(b);
 	// normalizePath maps the empty string to the vault root, which is not a note.
 	if (left === '/' || right === '/') return { ok: false, error: { kind: 'empty_path' } };
 	if (left === right) return { ok: false, error: { kind: 'self_pair', path: left } };
-	return { ok: true, value: compareCodeUnits(left, right) <= 0 ? `${left}|${right}` : `${right}|${left}` };
+	return { ok: true, value: compareCodeUnits(left, right) <= 0 ? [left, right] : [right, left] };
+}
+
+/** Canonical undirected key for two vault paths, or a typed rejection. */
+export function normalizePair(a: string, b: string): Result<string, IgnoreError> {
+	const tuple = normalizePairTuple(a, b);
+	if (!tuple.ok) return tuple;
+	const [left, right] = tuple.value;
+	return { ok: true, value: `${left}|${right}` };
 }
 
 /**

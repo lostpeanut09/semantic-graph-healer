@@ -18,7 +18,7 @@ import type {
 	SuggestionKind,
 } from '../core/detection/types';
 import type { BatchItemInput } from '../core/repair/batch';
-import { normalizePair } from '../core/repair/ignore';
+import { normalizePairTuple } from '../core/repair/ignore';
 import type { BatchReport } from '../core/repair/repairPlan';
 import { DETECTION_REPORT_EVENT } from '../services/detectionService';
 import {
@@ -213,21 +213,21 @@ export type IgnorePairDerivation =
 
 /**
  * Derives the ignore pair for one finding from its first two notes through
- * `normalizePair` (code-unit canonicalized). Never throws: every failure is
- * a typed skip reason the caller surfaces with zero writes.
+ * `normalizePairTuple` (code-unit canonicalized, kept as a tuple so a path
+ * containing the `a|b` separator can never be mis-split). Never throws:
+ * every failure is a typed skip reason the caller surfaces with zero writes.
  */
 export function ignorePairForFinding(finding: Finding): IgnorePairDerivation {
 	const [first, second] = finding.notes;
 	if (first === undefined || second === undefined) {
 		return { skipped: true, reason: 'fewer-than-two-notes' };
 	}
-	const normalized = normalizePair(first, second);
+	const normalized = normalizePairTuple(first, second);
 	if (!normalized.ok) {
 		return {
 			skipped: true,
 			reason: normalized.error.kind === 'self_pair' ? 'self-pair' : 'empty-path',
 		};
 	}
-	const [left, right] = normalized.value.split('|');
-	return { skipped: false, pair: [left ?? '', right ?? ''] };
+	return { skipped: false, pair: normalized.value };
 }

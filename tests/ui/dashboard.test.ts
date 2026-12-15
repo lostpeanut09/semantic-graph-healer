@@ -609,6 +609,14 @@ describe('dashboard scope and ignore helpers', () => {
 
 		const empty = makeFinding({ notes: ['', 'notes/A.md'] });
 		expect(ignorePairForFinding(empty)).toEqual({ skipped: true, reason: 'empty-path' });
+
+		// A path containing the join separator must survive as a whole side:
+		// the pair is kept as a tuple, never recovered by splitting `a|b`.
+		const piped = makeFinding({ notes: ['notes/c.md', 'notes/a|b.md'] });
+		expect(ignorePairForFinding(piped)).toEqual({
+			skipped: false,
+			pair: ['notes/a|b.md', 'notes/c.md'],
+		});
 	});
 });
 
