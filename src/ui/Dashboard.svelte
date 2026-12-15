@@ -53,6 +53,40 @@
 	// through the injected supplier; the analysis tab is a read-only projection
 	// of the store report's metrics.
 	let activeTab = $state<'findings' | 'analysis' | 'reasoning'>('findings');
+
+	const TAB_ORDER = ['findings', 'analysis', 'reasoning'] as const;
+
+	/**
+	 * APG tablist keyboard contract: Left/Right move between tabs (wrapping),
+	 * Home/End jump to the ends; selection follows focus (automatic
+	 * activation), and the newly selected tab takes focus. Roving tabindex
+	 * keeps exactly the selected tab in the page tab order.
+	 */
+	function onTabsKeydown(event: KeyboardEvent): void {
+		const index = TAB_ORDER.indexOf(activeTab);
+		let nextIndex: number;
+		switch (event.key) {
+			case 'ArrowRight':
+				nextIndex = (index + 1) % TAB_ORDER.length;
+				break;
+			case 'ArrowLeft':
+				nextIndex = (index - 1 + TAB_ORDER.length) % TAB_ORDER.length;
+				break;
+			case 'Home':
+				nextIndex = 0;
+				break;
+			case 'End':
+				nextIndex = TAB_ORDER.length - 1;
+				break;
+			default:
+				return;
+		}
+		event.preventDefault();
+		const nextTab = TAB_ORDER[nextIndex] as (typeof TAB_ORDER)[number];
+		activeTab = nextTab;
+		const buttons = event.currentTarget.querySelectorAll<HTMLElement>('.sgh-dashboard-tab');
+		buttons[nextIndex]?.focus();
+	}
 	let selectedFinding = $state<Finding | null>(null);
 	const selectedRationale = $derived(
 		selectedFinding === null ? null : rationaleSupplier(selectedFinding.id),
@@ -421,39 +455,49 @@
 			Batch {store.batchProgress.phase}{store.batchProgress.state ? ` (${store.batchProgress.state})` : ''}
 		</div>
 	{/if}
-	<div class="sgh-dashboard-tabs" role="tablist" aria-label="Dashboard sections">
+	<div class="sgh-dashboard-tabs" role="tablist" aria-label="Dashboard sections" onkeydown={onTabsKeydown}>
 		<button
 			type="button"
+			id="sgh-tab-findings"
 			class="sgh-dashboard-tab"
 			data-tab="findings"
 			role="tab"
 			aria-selected={activeTab === 'findings'}
+			aria-controls="sgh-panel-findings"
+			tabindex={activeTab === 'findings' ? 0 : -1}
 			onclick={() => {
 				activeTab = 'findings';
 			}}>Findings</button
 		>
 		<button
 			type="button"
+			id="sgh-tab-analysis"
 			class="sgh-dashboard-tab"
 			data-tab="analysis"
 			role="tab"
 			aria-selected={activeTab === 'analysis'}
+			aria-controls="sgh-panel-analysis"
+			tabindex={activeTab === 'analysis' ? 0 : -1}
 			onclick={() => {
 				activeTab = 'analysis';
 			}}>Analysis table</button
 		>
 		<button
 			type="button"
+			id="sgh-tab-reasoning"
 			class="sgh-dashboard-tab"
 			data-tab="reasoning"
 			role="tab"
 			aria-selected={activeTab === 'reasoning'}
+			aria-controls="sgh-panel-reasoning"
+			tabindex={activeTab === 'reasoning' ? 0 : -1}
 			onclick={() => {
 				activeTab = 'reasoning';
 			}}>Reasoning</button
 		>
 	</div>
 	{#if activeTab === 'findings'}
+		<div role="tabpanel" id="sgh-panel-findings" aria-labelledby="sgh-tab-findings">
 		<div
 			class="sgh-dashboard-findings"
 			role="list"
@@ -490,8 +534,9 @@
 				</div>
 			</div>
 		</div>
+		</div>
 	{:else if activeTab === 'analysis'}
-		<div role="tabpanel" aria-label="Analysis table">
+		<div role="tabpanel" id="sgh-panel-analysis" aria-labelledby="sgh-tab-analysis">
 			<AnalysisTable
 				metrics={analysisMetrics}
 				truncatedMetrics={analysisTruncated}
@@ -499,7 +544,7 @@
 			/>
 		</div>
 	{:else}
-		<div role="tabpanel" aria-label="Reasoning">
+		<div role="tabpanel" id="sgh-panel-reasoning" aria-labelledby="sgh-tab-reasoning">
 			<ReasoningShell finding={selectedFinding} rationale={selectedRationale} />
 		</div>
 	{/if}

@@ -350,6 +350,54 @@ describe('focus survival and row activation', () => {
 		expect(harness.rowById('finding-4999')).toBeUndefined();
 	});
 
+	it('wires the tabs to their panels with roving tabindex and arrow-key travel', async () => {
+		const harness = createHarness(makeFindings(3));
+		flushSync();
+		const tabs = Array.from(
+			harness.container.querySelectorAll<HTMLElement>('.sgh-dashboard-tab'),
+		);
+		expect(tabs).toHaveLength(3);
+		for (const tab of tabs) {
+			const kind = tab.getAttribute('data-tab');
+			expect(tab.id).toBe(`sgh-tab-${kind ?? ''}`);
+			expect(tab.getAttribute('aria-controls')).toBe(`sgh-panel-${kind ?? ''}`);
+		}
+		// Only the active branch renders its panel; it is wired to its tab.
+		const findingsPanel = harness.container.querySelector<HTMLElement>('#sgh-panel-findings');
+		expect(findingsPanel?.getAttribute('role')).toBe('tabpanel');
+		expect(findingsPanel?.getAttribute('aria-labelledby')).toBe('sgh-tab-findings');
+		// Roving tabindex: only the selected tab is a tab stop.
+		expect(tabs.map((tab) => tab.tabIndex)).toEqual([0, -1, -1]);
+
+		const findingsTab = tabs[0] as HTMLElement;
+		findingsTab.focus();
+		findingsTab.dispatchEvent(
+			new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }),
+		);
+		await tick();
+		flushSync();
+		expect(document.activeElement?.getAttribute('data-tab')).toBe('analysis');
+		expect(tabs[1]?.getAttribute('aria-selected')).toBe('true');
+		const analysisPanel = harness.container.querySelector<HTMLElement>('#sgh-panel-analysis');
+		expect(analysisPanel?.getAttribute('role')).toBe('tabpanel');
+		expect(analysisPanel?.getAttribute('aria-labelledby')).toBe('sgh-tab-analysis');
+
+		(document.activeElement as HTMLElement).dispatchEvent(
+			new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }),
+		);
+		await tick();
+		flushSync();
+		expect(document.activeElement?.getAttribute('data-tab')).toBe('reasoning');
+
+		(document.activeElement as HTMLElement).dispatchEvent(
+			new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }),
+		);
+		await tick();
+		flushSync();
+		expect(document.activeElement?.getAttribute('data-tab')).toBe('findings');
+		expect(tabs.map((tab) => tab.tabIndex)).toEqual([0, -1, -1]);
+	});
+
 	it('exposes confidence as percent text and keeps the 44px row-height contract pinned', () => {
 		const harness = createHarness([makeFinding('pct', { confidence: 0.87 })]);
 		flushSync();
