@@ -214,6 +214,32 @@ describe('created-file undo and rollback', () => {
 		expect(fixture.content('A.md')).toBe(beforeA);
 	});
 
+	it('undo re-checks created bytes before deleting: an edit landing after classify survives', async () => {
+		const { fixture, executor } = createHarness();
+		const plan: RepairPlan = {
+			id: 'plan-undo-recheck',
+			batchId: 'batch-undo-recheck',
+			reason: { suggestionKind: 'create-moc' },
+			steps: [
+				{ kind: 'create-file', file: MOC_PATH, content: MOC_CONTENT },
+				{ kind: 'append-link', file: 'A.md', linktext: 'MOC - Notes' },
+			],
+		};
+		await executor.execute(plan);
+		const appliedA = fixture.content('A.md');
+		const edited = `${MOC_CONTENT}user edit\n`;
+		// Undo restores A first; land the edit on the MOC before that write,
+		// i.e. after classification but before the created file's deletion.
+		fixture.beforeWrite(fixture.processCalls() + 1, async () => {
+			await fixture.externalModify(MOC_PATH, edited);
+		});
+		const undone = await executor.undo('batch-undo-recheck');
+		expect(undone.ok).toBe(false);
+		expect(fixture.content(MOC_PATH)).toBe(edited);
+		// The already-restored sibling is compensated back to its applied bytes.
+		expect(fixture.content('A.md')).toBe(appliedA);
+	});
+
 	it('undo deletes a still-byte-equal created file; a second undo explains itself and writes nothing', async () => {
 		const { fixture, executor } = createHarness();
 		await executor.execute(createPlan('batch-undo-create'));

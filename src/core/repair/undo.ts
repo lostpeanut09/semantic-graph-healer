@@ -212,11 +212,20 @@ export async function undoBatch(
 		}
 		try {
 			if (entry.file.created === true) {
-				// Classification proved the file still byte-equals the after-image;
-				// restoring means deleting it. Verify the deletion landed.
-				await deps.vault.deleteFile(entry.file.path);
-				if (deps.vault.getFile(entry.file.path) !== null) {
-					throw new Error(`delete did not remove ${entry.file.path}`);
+				// Classification proved byte-equality earlier; re-verify right
+				// before deleting so an intervening edit is never deleted.
+				const current =
+					deps.vault.getFile(entry.file.path) === null
+						? null
+						: await deps.vault.read(entry.file.path);
+				if (current !== null && current !== entry.file.after) {
+					throw new Error(`${entry.file.path} changed after creation; refusing to delete`);
+				}
+				if (current !== null) {
+					await deps.vault.deleteFile(entry.file.path);
+					if (deps.vault.getFile(entry.file.path) !== null) {
+						throw new Error(`delete did not remove ${entry.file.path}`);
+					}
 				}
 			} else {
 				await writeGuarded(deps.guard, deps.vault, entry.file.path, entry.file.after, entry.file.before);
