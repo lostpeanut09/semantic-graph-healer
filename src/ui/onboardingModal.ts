@@ -32,17 +32,24 @@ export type OnboardingDecision =
 
 /** The persistence surface the finished/skipped decision writes through. */
 export interface OnboardingPersistDeps {
-	applyProfile(profile: SettingsProfilePreset): Promise<void>;
-	setExportFolder(folder: string): Promise<void>;
+	/**
+	 * One atomic finish save: preset (or custom identity), export folder, and
+	 * - when `markCompleted` - the completion flag land together or not at all.
+	 */
+	finish(
+		profile: SettingsProfilePreset | 'custom',
+		exportFolder: string,
+		markCompleted: boolean,
+	): Promise<void>;
 	completeOnboarding(): Promise<void>;
 }
 
 /**
- * Persists a wizard decision: a finish applies the profile, then the export
- * folder, then (on the first run only) the completion flag; a skip persists
- * completion only (first run) and touches nothing else. A manual re-open is
- * not a first run: a finished close still applies profile and folder, a
- * skipped close writes nothing, and the completion flag is never touched.
+ * Persists a wizard decision: a finish is the single atomic `finish` save
+ * (completion included exactly on a first run); a skip persists completion
+ * only (first run) and touches nothing else. A manual re-open is not a first
+ * run: a finished close still applies profile and folder atomically without
+ * the completion flag, a skipped close writes nothing.
  */
 export async function persistOnboardingDecision(
 	decision: OnboardingDecision,
@@ -50,9 +57,7 @@ export async function persistOnboardingDecision(
 	firstRun: boolean,
 ): Promise<void> {
 	if (decision.decision === 'finished') {
-		await deps.applyProfile(decision.profile);
-		await deps.setExportFolder(decision.exportFolder);
-		if (firstRun) await deps.completeOnboarding();
+		await deps.finish(decision.profile, decision.exportFolder, firstRun);
 		return;
 	}
 	if (firstRun) await deps.completeOnboarding();

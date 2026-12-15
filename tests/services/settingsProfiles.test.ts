@@ -3,6 +3,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { DEFAULT_SETTINGS, parseJsonSafe, settingsSchema, type PluginSettings } from '../../src/types';
 import {
 	SemanticGraphHealerSettingTab,
+	applyOnboardingFinish,
 	applySettingsProfile,
 	markOnboardingCompleted,
 	setProfileExportFolder,
@@ -320,5 +321,33 @@ describe('concurrent settings saves', () => {
 		expect(raw.profile.onboardingCompleted).toBe(false);
 		expect(deps.settings.profile.exportFolder).toBe('Reports/concurrent');
 		expect(deps.settings.profile.onboardingCompleted).toBe(false);
+	});
+});
+
+describe('onboarding finish persistence', () => {
+	it('lands preset, export folder and completion in ONE save', async () => {
+		const raw = richRaw();
+		raw.profile.onboardingCompleted = false;
+		raw.profile.exportFolder = 'Old';
+		const deps = makeDeps(raw);
+		await applyOnboardingFinish(deps, 'privacy', 'Reports/finish', true);
+		expect(deps.saves).toHaveLength(1);
+		const saved = deps.saves[0] as RawSettings;
+		expect(saved.ai.enabled).toBe(false);
+		expect(saved.ai.provider).toBe('disabled');
+		expect(saved.profile.active).toBe('privacy');
+		expect(saved.profile.overrides).toEqual([]);
+		expect(saved.profile.exportFolder).toBe('Reports/finish');
+		expect(saved.profile.onboardingCompleted).toBe(true);
+	});
+
+	it('writes nothing when the single finish save fails', async () => {
+		const deps = makeDeps(richRaw());
+		const before = structuredClone(deps.raw);
+		deps.saveData = async () => {
+			throw new Error('disk full');
+		};
+		await expect(applyOnboardingFinish(deps, 'privacy', 'Reports/finish', true)).rejects.toThrow('disk full');
+		expect(deps.raw).toEqual(before);
 	});
 });

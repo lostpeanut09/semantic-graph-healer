@@ -86,9 +86,8 @@ import { RefreshScheduler } from './services/refreshScheduler';
 import type { BatchItemInput } from './core/repair/batch';
 import {
 	SemanticGraphHealerSettingTab,
-	applySettingsProfile,
+	applyOnboardingFinish,
 	markOnboardingCompleted,
-	setProfileExportFolder,
 	type SettingsProfileDeps,
 } from './settings';
 import { DEFAULT_SETTINGS, parseJsonSafe, settingsSchema, type PluginSettings } from './types';
@@ -1011,8 +1010,7 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 	private onboardingPersistDeps(): OnboardingPersistDeps {
 		const deps = this as unknown as SettingsProfileDeps;
 		return {
-			applyProfile: (profile) => applySettingsProfile(deps, profile),
-			setExportFolder: (folder) => setProfileExportFolder(deps, folder),
+			finish: (profile, folder, markCompleted) => applyOnboardingFinish(deps, profile, folder, markCompleted),
 			completeOnboarding: () => markOnboardingCompleted(deps, true),
 		};
 	}

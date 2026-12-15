@@ -266,16 +266,13 @@ describe('onboarding modal host', () => {
 });
 
 describe('persistOnboardingDecision', () => {
-	it('persists a first-run finish in apply, folder, complete order', async () => {
+	it('persists a first-run finish as one atomic finish call', async () => {
 		const log: string[] = [];
 		await persistOnboardingDecision(
 			{ decision: 'finished', profile: 'performance', exportFolder: 'Custom/Exports' },
 			{
-				applyProfile: async (profile) => {
-					log.push(`apply:${profile}`);
-				},
-				setExportFolder: async (folder) => {
-					log.push(`folder:${folder}`);
+				finish: async (profile, folder, markCompleted) => {
+					log.push(`finish:${profile}:${folder}:${String(markCompleted)}`);
 				},
 				completeOnboarding: async () => {
 					log.push('complete');
@@ -283,7 +280,7 @@ describe('persistOnboardingDecision', () => {
 			},
 			true,
 		);
-		expect(log).toEqual(['apply:performance', 'folder:Custom/Exports', 'complete']);
+		expect(log).toEqual(['finish:performance:Custom/Exports:true']);
 	});
 
 	it('persists only completion for a first-run skip', async () => {
@@ -291,11 +288,8 @@ describe('persistOnboardingDecision', () => {
 		await persistOnboardingDecision(
 			{ decision: 'skipped' },
 			{
-				applyProfile: async () => {
-					log.push('apply');
-				},
-				setExportFolder: async () => {
-					log.push('folder');
+				finish: async () => {
+					log.push('finish');
 				},
 				completeOnboarding: async () => {
 					log.push('complete');
@@ -306,16 +300,13 @@ describe('persistOnboardingDecision', () => {
 		expect(log).toEqual(['complete']);
 	});
 
-	it('on a manual re-open applies profile and folder but never touches completion', async () => {
+	it('on a manual re-open finishes without marking completion', async () => {
 		const finishedLog: string[] = [];
 		await persistOnboardingDecision(
 			{ decision: 'finished', profile: 'privacy', exportFolder: 'Reopen/Exports' },
 			{
-				applyProfile: async (profile) => {
-					finishedLog.push(`apply:${profile}`);
-				},
-				setExportFolder: async (folder) => {
-					finishedLog.push(`folder:${folder}`);
+				finish: async (profile, folder, markCompleted) => {
+					finishedLog.push(`finish:${profile}:${folder}:${String(markCompleted)}`);
 				},
 				completeOnboarding: async () => {
 					finishedLog.push('complete');
@@ -323,17 +314,14 @@ describe('persistOnboardingDecision', () => {
 			},
 			false,
 		);
-		expect(finishedLog).toEqual(['apply:privacy', 'folder:Reopen/Exports']);
+		expect(finishedLog).toEqual(['finish:privacy:Reopen/Exports:false']);
 
 		const skippedLog: string[] = [];
 		await persistOnboardingDecision(
 			{ decision: 'skipped' },
 			{
-				applyProfile: async () => {
-					skippedLog.push('apply');
-				},
-				setExportFolder: async () => {
-					skippedLog.push('folder');
+				finish: async () => {
+					skippedLog.push('finish');
 				},
 				completeOnboarding: async () => {
 					skippedLog.push('complete');
@@ -449,11 +437,8 @@ describe('first-run onboarding wiring', () => {
 		await persistOnboardingDecision(
 			decision,
 			{
-				applyProfile: async (profile) => {
-					log.push(`apply:${profile}`);
-				},
-				setExportFolder: async (folder) => {
-					log.push(`folder:${folder}`);
+				finish: async (profile, folder, markCompleted) => {
+					log.push(`finish:${profile}:${folder}:${String(markCompleted)}`);
 				},
 				completeOnboarding: async () => {
 					log.push('complete');
@@ -461,7 +446,7 @@ describe('first-run onboarding wiring', () => {
 			},
 			true,
 		);
-		expect(log).toEqual(['apply:balanced', 'folder:Edited/Folder', 'complete']);
+		expect(log).toEqual(['finish:balanced:Edited/Folder:true']);
 	});
 
 	it('exposes a settings re-open row that constructs the wizard through the injected opener', () => {

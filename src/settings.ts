@@ -166,6 +166,34 @@ export async function setProfileExportFolder(deps: SettingsProfileDeps, folder: 
 }
 
 /**
+ * The onboarding wizard's finished close in ONE save: the preset leaves (when
+ * a preset was chosen) plus the export folder and - on a first run - the
+ * completion flag land atomically, so a failed save leaves settings untouched
+ * rather than half-applied. A `'custom'` choice writes profile identity only
+ * (folder/completion), never preset leaves.
+ */
+export async function applyOnboardingFinish(
+	deps: SettingsProfileDeps,
+	profile: SettingsProfilePreset | 'custom',
+	exportFolder: string,
+	markCompleted: boolean,
+): Promise<void> {
+	if (typeof exportFolder !== 'string') return;
+	const profileValues: Record<string, unknown> = { exportFolder };
+	if (markCompleted) profileValues.onboardingCompleted = true;
+	let patches: SectionPatch[];
+	if (profile === 'custom') {
+		patches = [{ section: 'profile', values: profileValues }];
+	} else {
+		if (!PROFILE_PRESETS.includes(profile)) return;
+		patches = presetPatches(profile);
+		const profilePatch = patches.find((patch) => patch.section === 'profile');
+		if (profilePatch !== undefined) Object.assign(profilePatch.values, profileValues);
+	}
+	await persistSectionPatches(deps, patches, settingsWithPatches(deps.settings, patches));
+}
+
+/**
  * Declarative settings tab (API 1.13+): the controls read and write plugin settings through
  * getControlValue/setControlValue, and each save merges into the raw data.json so unknown
  * top-level keys survive. Controls are grouped into sub-pages (VIW-06); every control key is
