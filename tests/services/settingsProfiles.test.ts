@@ -310,7 +310,7 @@ describe('concurrent settings saves', () => {
 		// second save silently resurrects the first edit.
 		deps.loadData = async () => {
 			const snapshot = structuredClone(deps.raw);
-			await new Promise((resolve) => setTimeout(resolve, 10));
+			await new Promise((resolve) => window.setTimeout(resolve, 10));
 			return snapshot;
 		};
 		const folderSave = setProfileExportFolder(deps, 'Reports/concurrent');
