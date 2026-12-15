@@ -79,6 +79,14 @@ export function planCreateMoc(
 	if (title.trim().length === 0) {
 		return refuse('create-moc payload title is empty');
 	}
+	// The title becomes a file path and a heading line: traversal segments,
+	// backslashes and control characters (incl. newlines) are refused typed.
+	if (
+		/[\u0000-\u001f\u007f\\]/.test(title) ||
+		title.split('/').some((segment) => segment === '..')
+	) {
+		return refuse('create-moc payload title is not a safe path');
+	}
 	if (members.some((member) => member.trim().length === 0)) {
 		return refuse('create-moc payload members must be non-empty paths');
 	}
@@ -92,9 +100,12 @@ export function planCreateMoc(
 			: new Set(deps.existingPaths.map((path) => path.toLowerCase()));
 	let round = 0;
 	let file = candidatePath(stem, round);
-	while (pathTaken(file, deps.exists, folded)) {
+	while (pathTaken(file, deps.exists, folded) && round < 1000) {
 		round += 1;
 		file = candidatePath(stem, round);
+	}
+	if (pathTaken(file, deps.exists, folded)) {
+		return refuse('create-moc could not find a free path');
 	}
 
 	const lines = members.map((member) => `- [[${deps.linktextForPath(member)}]]`);

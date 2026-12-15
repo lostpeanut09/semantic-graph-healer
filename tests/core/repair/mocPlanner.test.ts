@@ -97,6 +97,24 @@ describe('create-moc planner', () => {
 		});
 	});
 
+	it('refuses titles with traversal segments, backslashes or control characters', async () => {
+		for (const title of ['../evil', 'a/../../b', 'a\\b', 'bad\ntitle', 'bad\x00title']) {
+			const result = await planForSuggestion(
+				mocSuggestion({ community: 1, title, members: ['A.md'] }),
+				{},
+				{ exists: existsExact([]) },
+			);
+			expect(result.ok, JSON.stringify(title)).toBe(false);
+			if (result.ok) continue;
+			expect(result.error.kind).toBe('unknown_suggestion');
+		}
+	});
+
+	it('refuses typed instead of hanging when every unique-ify candidate is taken', async () => {
+		const result = await planForSuggestion(CANONICAL, {}, { exists: () => true });
+		expect(result.ok).toBe(false);
+	});
+
 	it('places the MOC in the folder when the payload title carries a path', async () => {
 		const deps: PlannerDeps = { exists: existsExact([]) };
 		const result = await planForSuggestion(
