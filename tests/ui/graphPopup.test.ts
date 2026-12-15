@@ -192,6 +192,30 @@ describe('graph popup', () => {
 		expect(card?.textContent).toContain('Note has no incoming links');
 	});
 
+	it('gives every top-link button a distinct accessible name carrying target and kind', () => {
+		const node = buildNodeDetail(makeMetric(), 'notes/A.md', [
+			makeFinding({ id: 'link-a', kind: 'orphan', notes: ['notes/A.md', 'notes/B.md'] }),
+			makeFinding({ id: 'link-b', kind: 'cycle', notes: ['notes/A.md', 'notes/C.md'] }),
+		]);
+		const container = mountPopup({
+			node,
+			link: null,
+			onSelectLink: vi.fn<(link: GraphLinkDetail) => void>(),
+			onClose: vi.fn<() => void>(),
+		});
+		const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>('.sgh-graph-popup-link'));
+		expect(buttons).toHaveLength(2);
+		for (const button of buttons) {
+			expect(button.getAttribute('aria-label')).toBeNull();
+		}
+		const names = buttons.map((button) => button.textContent?.trim() ?? '');
+		expect(names[0]).toContain('notes/B.md');
+		expect(names[0]).toContain('orphan');
+		expect(names[1]).toContain('notes/C.md');
+		expect(names[1]).toContain('cycle');
+		expect(names[0]).not.toBe(names[1]);
+	});
+
 	it('Escape and the close button each invoke onClose exactly once', () => {
 		const node = buildNodeDetail(makeMetric(), 'notes/A.md', [makeFinding()]);
 		const onClose = vi.fn<() => void>();
@@ -246,6 +270,26 @@ describe('graph popup', () => {
 		await tick();
 		expect(container.querySelector('.sgh-graph-popup')).toBeNull();
 		expect((document.activeElement as HTMLElement | null)?.dataset?.findingId).toBe('finding-3');
+	});
+
+	it('Escape pressed outside the popup subtree still closes it through Dashboard', async () => {
+		const finding = makeFinding({ id: 'finding-esc', notes: ['notes/A.md', 'notes/B.md'] });
+		const container = mountDashboard(makeReport([finding], [makeMetric()]));
+		const row = Array.from(container.querySelectorAll<HTMLElement>('.sgh-finding-row')).find(
+			(el) => el.dataset.findingId === 'finding-esc',
+		);
+		row?.querySelector<HTMLButtonElement>('.sgh-finding-graph')?.click();
+		flushSync();
+		expect(container.querySelector('.sgh-graph-popup')).not.toBeNull();
+
+		// Focus leaves the popup (it is inline in the dashboard DOM, tabbing out
+		// is possible); Escape must still close it.
+		const select = container.querySelector<HTMLElement>('.sgh-dashboard-kind-filter');
+		select?.focus();
+		select?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+		await tick();
+		flushSync();
+		expect(container.querySelector('.sgh-graph-popup')).toBeNull();
 	});
 
 	it('a path with no metric record still opens with absent degrees as em dashes', () => {

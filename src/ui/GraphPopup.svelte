@@ -46,6 +46,7 @@
 <div
 	class="sgh-graph-popup"
 	role="dialog"
+	aria-modal="false"
 	aria-label="Graph detail"
 	tabindex="-1"
 	bind:this={rootEl}
@@ -72,8 +73,7 @@
 				<button
 					type="button"
 					class="sgh-graph-popup-link"
-					aria-label="Show link detail"
-					onclick={() => onSelectLink(topLink)}>{topLink.target}</button
+					onclick={() => onSelectLink(topLink)}>Show link to {topLink.target} ({topLink.kind})</button
 				>
 			{/each}
 		</div>

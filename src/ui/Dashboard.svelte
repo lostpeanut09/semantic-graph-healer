@@ -126,6 +126,20 @@
 		popupLink = linkDetail;
 	}
 
+	// Escape closes the popup wherever focus currently is: the popup is inline
+	// in the dashboard DOM (non-modal, no focus trap), so its own subtree
+	// handler cannot be the only path. The listener lives only while open.
+	$effect(() => {
+		if (popupNode === null) return;
+		const onWindowKeydown = (event: KeyboardEvent): void => {
+			if (event.key === 'Escape') closePopup();
+		};
+		window.addEventListener('keydown', onWindowKeydown);
+		return () => {
+			window.removeEventListener('keydown', onWindowKeydown);
+		};
+	});
+
 	function closePopup(): void {
 		const invokingId = popupFindingId;
 		popupNode = null;
