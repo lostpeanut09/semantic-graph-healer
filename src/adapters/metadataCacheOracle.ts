@@ -133,11 +133,11 @@ export class MetadataCacheOracle<Ref> implements PostWriteOracle {
 			const finish = (changed: boolean): void => {
 				if (settled) return;
 				settled = true;
-				clearTimeout(timer);
+				window.clearTimeout(timer);
 				if (ref !== undefined) this.cache.offref(ref);
 				resolve(changed);
 			};
-			const timer = setTimeout(() => finish(false), this.timeoutMs);
+			const timer = window.setTimeout(() => finish(false), this.timeoutMs);
 			ref = this.cache.on('changed', (file) => {
 				if (file.path === path) finish(true);
 			});

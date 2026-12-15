@@ -14,7 +14,6 @@ import {
 	mementoBatchSchema,
 	type BatchReport,
 	type MementoBatch,
-	type MementoFile,
 	type MementoPort,
 	type MementoState,
 } from '../core/repair/repairPlan';

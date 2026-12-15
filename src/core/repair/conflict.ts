@@ -405,7 +405,7 @@ function buildConflictPlan(args: {
 	readonly loser?: ConflictCandidate;
 	readonly deps: ConflictResolutionDeps;
 }): Result<RepairPlan, RepairError> {
-	const { conflict, steps, interpretation, winner, loser, deps } = args;
+	const { steps, interpretation, winner, loser, deps } = args;
 	// Runtime-unique fallback: a shape-derived id would repeat in a later session
 	// and overwrite the earlier journal record (MD-01).
 	const id = deps.ids?.id ?? nextRepairId('plan');
@@ -487,11 +487,12 @@ export async function planConflictResolution(
 			message: 'a conflict needs two candidates; there is nothing to resolve against',
 		});
 	}
-	if (choice.loser !== undefined) {
+	const explicitLoser = choice.loser;
+	if (explicitLoser !== undefined) {
 		// An explicit loser must be a ranked candidate and must differ from the winner:
 		// a loser equal to the winner would rewrite the winner's value to itself and
 		// then remove it, the opposite of the user's choice.
-		const loserIndex = ordered.findIndex((entry) => sameCandidate(entry, choice.loser));
+		const loserIndex = ordered.findIndex((entry) => sameCandidate(entry, explicitLoser));
 		if (loserIndex === -1) {
 			return err({
 				kind: 'pre_state_mismatch',
