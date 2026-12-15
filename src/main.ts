@@ -406,20 +406,18 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 				// service forwards, so a settings change applies to the next plan
 				// without reconstructing anything (W-04-3).
 				const tagSettings = deps.tagSettings?.();
-				// Case-folded existence set for create-moc unique-ify, rebuilt per
-				// plan call: 'moc - notes.md' must block 'MOC - Notes.md' on
-				// case-insensitive filesystems (P8-10). The executor's inside-queue
-				// re-check remains the race-proof backstop.
-				const existingPaths = new Set(
-					this.app.vault.getFiles().map((file) => file.path.toLowerCase()),
-				);
+				// Existence probe for create-moc unique-ify: the planner probes
+				// the authored casing and its case-fold, so an exact vault lookup
+				// per probe honours the case-insensitive collision rule (P8-10)
+				// on every platform. The executor's inside-queue re-check
+				// remains the race-proof backstop.
 				return planForSuggestion(suggestion, {}, {
 					vault: this.repairVault(),
 					links: this.repairLinks(),
 					metadata: this.repairMetadata(),
 					edges: deps.edges,
 					constants: DEFAULT_REPAIR_CONSTANTS,
-					exists: (path) => existingPaths.has(path.toLowerCase()),
+					exists: (path) => this.app.vault.getFileByPath(path) !== null,
 					...(deps.snapshot === undefined
 						? {}
 						: {

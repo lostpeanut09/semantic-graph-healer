@@ -32,8 +32,8 @@ export interface ReconnectPlannerDeps {
 	readonly centrality?: ReadonlyMap<string, number>;
 	/** Gate numbers; defaults reuse the conflict gate (autoSuggestMin / minMargin). */
 	readonly constants?: RepairConstants;
-	/** Link text for the winner path; injected by the registry wrapper. */
-	readonly linktextForPath?: (path: string) => string;
+	/** Link text for the winner path; injected by the registry wrapper (planner.ts owns the helper). */
+	readonly linktextForPath: (path: string) => string;
 	/** Ids forwarded from planForSuggestion; production callers omit them. */
 	readonly ids?: { readonly id?: string; readonly batchId?: string };
 }
@@ -55,12 +55,6 @@ function formatScore(value: number): string {
 	return value.toFixed(2);
 }
 
-/** Link text for a vault path when no helper is injected: `notes/B.md` -> `notes/B`. */
-function defaultLinktextForPath(path: string): string {
-	const normalized = path.replace(/^\.\//, '');
-	return normalized.endsWith('.md') ? normalized.slice(0, -'.md'.length) : normalized;
-}
-
 /**
  * Plans the reconnection, or returns the typed below-gate skip. Candidates
  * are every injected note except the orphan; similarity is tag-Jaccard over
@@ -69,27 +63,25 @@ function defaultLinktextForPath(path: string): string {
  */
 export function planReconnectOrphan(
 	suggestion: Suggestion,
-	deps: ReconnectPlannerDeps = {},
+	deps: ReconnectPlannerDeps,
 ): Result<RepairPlan, RepairError> {
 	const refuse = (message: string): Result<RepairPlan, RepairError> =>
 		err({ kind: 'unknown_suggestion', suggestionKind: suggestion.kind, message });
 	const payload = reconnectOrphanPayloadSchema.safeParse(suggestion.payload);
 	if (!payload.success) {
-		return refuse('the reconnect-orphan payload does not carry a string note path');
+		return refuse('reconnect-orphan payload malformed');
 	}
 	const orphan = payload.data.note;
 	if (orphan.trim().length === 0) {
-		return refuse('the reconnect-orphan payload note path is empty');
+		return refuse('reconnect-orphan payload note path is empty');
 	}
 	const { notes, communities, centrality } = deps;
 	if (notes === undefined || communities === undefined || centrality === undefined) {
-		return refuse(
-			'the reconnect-orphan planner needs notes, communities and centrality dependencies (planner snapshot)',
-		);
+		return refuse('reconnect-orphan needs notes/communities/centrality snapshot deps');
 	}
 	const orphanFacts = notes.get(orphan);
 	if (orphanFacts === undefined) {
-		return refuse(`no note facts are available for orphan ${orphan}; cannot rank candidates`);
+		return refuse(`no note facts for ${orphan}`);
 	}
 
 	const orphanTags = new Set(orphanFacts.tags);
@@ -132,16 +124,15 @@ export function planReconnectOrphan(
 
 	if (top.score < threshold) {
 		return refuse(
-			`reconnect-orphan skipped: top candidate ${top.path} score ${formatScore(top.score)} is below threshold ${formatScore(threshold)} (${factors}); no link was forced`,
+			`skipped: top candidate ${top.path} score ${formatScore(top.score)} below threshold ${formatScore(threshold)} (${factors}); no link forced`,
 		);
 	}
 	if (margin !== null && margin < minMargin) {
 		return refuse(
-			`reconnect-orphan skipped: top candidate ${top.path} score ${formatScore(top.score)} leads runner-up ${runner?.path ?? ''} by margin ${formatScore(margin)}, below minimum margin ${formatScore(minMargin)} (${factors}); no link was forced`,
+			`skipped: top candidate ${top.path} score ${formatScore(top.score)} leads ${runner?.path ?? ''} by margin ${formatScore(margin)} below minimum ${formatScore(minMargin)} (${factors}); no link forced`,
 		);
 	}
 
-	const linktextForPath = deps.linktextForPath ?? defaultLinktextForPath;
 	return {
 		ok: true,
 		value: repairPlanSchema.parse({
@@ -157,7 +148,7 @@ export function planReconnectOrphan(
 				{
 					kind: 'append-link',
 					file: orphan,
-					linktext: linktextForPath(top.path),
+					linktext: deps.linktextForPath(top.path),
 				},
 			],
 		}),

@@ -23,8 +23,8 @@ export interface MocPlannerDeps {
 	 * executor still refuses typed-conflict rather than overwriting.
 	 */
 	readonly exists?: (path: string) => boolean;
-	/** Link text for a member path; injected by the registry wrapper (mirrors planner.ts). */
-	readonly linktextForPath?: (path: string) => string;
+	/** Link text for a member path; injected by the registry wrapper (planner.ts owns the helper). */
+	readonly linktextForPath: (path: string) => string;
 	/** Ids forwarded from planForSuggestion; production callers omit them. */
 	readonly ids?: { readonly id?: string; readonly batchId?: string };
 }
@@ -35,12 +35,6 @@ const createMocPayloadSchema = z.object({
 	title: z.string(),
 	members: z.array(z.string()),
 });
-
-/** Link text for a vault path when no helper is injected: `notes/B.md` -> `notes/B`. */
-function defaultLinktextForPath(path: string): string {
-	const normalized = path.replace(/^\.\//, '');
-	return normalized.endsWith('.md') ? normalized.slice(0, -'.md'.length) : normalized;
-}
 
 /** True when the probe reports the path taken under either casing the planner checks. */
 function pathTaken(path: string, exists: ((path: string) => boolean) | undefined): boolean {
@@ -62,20 +56,20 @@ function candidatePath(stem: string, round: number): string {
  */
 export function planCreateMoc(
 	suggestion: Suggestion,
-	deps: MocPlannerDeps = {},
+	deps: MocPlannerDeps,
 ): Result<RepairPlan, RepairError> {
 	const refuse = (message: string): Result<RepairPlan, RepairError> =>
 		err({ kind: 'unknown_suggestion', suggestionKind: suggestion.kind, message });
 	const payload = createMocPayloadSchema.safeParse(suggestion.payload);
 	if (!payload.success) {
-		return refuse('the create-moc payload does not carry community/title/members');
+		return refuse('create-moc payload malformed');
 	}
 	const { community, title, members } = payload.data;
 	if (title.trim().length === 0) {
-		return refuse('the create-moc payload title is empty');
+		return refuse('create-moc payload title is empty');
 	}
 	if (members.some((member) => member.trim().length === 0)) {
-		return refuse('the create-moc payload members must all be non-empty paths');
+		return refuse('create-moc payload members must be non-empty paths');
 	}
 
 	// Title verbatim (OQ-1): a trailing `.md` is the only normalization, so a
@@ -88,8 +82,7 @@ export function planCreateMoc(
 		file = candidatePath(stem, round);
 	}
 
-	const linktextForPath = deps.linktextForPath ?? defaultLinktextForPath;
-	const lines = members.map((member) => `- [[${linktextForPath(member)}]]`);
+	const lines = members.map((member) => `- [[${deps.linktextForPath(member)}]]`);
 	const content = `# ${title}\n${lines.length > 0 ? `${lines.join('\n')}\n` : ''}`;
 
 	return {
@@ -100,7 +93,7 @@ export function planCreateMoc(
 			reason: {
 				suggestionKind: suggestion.kind,
 				explanations: [
-					`created MOC ${file} for community ${community} with ${members.length} member(s) in payload order`,
+					`created ${file} (community ${community}, ${members.length} members)`,
 				],
 			},
 			steps: [{ kind: 'create-file', file, content }],
