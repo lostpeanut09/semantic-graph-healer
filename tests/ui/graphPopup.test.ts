@@ -144,6 +144,22 @@ describe('graph popup', () => {
 		expect(container.textContent).not.toContain('undefined');
 	});
 
+	it('renders two top links that share source, target, kind and explanation at different confidences', () => {
+		const node = buildNodeDetail(makeMetric(), 'notes/A.md', [
+			makeFinding({ id: 'link-one', confidence: 0.4 }),
+			makeFinding({ id: 'link-two', confidence: 0.9 }),
+		]);
+		// Every link carries its finding id, the stable key the list renders by.
+		expect(node.topLinks.map((link) => link.id)).toEqual(['link-one', 'link-two']);
+		const container = mountPopup({
+			node,
+			link: null,
+			onSelectLink: vi.fn<(link: GraphLinkDetail) => void>(),
+			onClose: vi.fn<() => void>(),
+		});
+		expect(container.querySelectorAll('.sgh-graph-popup-link')).toHaveLength(2);
+	});
+
 	it('selecting a top link calls onSelectLink and renders the link card from props', () => {
 		const node = buildNodeDetail(makeMetric({ community: 3, pageRank: 0.42 }), 'notes/A.md', [
 			makeFinding(),
@@ -252,7 +268,9 @@ describe('graph popup', () => {
 		const node: GraphNodeDetail = {
 			path: hostile,
 			community: null,
-			topLinks: [{ source: hostile, target: hostile, kind: 'orphan', confidence: 0.5, explanation: hostile }],
+			topLinks: [
+				{ id: 'hostile-link', source: hostile, target: hostile, kind: 'orphan', confidence: 0.5, explanation: hostile },
+			],
 		};
 		const container = mountPopup({
 			node,

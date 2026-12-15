@@ -35,6 +35,8 @@ export const REASONING_UNAVAILABLE = 'Tribunal rationale unavailable until the s
 
 /** One link card: a co-occurring finding rendered as a typed edge. */
 export interface GraphLinkDetail {
+	/** The originating finding's id: the stable key for keyed list rendering. */
+	readonly id: string;
 	readonly source: string;
 	readonly target: string;
 	readonly kind: string;
@@ -62,6 +64,7 @@ export interface GraphNodeDetail {
 export function buildLinkDetail(source: string, finding: Finding): GraphLinkDetail {
 	const target = finding.notes.find((note) => note !== source) ?? finding.notes[0] ?? source;
 	return {
+		id: finding.id,
 		source,
 		target,
 		kind: finding.kind,

@@ -26,7 +26,7 @@
 		<p class="sgh-reasoning-unavailable">{REASONING_UNAVAILABLE}</p>
 	{:else}
 		<div class="sgh-reasoning-verdict">Verdict: {rationale.verdict}</div>
-		{#each rationale.models as entry (entry.model + entry.verdict + entry.rationale)}
+		{#each rationale.models as entry, index (entry.model + '#' + String(index))}
 			<div class="sgh-reasoning-model-row">
 				<span class="sgh-reasoning-model">{entry.model}</span>
 				<span class="sgh-reasoning-model-verdict">{entry.verdict}</span>

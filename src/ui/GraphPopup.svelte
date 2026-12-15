@@ -68,7 +68,7 @@
 	</div>
 	{#if node.topLinks.length > 0}
 		<div class="sgh-graph-popup-links">
-			{#each node.topLinks as topLink (topLink.source + topLink.target + topLink.kind + topLink.explanation)}
+			{#each node.topLinks as topLink (topLink.id)}
 				<button
 					type="button"
 					class="sgh-graph-popup-link"
