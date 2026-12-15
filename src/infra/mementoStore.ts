@@ -316,11 +316,20 @@ export class MementoStore implements MementoPort {
 		this.db.close();
 	}
 
-	/** Validates one persisted record: shape AND the per-record schema guard. */
+	/**
+	 * Validates one persisted record: shape, the per-record schema guard, and the
+	 * images' self-hashes. Persisted history is untrusted (T-07-04): a record whose
+	 * `before`/`after` disagree with their own hashes was tampered with, so it is
+	 * dropped here and every consumer (load, recovery, eviction) inherits the check.
+	 */
 	private parseBatch(value: unknown): MementoBatch | null {
 		const parsed = mementoBatchSchema.safeParse(value);
 		if (!parsed.success) return null;
 		if (parsed.data.schemaVersion !== MEMENTO_SCHEMA_VERSION) return null;
+		for (const file of parsed.data.files) {
+			if (fnv1aHex(file.before) !== file.beforeHash) return null;
+			if (fnv1aHex(file.after) !== file.afterHash) return null;
+		}
 		return parsed.data;
 	}
 

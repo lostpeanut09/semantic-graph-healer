@@ -288,6 +288,41 @@ describe('MementoStore validated reads', () => {
 		}
 	});
 
+	it('drops a record whose images disagree with their own hashes, never trusting it', async () => {
+		const name = 'sgh-test-memento-tampered-load';
+		await deleteDb(name);
+		try {
+			const seeded = await openStore(name);
+			seeded.close();
+			const raw = await openDB<RepairDb>(name, REPAIR_SCHEMA_VERSION);
+			await raw.put(
+				'batches',
+				batch('tampered', {
+					state: 'applied',
+					files: [
+						{
+							path: 'notes/A.md',
+							before: 'A before',
+							after: 'A after',
+							beforeHash: 'deadbeef',
+							afterHash: 'deadbeef',
+						},
+					],
+				}),
+			);
+			raw.close();
+
+			const store = await openStore(name);
+			const loaded = await store.load('tampered');
+			store.close();
+
+			expect(loaded).toBeNull();
+			expect(store.dropped).toEqual(['tampered']);
+		} finally {
+			await deleteDb(name);
+		}
+	});
+
 	it('drops every store when the database version changes', async () => {
 		const name = 'sgh-test-memento-version-gate';
 		await deleteDb(name);
@@ -538,7 +573,7 @@ describe('MementoStore crash recovery', () => {
 		}
 	});
 
-	it('treats a hash mismatch as a conflict instead of trusting the record', async () => {
+	it('drops a hash-mismatched record before it can be classified, instead of trusting it', async () => {
 		const name = 'sgh-test-memento-recovery-tampered';
 		await deleteDb(name);
 		try {
@@ -558,7 +593,8 @@ describe('MementoStore crash recovery', () => {
 			);
 			const summaries = await store.scanPrepared(async () => 'A after');
 			store.close();
-			expect(summaries[0]?.files).toEqual([{ path: 'notes/A.md', outcome: 'conflict' }]);
+			expect(summaries).toEqual([]);
+			expect(store.dropped).toContain('b1');
 		} finally {
 			await deleteDb(name);
 		}
