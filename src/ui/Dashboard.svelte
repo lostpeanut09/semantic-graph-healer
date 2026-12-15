@@ -172,7 +172,15 @@
 
 	$effect(() => {
 		const el = scrollEl;
-		if (el === null || typeof ResizeObserver === 'undefined') return;
+		// A remounted container (tab round-trip) starts at scrollTop 0; sync the
+		// window state to the element that actually exists instead of trusting
+		// the offset kept from the unmounted one.
+		if (el === null) {
+			scrollTopState = 0;
+			return;
+		}
+		scrollTopState = el.scrollTop;
+		if (typeof ResizeObserver === 'undefined') return;
 		measuredHeight = el.clientHeight;
 		const observer = new ResizeObserver(() => {
 			measuredHeight = el.clientHeight;

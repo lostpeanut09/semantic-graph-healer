@@ -328,6 +328,28 @@ describe('focus survival and row activation', () => {
 		expect(harness.onRepair).not.toHaveBeenCalled();
 	});
 
+	it('restarts the findings window at the top after a tab round-trip', async () => {
+		const harness = createHarness(makeFindings(5000));
+		flushSync();
+		harness.focusRow('finding-0');
+		harness.keydown('End');
+		await vi.waitFor(() => {
+			expect(harness.activeRowId()).toBe('finding-4999');
+		});
+
+		const analysisTab = harness.container.querySelector<HTMLElement>('[data-tab="analysis"]');
+		const findingsTab = harness.container.querySelector<HTMLElement>('[data-tab="findings"]');
+		if (analysisTab === null || findingsTab === null) throw new Error('tab missing');
+		analysisTab.click();
+		flushSync();
+		findingsTab.click();
+		flushSync();
+		// The remounted scroll container starts at the top; the window must
+		// render the first findings again, not a blank offset into the spacer.
+		expect(harness.rowById('finding-0')).toBeDefined();
+		expect(harness.rowById('finding-4999')).toBeUndefined();
+	});
+
 	it('exposes confidence as percent text and keeps the 44px row-height contract pinned', () => {
 		const harness = createHarness([makeFinding('pct', { confidence: 0.87 })]);
 		flushSync();
