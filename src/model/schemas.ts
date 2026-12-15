@@ -110,6 +110,47 @@ export const settingsSchema = z.object({
 			}),
 			z.record(z.string(), z.number()),
 		),
+		// REP-09: downward tag-propagation tuning (synced settings, untrusted
+		// on read). Optional at the leaf: absent means the planner defaults
+		// apply ({threshold 0.8, exclusions moc/index/dashboard} - mirrored in
+		// core/repair/planner.ts, which this file must not import). When
+		// present, each leaf is sanitized independently so one malformed value
+		// never discards its sibling: threshold clamps into [0, 1] (non-number
+		// or non-finite falls back to 0.8), exclusions keep trimmed non-empty
+		// strings only, lowercased and deduped (a non-array falls back to the
+		// defaults).
+		tagPropagation: z.optional(
+			z.pipe(
+				z.transform((value: unknown) => {
+					const record =
+						typeof value === 'object' && value !== null && !Array.isArray(value)
+							? (value as Record<string, unknown>)
+							: {};
+					const rawThreshold = record['threshold'];
+					const threshold =
+						typeof rawThreshold === 'number' && Number.isFinite(rawThreshold)
+							? Math.min(1, Math.max(0, rawThreshold))
+							: 0.8;
+					const rawExclusions = record['exclusions'];
+					let exclusions: string[];
+					if (Array.isArray(rawExclusions)) {
+						const seen = new Set<string>();
+						exclusions = [];
+						for (const entry of rawExclusions) {
+							if (typeof entry !== 'string') continue;
+							const normalized = entry.trim().toLowerCase();
+							if (normalized.length === 0 || seen.has(normalized)) continue;
+							seen.add(normalized);
+							exclusions.push(normalized);
+						}
+					} else {
+						exclusions = ['moc', 'index', 'dashboard'];
+					}
+					return { threshold, exclusions };
+				}),
+				z.object({ threshold: z.number(), exclusions: z.array(z.string()) }),
+			),
+		),
 	}),
 });
 

@@ -43,6 +43,7 @@ const ALL_SUGGESTION_KINDS: readonly SuggestionKind[] = [
 	'consolidate-folder',
 	'add-canvas-edge',
 	'create-moc',
+	'propagate-tags',
 ];
 
 function findingFor(suggestion: Suggestion, confidence = 0.95): Finding {
@@ -411,7 +412,7 @@ describe('batch tracer: prepare -> execute (one plan, one memento) -> undoBatch'
 });
 
 describe('REP-04 gate table (classification, confidence source, threshold)', () => {
-	it('pins every one of the 17 suggestion kinds in the table', () => {
+	it('pins every one of the 18 suggestion kinds in the table', () => {
 		expect(Object.keys(BATCH_KIND_TABLE).sort()).toEqual([...ALL_SUGGESTION_KINDS].sort());
 		for (const kind of ALL_SUGGESTION_KINDS) {
 			expect(BATCH_KIND_TABLE[kind]).toBeDefined();
@@ -436,6 +437,8 @@ describe('REP-04 gate table (classification, confidence source, threshold)', () 
 		expect(BATCH_KIND_TABLE['triple-relink'].confidenceSource).toBe('edge');
 		expect(BATCH_KIND_TABLE['create-moc'].confidenceSource).toBe('finding');
 		expect(BATCH_KIND_TABLE['split-moc'].confidenceSource).toBe('finding');
+		expect(BATCH_KIND_TABLE['propagate-tags'].confidenceSource).toBe('planner');
+		expect(BATCH_KIND_TABLE['propagate-tags'].destructive).toBe(false);
 	});
 
 	it('effective confidence for add-reciprocal merges the derived source->target edge over the finding', () => {

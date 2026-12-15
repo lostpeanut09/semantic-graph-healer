@@ -53,6 +53,9 @@ export const DEFAULT_CONSTANTS: DetectionConstants = Object.freeze({
 		'isolated-cluster': 0.9,
 		'structural-deviation': 0.7,
 		'canvas-black-hole': 0.8,
+		// Fallback only: the tag-propagation detector's finding confidence is
+		// the per-tag children coverage, never this constant.
+		'tag-propagation': 0.8,
 	}),
 	structuralGapHubGuard: 50,
 	structuralGapMaxMiddles: 10,

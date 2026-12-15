@@ -92,12 +92,13 @@ export interface BatchKindClassification {
 export const DEFAULT_BATCH_THRESHOLD = DEFAULT_REPAIR_CONSTANTS.conflict.autoSuggestMin;
 
 /**
- * The one gate table, pinned for all 17 suggestion kinds. `triple-relink` is
+ * The one gate table, pinned for all 18 suggestion kinds. `triple-relink` is
  * non-destructive at kind level; its `replace-direct` interpretation (and any
  * context carrying removal/rewrite steps) is destructive at plan level - see
  * {@link isDestructivePlan}. Later plans extend this table in the same wave
- * they add or re-source a kind (tag propagation and orphan reconnection pin
- * their 'planner' confidence source when they land).
+ * they add or re-source a kind (orphan reconnection pins its 'planner'
+ * confidence source when it lands). `propagate-tags` is eligible and
+ * non-destructive with planner-supplied coverage as its confidence source.
  */
 export const BATCH_KIND_TABLE: Readonly<Record<SuggestionKind, BatchKindClassification>> =
 	Object.freeze({
@@ -118,6 +119,7 @@ export const BATCH_KIND_TABLE: Readonly<Record<SuggestionKind, BatchKindClassifi
 		'consolidate-folder': { kind: 'consolidate-folder', destructive: false, confidenceSource: 'finding', threshold: DEFAULT_BATCH_THRESHOLD },
 		'add-canvas-edge': { kind: 'add-canvas-edge', destructive: false, confidenceSource: 'finding', threshold: DEFAULT_BATCH_THRESHOLD },
 		'create-moc': { kind: 'create-moc', destructive: false, confidenceSource: 'finding', threshold: DEFAULT_BATCH_THRESHOLD },
+		'propagate-tags': { kind: 'propagate-tags', destructive: false, confidenceSource: 'planner', threshold: DEFAULT_BATCH_THRESHOLD },
 	});
 
 /** Step kinds that rewrite or remove user content: a plan carrying one is destructive. */
@@ -257,6 +259,35 @@ function unweightedEffectiveConfidence(
 	const classification = classifySuggestionKind(input.suggestion.kind);
 	const threshold = deps.thresholds?.[input.suggestion.kind] ?? classification.threshold;
 	const findingValue = finiteOrZero(input.finding?.confidence);
+	if (classification.confidenceSource === 'planner') {
+		// Planner-supplied confidence: the children-coverage ratio carried by
+		// the propagate-tags payload (1 - missing/total). A payload that does
+		// not carry usable counts fails closed to the finding value.
+		const total = input.suggestion.payload['totalChildren'];
+		const missing = input.suggestion.payload['missingChildren'];
+		if (
+			typeof total === 'number' &&
+			Number.isFinite(total) &&
+			total > 0 &&
+			Array.isArray(missing)
+		) {
+			const coverage = Math.min(1, Math.max(0, 1 - missing.length / total));
+			return {
+				value: coverage,
+				source: 'planner (coverage)',
+				detail: `planner coverage ${formatConfidence(coverage)} (${total - missing.length}/${total} children carry the tag); finding ${formatConfidence(findingValue)} not used`,
+				threshold,
+				destructive: classification.destructive,
+			};
+		}
+		return {
+			value: findingValue,
+			source: 'finding (planner payload invalid; fail-closed)',
+			detail: `finding confidence ${formatConfidence(findingValue)}; no usable coverage in the ${input.suggestion.kind} payload`,
+			threshold,
+			destructive: classification.destructive,
+		};
+	}
 	if (classification.confidenceSource !== 'edge' || deps.edges === undefined) {
 		return {
 			value: findingValue,

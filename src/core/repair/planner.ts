@@ -14,8 +14,11 @@ import * as z from 'zod/mini';
 import { err, type Result } from '../../model/errors';
 import { compareCodeUnits } from '../detection/id';
 import type { Suggestion, SuggestionKind } from '../detection/types';
+import type { NoteFacts } from '../../model/noteFacts';
+import { normalizeTags } from '../../model/noteFacts';
 import { candidatesFor, gateDecision, type EdgeProvider } from './conflict';
 import type { RepairConstants } from './constants';
+import { assertSafeTagText } from './linkEdit';
 import {
 	nextRepairId,
 	repairPlanSchema,
@@ -34,6 +37,25 @@ export interface PlannerDeps {
 	readonly removeDirect?: boolean;
 	readonly edges?: EdgeProvider;
 	readonly constants?: RepairConstants;
+	/**
+	 * Note facts for plan-time re-validation (propagate-tags reads the parent's
+	 * FRONTMATTER tags and each child's merged tags from here). The production
+	 * supplier lands with the repair-pipeline wiring; absent this, the metadata
+	 * oracle is the fallback source and absent both the planner refuses typed.
+	 */
+	readonly notes?: ReadonlyMap<string, NoteFacts>;
+	/** Tag-propagation coverage threshold; default 0.8 (see DEFAULT_TAG_PROPAGATION). */
+	readonly tagThreshold?: number;
+	/**
+	 * Tag-propagation exclusions: substrings matched against the propagated TAG
+	 * VALUE (lowercased), never the parent path or name. Defaults apply when absent.
+	 */
+	readonly tagExclusions?: readonly string[];
+	/** Nested form of the two fields above; flat fields win when both are set. */
+	readonly tagPropagation?: {
+		readonly threshold?: number;
+		readonly exclusions?: readonly string[];
+	};
 	/** Ids forwarded from {@link planForSuggestion}; a planner without its own minting uses them. */
 	readonly ids?: PlanIds;
 }
@@ -157,11 +179,196 @@ const resolveConflict: Planner = {
 	},
 };
 
+/**
+ * Tag-propagation defaults. The threshold is deliberately 0.8 (pinned), a
+ * deliberate change from the old propagator's 0.5: only a tag already carried
+ * by at least 80% of a parent's hierarchy children may amplify into the rest.
+ * Exclusions are TAG-VALUE substrings matched on the normalized (lowercased)
+ * tag itself - a parent tagged [moc, chemistry] still propagates chemistry,
+ * and a parent whose NAME contains MOC propagates normally.
+ */
+export const DEFAULT_TAG_PROPAGATION: {
+	readonly threshold: number;
+	readonly exclusions: readonly string[];
+} = Object.freeze({
+	threshold: 0.8,
+	exclusions: Object.freeze(['moc', 'index', 'dashboard']),
+});
+
+/** The only payload the propagate-tags planner trusts, shared with the detector emitter. */
+const propagateTagsPayloadSchema = z.object({
+	parent: z.string(),
+	tag: z.string(),
+	missingChildren: z.array(z.string()),
+	totalChildren: z.number(),
+});
+
+/** Frontmatter tags of one note from its facts: the `tags` multi-value entry plus a scalar `tags`, #-stripped. */
+function frontmatterTagsOfFacts(facts: NoteFacts | undefined): string[] {
+	if (facts === undefined) return [];
+	const fromMulti =
+		facts.frontmatter.multiValueKeys
+			.filter((entry) => entry.key.toLowerCase() === 'tags')
+			.flatMap((entry) => [...entry.values]) ?? [];
+	const scalars = facts.frontmatter.scalars;
+	const scalarKey = Object.keys(scalars).find((key) => key.toLowerCase() === 'tags');
+	const fromScalar =
+		scalarKey === undefined ? [] : (scalars[scalarKey] ?? '').split(/[,\s]+/).filter((v) => v.length > 0);
+	return normalizeTags([...fromMulti, ...fromScalar]);
+}
+
+/** Frontmatter tags from a raw metadata-cache frontmatter value (`tagsFromFrontmatter` semantics). */
+function frontmatterTagsOfRaw(frontmatter: unknown): string[] {
+	if (typeof frontmatter !== 'object' || frontmatter === null) return [];
+	const tags = (frontmatter as Record<string, unknown>)['tags'];
+	if (typeof tags === 'string') return normalizeTags(tags.split(/[,\s]+/).filter((v) => v.length > 0));
+	if (Array.isArray(tags)) {
+		return normalizeTags(tags.filter((tag): tag is string => typeof tag === 'string'));
+	}
+	return [];
+}
+
+/**
+ * propagate-tags: downward-only semantic tag propagation (REP-09). The emitter
+ * proposes; this planner RE-VALIDATES at plan time and never trusts it: the tag
+ * must be one of the parent's FRONTMATTER tags (a body-only hashtag dies here),
+ * there must be at least 2 hierarchy children, every listed missing child must
+ * be a real hierarchy child, and the coverage (1 - missing/total, recomputed
+ * after dropping children that already carry the tag in their merged facts)
+ * must meet the threshold. Exclusions match the tag value by substring.
+ * Production settings injection is read at plan time from PlannerDeps
+ * ({tagThreshold, tagExclusions}); the shipped wiring that fills them from
+ * settings lands with the repair-pipeline closure, and the safe defaults
+ * above apply until then.
+ */
+const propagateTags: Planner = {
+	kind: 'propagate-tags',
+	plan(suggestion, deps) {
+		const refuse = (message: string): Result<RepairPlan, RepairError> =>
+			err({ kind: 'unknown_suggestion', suggestionKind: suggestion.kind, message });
+		const payload = propagateTagsPayloadSchema.safeParse(suggestion.payload);
+		if (!payload.success) {
+			return refuse('the propagate-tags payload does not carry parent/tag/missingChildren/totalChildren');
+		}
+		const { parent, missingChildren, totalChildren } = payload.data;
+		const safeTag = assertSafeTagText(payload.data.tag);
+		if (!safeTag.ok) return refuse(`the propagate-tags tag is unsafe: ${safeTag.error.message}`);
+		const tag = safeTag.value;
+
+		if (!Number.isInteger(totalChildren) || totalChildren < 2) {
+			return refuse(`propagate-tags needs at least 2 hierarchy children; got ${String(totalChildren)}`);
+		}
+		if (missingChildren.length > totalChildren) {
+			return refuse('the propagate-tags missingChildren exceed totalChildren');
+		}
+
+		const rawThreshold =
+			deps?.tagThreshold ?? deps?.tagPropagation?.threshold ?? DEFAULT_TAG_PROPAGATION.threshold;
+		const threshold =
+			typeof rawThreshold === 'number' && Number.isFinite(rawThreshold)
+				? Math.min(1, Math.max(0, rawThreshold))
+				: DEFAULT_TAG_PROPAGATION.threshold;
+		const rawExclusions =
+			deps?.tagExclusions ?? deps?.tagPropagation?.exclusions ?? DEFAULT_TAG_PROPAGATION.exclusions;
+		const exclusions = rawExclusions
+			.filter((entry) => typeof entry === 'string')
+			.map((entry) => entry.trim().toLowerCase())
+			.filter((entry) => entry.length > 0);
+		const loweredTag = tag.toLowerCase();
+		const excludedBy = exclusions.find((entry) => loweredTag.includes(entry));
+		if (excludedBy !== undefined) {
+			return refuse(`tag ${tag} is excluded from propagation (matches exclusion ${excludedBy})`);
+		}
+
+		// Plan-time re-validation supply: notes facts first, metadata oracle second.
+		const notes = deps?.notes;
+		const metadata = deps?.metadata;
+		if (notes === undefined && metadata === undefined) {
+			return refuse('the propagate-tags planner needs note facts or a metadata oracle');
+		}
+		const parentFrontmatterTags =
+			notes !== undefined
+				? frontmatterTagsOfFacts(notes.get(parent))
+				: frontmatterTagsOfRaw(metadata?.getFileCache(parent)?.frontmatter);
+		if (!parentFrontmatterTags.includes(tag)) {
+			return refuse(
+				`tag ${tag} is not a frontmatter tag of ${parent}; body hashtags never propagate`,
+			);
+		}
+
+		const mergedTagsOf = (path: string): readonly string[] => {
+			if (notes !== undefined) return notes.get(path)?.tags ?? [];
+			const cache = metadata?.getFileCache(path);
+			if (cache === null || cache === undefined) return [];
+			const body = ((cache as { tags?: readonly { tag: string }[] }).tags ?? []).map((t) => t.tag);
+			return normalizeTags([...body, ...frontmatterTagsOfRaw(cache.frontmatter)]);
+		};
+		const hasTag = (path: string): boolean =>
+			mergedTagsOf(path).some((value) => value === tag || value.startsWith(`${tag}/`));
+
+		const isHierarchyChild = (child: string): boolean => {
+			const edges = deps?.edges;
+			if (edges === undefined) return false;
+			const upKeys = new Set(['up', 'parent']);
+			const downKeys = new Set(['down', 'child']);
+			if (
+				edges(child).some(
+					(edge) =>
+						edge.target === parent && edge.provenanceKey !== undefined && upKeys.has(edge.provenanceKey),
+				)
+			) {
+				return true;
+			}
+			return edges(parent).some(
+				(edge) =>
+					edge.target === child && edge.provenanceKey !== undefined && downKeys.has(edge.provenanceKey),
+			);
+		};
+
+		const uniqueMissing = [...new Set(missingChildren)];
+		for (const child of uniqueMissing) {
+			if (child === parent) return refuse('a parent cannot propagate its tag to itself');
+			if (!isHierarchyChild(child)) {
+				return refuse(`${child} is not a hierarchy child of ${parent}`);
+			}
+		}
+		const effectiveMissing = uniqueMissing.filter((child) => !hasTag(child));
+		const coverage = 1 - effectiveMissing.length / totalChildren;
+		if (coverage < threshold) {
+			return refuse(
+				`coverage ${coverage.toFixed(2)} for tag ${tag} on ${parent} is below the ${threshold.toFixed(2)} propagation threshold`,
+			);
+		}
+		if (effectiveMissing.length === 0) {
+			return refuse(`every hierarchy child of ${parent} already carries tag ${tag}`);
+		}
+		return {
+			ok: true,
+			value: repairPlanSchema.parse({
+				id: deps?.ids?.id ?? nextRepairId('plan'),
+				batchId: deps?.ids?.batchId ?? nextRepairId('batch'),
+				reason: {
+					suggestionKind: suggestion.kind,
+					explanations: [
+						`coverage ${coverage.toFixed(2)} meets threshold ${threshold.toFixed(2)} for tag ${tag} from ${parent} (${totalChildren - effectiveMissing.length}/${totalChildren} children already carry it)`,
+					],
+				},
+				steps: effectiveMissing.map((file) => ({
+					kind: 'frontmatter-tag-insert' as const,
+					file,
+					tag,
+				})),
+			}),
+		};
+	},
+};
+
 /** The frozen registration order; a later repair kind appends exactly one entry here. */
 export const REPAIR_PLANNERS: readonly Planner[] = Object.freeze([
 	addReciprocal,
 	tripleRelink,
 	resolveConflict,
+	propagateTags,
 ]);
 
 /** Kind -> planner. A duplicate kind would keep the first; a test pins uniqueness. */

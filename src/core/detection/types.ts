@@ -27,7 +27,8 @@ export type DetectorId =
 	| 'bridge-note'
 	| 'isolated-cluster'
 	| 'structural-deviation'
-	| 'canvas-black-hole';
+	| 'canvas-black-hole'
+	| 'tag-propagation';
 
 /** The repair suggestions a finding can carry as data (no UI strings). */
 export type SuggestionKind =
@@ -47,7 +48,8 @@ export type SuggestionKind =
 	| 'merge-cluster'
 	| 'consolidate-folder'
 	| 'add-canvas-edge'
-	| 'create-moc';
+	| 'create-moc'
+	| 'propagate-tags';
 
 /** One suggested repair: a discriminator plus machine-readable payload. */
 export interface Suggestion {

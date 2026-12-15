@@ -72,6 +72,7 @@ const SUGGESTION_KINDS: readonly SuggestionKind[] = [
 	'consolidate-folder',
 	'add-canvas-edge',
 	'create-moc',
+	'propagate-tags',
 ];
 
 const KNOWN_KINDS: ReadonlySet<string> = new Set(SUGGESTION_KINDS);

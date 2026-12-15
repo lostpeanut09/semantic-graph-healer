@@ -223,6 +223,9 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 			repair: {
 				ignoredPairs: canonicalizeEntries(parsed.repair.ignoredPairs, IGNORE_MAX_PAIRS, () => Date.now()),
 				learnedWeights: canonicalizeLearnedWeights(parsed.repair.learnedWeights),
+				...(parsed.repair.tagPropagation === undefined
+					? {}
+					: { tagPropagation: parsed.repair.tagPropagation }),
 			},
 		};
 	}

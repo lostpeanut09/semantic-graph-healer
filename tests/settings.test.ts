@@ -750,6 +750,8 @@ describe('declared control surface', () => {
 			'worker-threshold': { input: 3000, expected: 3000 },
 			'max-batch-size': { input: 250, expected: 250 },
 			'persist-index': { input: false, expected: false },
+			'repair-tag-threshold': { input: 0.7, expected: 0.7 },
+			'repair-tag-exclusions': { input: 'moc, index', expected: 'moc, index' },
 		};
 		expect(controls.map((control) => control.key).filter((key) => !(key in samples))).toEqual([]);
 		const supported = new Set(['toggle', 'dropdown', 'text', 'textarea', 'number', 'file', 'folder', 'slider', 'color']);
@@ -762,3 +764,43 @@ describe('declared control surface', () => {
 		}
 	});
 });
+
+describe('repair tag propagation settings (REP-09)', () => {
+	 it('reads a persisted threshold and exclusions back through the schema', () => {
+		const result = parse({ repair: { tagPropagation: { threshold: 0.6, exclusions: ['draft'] } } });
+		 expect(result.repair.tagPropagation).toEqual({ threshold: 0.6, exclusions: ['draft'] });
+	});
+
+	 it('sanitizes malformed leaves per leaf while valid siblings survive', () => {
+		const clamped = parse({ repair: { tagPropagation: { threshold: 2, exclusions: [' Draft ', 42, 'draft', ''] } } });
+		 expect(clamped.repair.tagPropagation).toEqual({ threshold: 1, exclusions: ['draft'] });
+		const fallback = parse({ repair: { tagPropagation: { threshold: 'high', exclusions: 'draft' } } });
+		 expect(fallback.repair.tagPropagation).toEqual({ threshold: 0.8, exclusions: ['moc', 'index', 'dashboard'] });
+	});
+
+	 it('persists threshold and exclusions through the merge-on-write patch path only', async () => {
+		const { plugin, tab } = makeTab({ ai: {}, diagnostics: {}, thresholds: {}, repair: { ignoredPairs: [{ pair: 'a.md|b.md', addedAt: 3 }] }, futureField: 1 });
+		 expect(tab.getControlValue('repair-tag-threshold')).toBe(0.8);
+		 expect(tab.getControlValue('repair-tag-exclusions')).toBe('moc, index, dashboard');
+		await tab.setControlValue('repair-tag-threshold', 0.6);
+		await tab.setControlValue('repair-tag-exclusions', 'Draft, moc');
+		const settings = plugin.settings as PluginSettings;
+		 expect(settings.repair.tagPropagation).toEqual({ threshold: 0.6, exclusions: ['draft', 'moc'] });
+		 expect(settings.repair.ignoredPairs).toEqual([{ pair: 'a.md|b.md', addedAt: 3 }]);
+		const persisted = plugin.data__ as { repair?: { tagPropagation?: unknown; ignoredPairs?: unknown }; futureField?: number };
+		 expect(persisted.repair?.tagPropagation).toEqual({ threshold: 0.6, exclusions: ['draft', 'moc'] });
+		 expect(persisted.futureField).toBe(1);
+		 expect(parse(plugin.data__).repair.tagPropagation).toEqual({ threshold: 0.6, exclusions: ['draft', 'moc'] });
+	});
+
+	 it('ignores malformed tag control values without writing', async () => {
+		const { plugin, tab } = makeTab({ ai: {}, diagnostics: {}, thresholds: {} });
+		const save = vi.spyOn(plugin, 'saveData');
+		await tab.setControlValue('repair-tag-threshold', 'high');
+		await tab.setControlValue('repair-tag-threshold', Number.NaN);
+		await tab.setControlValue('repair-tag-exclusions', 42);
+		await tab.setControlValue('repair-tag-exclusions', ['draft']);
+		 expect(save).not.toHaveBeenCalled();
+	});
+});
+

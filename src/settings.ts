@@ -3,6 +3,9 @@ import { KeychainService } from './services/keychainService';
 import type { RepairService } from './services/repairService';
 import { IGNORE_MAX_PAIRS, canonicalizeEntries, parsePairs } from './core/repair/ignore';
 import { canonicalizeLearnedWeights } from './core/repair/learning';
+
+/** Mirrors the planner/schema tag-propagation defaults (this file stays off the planner import). */
+const DEFAULT_TAG_EXCLUSIONS: readonly string[] = ['moc', 'index', 'dashboard'];
 import {
 	PluginSettings,
 	DEFAULT_SETTINGS,
@@ -160,6 +163,26 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 					);
 				},
 			},
+			{
+				// REP-09: the coverage threshold gates downward tag propagation at
+				// plan time; persisted through the merge-on-write patch path.
+				name: 'Tag propagation coverage threshold',
+				desc: 'Minimum share of a parent note\u2019s children already carrying a tag before it propagates to the rest (0.8 default).',
+				control: {
+					type: 'number',
+					key: 'repair-tag-threshold',
+				},
+			},
+			{
+				// REP-09: exclusions match TAG VALUES by substring (never the
+				// parent path/name); comma-separated, persisted the same way.
+				name: 'Tag propagation exclusions',
+				desc: 'Comma-separated tag substrings never propagated to children (moc, index, dashboard by default).',
+				control: {
+					type: 'text',
+					key: 'repair-tag-exclusions',
+				},
+			},
 		];
 	}
 
@@ -201,6 +224,10 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 				return s.repair.ignoredPairs;
 			case 'repair-learned-weights':
 				return s.repair.learnedWeights;
+			case 'repair-tag-threshold':
+				return s.repair.tagPropagation?.threshold ?? 0.8;
+			case 'repair-tag-exclusions':
+				return (s.repair.tagPropagation?.exclusions ?? DEFAULT_TAG_EXCLUSIONS).join(', ');
 			default:
 				return undefined;
 		}
@@ -218,6 +245,14 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 			repair: {
 				ignoredPairs: [...current.repair.ignoredPairs],
 				learnedWeights: { ...current.repair.learnedWeights },
+				...(current.repair.tagPropagation === undefined
+					? {}
+					: {
+							tagPropagation: {
+								threshold: current.repair.tagPropagation.threshold,
+								exclusions: [...current.repair.tagPropagation.exclusions],
+							},
+						}),
 			},
 		};
 		// The one field this control changes: only it is merged into the raw data.json, so
@@ -293,6 +328,9 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 				next.repair = {
 					ignoredPairs: canonicalizeEntries(value, IGNORE_MAX_PAIRS, this.now),
 					learnedWeights: next.repair.learnedWeights,
+					...(next.repair.tagPropagation === undefined
+						? {}
+						: { tagPropagation: next.repair.tagPropagation }),
 				};
 				const dropped = before - next.repair.ignoredPairs.length;
 				// 07-CONTEXT: the oldest eviction is reported, never silent.
@@ -309,6 +347,36 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 				if (typeof value !== 'object' || value === null || Array.isArray(value)) return;
 				next.repair.learnedWeights = canonicalizeLearnedWeights(value);
 				patch = { section: 'repair', values: { learnedWeights: next.repair.learnedWeights } };
+				break;
+			}
+			case 'repair-tag-threshold': {
+				// REP-09: only a finite coverage ratio is accepted, clamped into
+				// [0, 1]; the sibling exclusions ride along so the leaf patch is whole.
+				if (typeof value !== 'number' || !Number.isFinite(value)) return;
+				const threshold = Math.min(1, Math.max(0, value));
+				const exclusions = next.repair.tagPropagation?.exclusions ?? [...DEFAULT_TAG_EXCLUSIONS];
+				next.repair = {
+					...next.repair,
+					tagPropagation: { threshold, exclusions: [...exclusions] },
+				};
+				patch = { section: 'repair', values: { tagPropagation: next.repair.tagPropagation } };
+				break;
+			}
+			case 'repair-tag-exclusions': {
+				// REP-09: the text control carries a comma-separated list; store the
+				// canonical form (trimmed, lowercased, deduped, order preserved).
+				if (typeof value !== 'string') return;
+				const seen = new Set<string>();
+				const exclusions: string[] = [];
+				for (const part of value.split(',')) {
+					const normalized = part.trim().toLowerCase();
+					if (normalized.length === 0 || seen.has(normalized)) continue;
+					seen.add(normalized);
+					exclusions.push(normalized);
+				}
+				const threshold = next.repair.tagPropagation?.threshold ?? 0.8;
+				next.repair = { ...next.repair, tagPropagation: { threshold, exclusions } };
+				patch = { section: 'repair', values: { tagPropagation: next.repair.tagPropagation } };
 				break;
 			}
 			default:

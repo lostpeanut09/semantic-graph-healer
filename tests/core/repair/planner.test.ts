@@ -21,6 +21,7 @@ const SAMPLES: Partial<Record<SuggestionKind, Suggestion>> = {
 const UNSAMPLED: Partial<Record<SuggestionKind, string>> = {
 	'triple-relink': 'needs vault, links and metadata dependencies; covered by tripleRelink.test.ts',
 	'resolve-conflict': 'needs an edge provider and a chosen winner; covered by conflict.test.ts',
+	'propagate-tags': 'needs notes facts and an edge provider; covered by tagPropagation.test.ts',
 };
 
 describe('planForSuggestion', () => {
