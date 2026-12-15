@@ -93,25 +93,15 @@ export function mergePairs(
 }
 
 /**
- * Whether the undirected pair is in the list. The stored list is canonical (sorted by
- * pair), so this is a binary search - it stays cheap on the full 2 000-entry cap.
+ * Whether the undirected pair is in the list. Scans instead of binary-searching:
+ * `data.json` syncs and is hand-editable, so the list may arrive unsorted, and a
+ * linear scan is correct for any order and trivial at the 2 000-entry cap.
  */
 export function isIgnored(pairs: readonly IgnoredPair[], a: string, b: string): boolean {
 	const normalized = normalizePair(a, b);
 	if (!normalized.ok) return false;
 	const key = normalized.value;
-	let low = 0;
-	let high = pairs.length - 1;
-	while (low <= high) {
-		const middle = (low + high) >> 1;
-		const entry = pairs[middle];
-		if (entry === undefined) return false;
-		const order = compareCodeUnits(entry.pair, key);
-		if (order === 0) return true;
-		if (order < 0) low = middle + 1;
-		else high = middle - 1;
-	}
-	return false;
+	return pairs.some((entry) => entry.pair === key);
 }
 
 /**

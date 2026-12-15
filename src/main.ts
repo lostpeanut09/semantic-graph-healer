@@ -17,7 +17,7 @@ import type { DetectionReport } from './core/detection/types';
 import { compareCodeUnits } from './core/detection/id';
 import { DEFAULT_REPAIR_CONSTANTS } from './core/repair/constants';
 import { RepairExecutor } from './core/repair/executor';
-import { IGNORE_MAX_PAIRS, isIgnored, mergePairs, normalizePair } from './core/repair/ignore';
+import { IGNORE_MAX_PAIRS, canonicalizeEntries, isIgnored, mergePairs, normalizePair } from './core/repair/ignore';
 import {
 	applyBodyLinkEdit,
 	applyBodyLinkRemove,
@@ -106,7 +106,7 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 	private workerModeNoteCount = 0;
 
 	override async onload() {
-		this.settings = parseJsonSafe(await this.loadData(), settingsSchema, DEFAULT_SETTINGS);
+		this.settings = await this.readSettings();
 		this.keychain = new KeychainService(this.app, {
 			read: () => this.settings,
 			write: (next) => {
@@ -122,7 +122,7 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 		}
 		if (healed) {
 			// The healing rewrote data.json: re-parse so the settings tab reads the healed file.
-			this.settings = parseJsonSafe(await this.loadData(), settingsSchema, DEFAULT_SETTINGS);
+			this.settings = await this.readSettings();
 		}
 		this.metadataSource = new NativeMetadataSource(this.app, (ref) => this.registerEvent(ref));
 		this.capabilityMatrix = new CapabilityMatrix(this.app);
@@ -194,6 +194,21 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 			// A synchronous failure here must not escape the unload hook either.
 		}
 		void repairFlushed.finally(() => this.repairStore?.close()).catch(() => undefined);
+	}
+
+	/**
+	 * data.json parsed at the boundary, with the synced ignore list canonicalized
+	 * once (normalized, deduped, sorted, capped): the consumer must not depend on
+	 * another device having written a canonical list (MD-03).
+	 */
+	private async readSettings(): Promise<PluginSettings> {
+		const parsed = parseJsonSafe(await this.loadData(), settingsSchema, DEFAULT_SETTINGS);
+		return {
+			...parsed,
+			repair: {
+				ignoredPairs: canonicalizeEntries(parsed.repair.ignoredPairs, IGNORE_MAX_PAIRS, () => Date.now()),
+			},
+		};
 	}
 
 	/**

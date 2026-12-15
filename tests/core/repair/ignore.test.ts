@@ -82,7 +82,20 @@ describe('isIgnored', () => {
 		expect(isIgnored(parsePairs(['a.md|b.md']), 'x.md', 'x.md')).toBe(false);
 	});
 
-	it('finds entries across a large sorted list (binary search)', () => {
+	it('still matches when a synced or hand-edited list arrives unsorted', () => {
+		// data.json syncs between devices and is hand-editable: the consumer must not
+		// depend on the producer having sorted the list.
+		const unsorted: IgnoredPair[] = [
+			{ pair: 'z.md|y.md', addedAt: 1 },
+			{ pair: 'c.md|d.md', addedAt: 2 },
+			{ pair: 'a.md|b.md', addedAt: 3 },
+		];
+		expect(isIgnored(unsorted, 'b.md', 'a.md')).toBe(true);
+		expect(isIgnored(unsorted, 'd.md', 'c.md')).toBe(true);
+		expect(isIgnored(unsorted, 'a.md', 'z.md')).toBe(false);
+	});
+
+	it('finds entries across a large list regardless of order', () => {
 		const entries = parsePairs(Array.from({ length: IGNORE_MAX_PAIRS }, (_, index) => key(index)));
 		expect(isIgnored(entries, 'x.md', note(0))).toBe(true);
 		expect(isIgnored(entries, note(IGNORE_MAX_PAIRS - 1), 'x.md')).toBe(true);

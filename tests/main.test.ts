@@ -9,6 +9,7 @@ import { MEMENTO_SCHEMA_VERSION } from '../src/core/repair/repairPlan';
 import { fnv1aHex } from '../src/model/hash';
 import { NativeMetadataSource } from '../src/adapters/nativeMetadataSource';
 import { WorkerHost } from '../src/infra/workerHost';
+import { IGNORE_MAX_PAIRS } from '../src/core/repair/ignore';
 import { AI_PROVIDER_KEY_ID } from '../src/services/keychainService';
 import { HealerLogger } from '../src/services/logger';
 import { createManifest } from './conftest';
@@ -463,6 +464,26 @@ describe('SemanticGraphHealerPlugin', () => {
 
 			release();
 			await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+		});
+
+		it('canonicalizes a synced ignore list on load: sorted, deduped and capped', async () => {
+			const over = Array.from({ length: IGNORE_MAX_PAIRS + 5 }, (_, index) => ({
+				pair: `note-${index}.md|x.md`,
+				addedAt: index + 1,
+			}));
+			const { plugin } = setup({
+				repair: { ignoredPairs: [{ pair: 'b.md|a.md', addedAt: 999_999 }, ...over] },
+			});
+
+			await plugin.onload();
+
+			const pairs = plugin.settings.repair.ignoredPairs;
+			expect(pairs).toHaveLength(IGNORE_MAX_PAIRS);
+			const keys = pairs.map((entry) => entry.pair);
+			expect(keys).toEqual([...keys].sort());
+			expect(keys).toContain('a.md|b.md');
+			// The cap really ran at load: the oldest entries were evicted.
+			expect(keys).not.toContain('note-0.md|x.md');
 		});
 
 		it('builds the edge provider from metadata edges and the merge, and never takes an index exclusive section', async () => {
