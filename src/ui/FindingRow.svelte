@@ -17,7 +17,7 @@
 	}
 </script>
 
-<div class="sgh-finding-row">
+<div class="sgh-finding-row" data-finding-id={finding.id}>
 	<input
 		type="checkbox"
 		class="sgh-finding-select"
@@ -27,8 +27,8 @@
 	/>
 	<span class="sgh-finding-kind">{finding.kind}</span>
 	<span class="sgh-finding-confidence">{percent(finding.confidence)}</span>
-	<span class="sgh-finding-notes">{finding.notes.join(', ')}</span>
-	<span class="sgh-finding-explanation">{finding.explanation}</span>
+	<span class="sgh-finding-notes" title={finding.notes.join(', ')}>{finding.notes.join(', ')}</span>
+	<span class="sgh-finding-explanation" title={finding.explanation}>{finding.explanation}</span>
 	<button type="button" class="sgh-finding-repair" onclick={() => onRepair(finding)}>Repair</button>
 	<button type="button" class="sgh-finding-ignore" onclick={() => onIgnore(finding)}>Ignore</button>
 </div>

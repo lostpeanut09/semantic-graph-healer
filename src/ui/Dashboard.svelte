@@ -1,18 +1,22 @@
 <script lang="ts">
+	import { onDestroy } from 'svelte';
 	import type { FileOutcome } from '../core/repair/repairPlan';
 	import type { Finding } from '../core/detection/types';
 	import type { DashboardStore } from './dashboardStore.svelte';
 	import { DETECTOR_FILTER_OPTIONS, type DashboardFilters } from './filters';
 	import FindingRow from './FindingRow.svelte';
+	import { computeWindow, sliceWindow } from './virtualList';
 
 	interface Props {
 		store: DashboardStore;
 		onRepair: (finding: Finding) => void;
 		onApplyAll: (selectedIds: readonly string[]) => void;
 		onIgnore: (finding: Finding) => void;
+		/** Injected viewport geometry for tests (jsdom has no layout engine). */
+		viewportHeightOverride?: number;
 	}
 
-	let { store, onRepair, onApplyAll, onIgnore }: Props = $props();
+	let { store, onRepair, onApplyAll, onIgnore, viewportHeightOverride }: Props = $props();
 
 	// Health axes render as percent text, never color-only.
 	function percent(value: number): string {
@@ -31,6 +35,76 @@
 		}
 		return `${applied} applied, 0 skipped, ${failed} failed, 0 pending`;
 	}
+
+	// --- Virtualized findings window -------------------------------------------------
+	// The scroll container holds a spacer sized to the full filtered count; only
+	// the computed window renders inside it, offset by the same math. Scroll
+	// reads are rAF-coalesced through one pending-frame flag, cancelled on
+	// unmount. Viewport height is measured from the container (resize-observed
+	// in production); tests inject it through the override prop instead.
+	let scrollTopState = $state(0);
+	let measuredHeight = $state(0);
+	let scrollEl: HTMLElement | null = $state(null);
+	let framePending = false;
+	let frameId = 0;
+
+	const filtered = $derived(store.filteredFindings);
+
+	function effectiveViewport(): number {
+		return viewportHeightOverride ?? (measuredHeight > 0 ? measuredHeight : 440);
+	}
+
+	const win = $derived(
+		computeWindow({
+			scrollTop: scrollTopState,
+			viewportHeight: effectiveViewport(),
+			rowCount: filtered.length,
+		}),
+	);
+	const visibleFindings = $derived(sliceWindow(filtered, win));
+
+	function onListScroll(): void {
+		if (framePending) return;
+		framePending = true;
+		const apply = (): void => {
+			framePending = false;
+			if (scrollEl !== null) scrollTopState = scrollEl.scrollTop;
+		};
+		if (typeof requestAnimationFrame === 'function') {
+			frameId = requestAnimationFrame(apply);
+		} else {
+			apply();
+		}
+	}
+
+	onDestroy(() => {
+		if (framePending && typeof cancelAnimationFrame === 'function') {
+			cancelAnimationFrame(frameId);
+		}
+		framePending = false;
+	});
+
+	$effect(() => {
+		const el = scrollEl;
+		if (el === null || typeof ResizeObserver === 'undefined') return;
+		measuredHeight = el.clientHeight;
+		const observer = new ResizeObserver(() => {
+			measuredHeight = el.clientHeight;
+		});
+		observer.observe(el);
+		return () => {
+			observer.disconnect();
+		};
+	});
+
+	// A new report or any filter change restarts the list at the top: the
+	// previous scroll depth has no meaning for the new derived slice.
+	$effect(() => {
+		void store.filters;
+		void store.findings;
+		scrollTopState = 0;
+		if (scrollEl !== null) scrollEl.scrollTop = 0;
+	});
 </script>
 
 <div class="sgh-dashboard">
@@ -91,15 +165,19 @@
 			Batch {store.batchProgress.phase}{store.batchProgress.state ? ` (${store.batchProgress.state})` : ''}
 		</div>
 	{/if}
-	<div class="sgh-dashboard-findings">
-		{#each store.filteredFindings as finding (finding.id)}
-			<FindingRow
-				{finding}
-				selected={store.selectedIds.has(finding.id)}
-				{onRepair}
-				{onIgnore}
-				onToggleSelect={(id) => store.toggleSelection(id)}
-			/>
-		{/each}
+	<div class="sgh-dashboard-findings" bind:this={scrollEl} onscroll={onListScroll}>
+		<div class="sgh-dashboard-list-spacer" style="height: {win.spacerHeight}px">
+			<div class="sgh-dashboard-list-window" style="transform: translateY({win.offsetY}px)">
+				{#each visibleFindings as finding (finding.id)}
+					<FindingRow
+						{finding}
+						selected={store.selectedIds.has(finding.id)}
+						{onRepair}
+						{onIgnore}
+						onToggleSelect={(id) => store.toggleSelection(id)}
+					/>
+				{/each}
+			</div>
+		</div>
 	</div>
 </div>

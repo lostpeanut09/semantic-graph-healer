@@ -69,4 +69,31 @@
 	 min-width: 44px;
 	 min-height: 44px;
 }
+.sgh-dashboard-findings {
+	 overflow-y: auto;
+	 max-height: 60vh;
+	 position: relative;
+}
+.sgh-dashboard-list-spacer {
+	 position: relative;
+}
+.sgh-dashboard-list-window {
+	 position: absolute;
+	 top: 0;
+	 left: 0;
+	 right: 0;
+}
+.sgh-finding-row {
+	 height: 44px;
+	 box-sizing: border-box;
+}
+.sgh-finding-row > * {
+	 min-width: 0;
+}
+.sgh-finding-kind,
+.sgh-finding-notes {
+	 overflow: hidden;
+	 text-overflow: ellipsis;
+	 white-space: nowrap;
+}
 
