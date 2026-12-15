@@ -5,6 +5,8 @@
 	import type { DashboardStore } from './dashboardStore.svelte';
 	import { DETECTOR_FILTER_OPTIONS, type DashboardFilters } from './filters';
 	import FindingRow from './FindingRow.svelte';
+	import ReasoningShell from './ReasoningShell.svelte';
+	import { NULL_RATIONALE_SUPPLIER, type RationaleSupplier } from './graphDetail';
 	import { ROW_HEIGHT, computeWindow, sliceWindow } from './virtualList';
 
 	interface Props {
@@ -14,9 +16,35 @@
 		onIgnore: (finding: Finding) => void;
 		/** Injected viewport geometry for tests (jsdom has no layout engine). */
 		viewportHeightOverride?: number;
+		/**
+		 * Resolves tribunal rationale per finding id. Defaults to the constant
+		 * null supplier this phase - no producer is invented here.
+		 */
+		rationaleSupplier?: RationaleSupplier;
 	}
 
-	let { store, onRepair, onApplyAll, onIgnore, viewportHeightOverride }: Props = $props();
+	let {
+		store,
+		onRepair,
+		onApplyAll,
+		onIgnore,
+		viewportHeightOverride,
+		rationaleSupplier = NULL_RATIONALE_SUPPLIER,
+	}: Props = $props();
+
+	// --- Dashboard tabs ------------------------------------------------------------------
+	// Findings is the default tab; the reasoning tab shows the selected finding
+	// through the injected supplier. The analysis tab joins in its own task.
+	let activeTab = $state<'findings' | 'reasoning'>('findings');
+	let selectedFinding = $state<Finding | null>(null);
+	const selectedRationale = $derived(
+		selectedFinding === null ? null : rationaleSupplier(selectedFinding.id),
+	);
+
+	function onReasoning(finding: Finding): void {
+		selectedFinding = finding;
+		activeTab = 'reasoning';
+	}
 
 	// Health axes render as percent text, never color-only.
 	function percent(value: number): string {
@@ -292,38 +320,67 @@
 			Batch {store.batchProgress.phase}{store.batchProgress.state ? ` (${store.batchProgress.state})` : ''}
 		</div>
 	{/if}
-	<div
-		class="sgh-dashboard-findings"
-		role="list"
-		tabindex="-1"
-		aria-label="Findings"
-		bind:this={scrollEl}
-		onscroll={onListScroll}
-		onkeydown={onListKeydown}
-		onfocusin={() => {
-			focusInside = true;
-		}}
-		onfocusout={onListFocusOut}
-	>
-		<div class="sgh-dashboard-list-spacer" style="height: {win.spacerHeight}px">
-			<div class="sgh-dashboard-list-window" style="transform: translateY({win.offsetY}px)">
-				{#each visibleFindings as finding (finding.id)}
-					<FindingRow
-						{finding}
-						selected={store.selectedIds.has(finding.id)}
-						focused={effectiveFocusedId === finding.id}
-						{registerRow}
-						onFocus={(id) => {
-							focusedId = id;
-							const index = filtered.findIndex((finding) => finding.id === id);
-							if (index >= 0) lastFocusedIndex = index;
-						}}
-						{onRepair}
-						{onIgnore}
-						onToggleSelect={(id) => store.toggleSelection(id)}
-					/>
-				{/each}
+	<div class="sgh-dashboard-tabs" role="tablist" aria-label="Dashboard sections">
+		<button
+			type="button"
+			class="sgh-dashboard-tab"
+			data-tab="findings"
+			role="tab"
+			aria-selected={activeTab === 'findings'}
+			onclick={() => {
+				activeTab = 'findings';
+			}}>Findings</button
+		>
+		<button
+			type="button"
+			class="sgh-dashboard-tab"
+			data-tab="reasoning"
+			role="tab"
+			aria-selected={activeTab === 'reasoning'}
+			onclick={() => {
+				activeTab = 'reasoning';
+			}}>Reasoning</button
+		>
+	</div>
+	{#if activeTab === 'findings'}
+		<div
+			class="sgh-dashboard-findings"
+			role="list"
+			tabindex="-1"
+			aria-label="Findings"
+			bind:this={scrollEl}
+			onscroll={onListScroll}
+			onkeydown={onListKeydown}
+			onfocusin={() => {
+				focusInside = true;
+			}}
+			onfocusout={onListFocusOut}
+		>
+			<div class="sgh-dashboard-list-spacer" style="height: {win.spacerHeight}px">
+				<div class="sgh-dashboard-list-window" style="transform: translateY({win.offsetY}px)">
+					{#each visibleFindings as finding (finding.id)}
+						<FindingRow
+							{finding}
+							selected={store.selectedIds.has(finding.id)}
+							focused={effectiveFocusedId === finding.id}
+							{registerRow}
+							onFocus={(id) => {
+								focusedId = id;
+								const index = filtered.findIndex((finding) => finding.id === id);
+								if (index >= 0) lastFocusedIndex = index;
+							}}
+							{onRepair}
+							{onIgnore}
+							{onReasoning}
+							onToggleSelect={(id) => store.toggleSelection(id)}
+						/>
+					{/each}
+				</div>
 			</div>
 		</div>
-	</div>
+	{:else}
+		<div role="tabpanel" aria-label="Reasoning">
+			<ReasoningShell finding={selectedFinding} rationale={selectedRationale} />
+		</div>
+	{/if}
 </div>

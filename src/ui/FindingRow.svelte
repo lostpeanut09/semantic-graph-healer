@@ -6,6 +6,8 @@
 		selected: boolean;
 		onRepair: (finding: Finding) => void;
 		onIgnore: (finding: Finding) => void;
+		onReasoning?: (finding: Finding) => void;
+		onGraph?: (finding: Finding) => void;
 		onToggleSelect: (id: string) => void;
 		/** Roving-tabindex state: only the focused row is a tab stop. */
 		focused?: boolean;
@@ -20,6 +22,8 @@
 		selected,
 		onRepair,
 		onIgnore,
+		onReasoning,
+		onGraph,
 		onToggleSelect,
 		focused = false,
 		onFocus,
@@ -77,4 +81,22 @@
 		tabindex={focused ? 0 : -1}
 		onclick={() => onIgnore(finding)}>Ignore</button
 	>
+	{#if onReasoning !== undefined}
+		<button
+			type="button"
+			class="sgh-finding-reasoning"
+			aria-label="Reasoning for finding"
+			tabindex={focused ? 0 : -1}
+			onclick={() => onReasoning(finding)}>Reasoning</button
+		>
+	{/if}
+	{#if onGraph !== undefined}
+		<button
+			type="button"
+			class="sgh-finding-graph"
+			aria-label="Graph detail for finding"
+			tabindex={focused ? 0 : -1}
+			onclick={() => onGraph(finding)}>Graph</button
+		>
+	{/if}
 </div>

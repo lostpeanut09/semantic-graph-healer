@@ -215,7 +215,8 @@ describe('roving tabindex and keyboard travel', () => {
 			expect(name.length).toBeGreaterThan(0);
 		}
 		const tabbableButtons = allButtons.filter((button) => button.tabIndex === 0);
-		expect(tabbableButtons).toHaveLength(2);
+		// Repair, Ignore, and Reasoning are the focused row's tabbable actions.
+		expect(tabbableButtons).toHaveLength(3);
 
 		for (const checkbox of Array.from(
 			harness.container.querySelectorAll<HTMLInputElement>('.sgh-finding-select'),

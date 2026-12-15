@@ -100,4 +100,39 @@
 	 outline: 2px solid var(--interactive-accent);
 	 outline-offset: -2px;
 }
+.sgh-dashboard-tabs {
+	display: flex;
+	gap: 0.5em;
+	padding: 0.5em 0;
+}
+.sgh-dashboard-tab {
+	min-height: 44px;
+	min-width: 44px;
+}
+.sgh-finding-reasoning,
+.sgh-finding-graph {
+	min-height: 44px;
+	min-width: 44px;
+}
+.sgh-reasoning-shell {
+	padding: 0.5em 0;
+}
+.sgh-reasoning-finding {
+	display: flex;
+	gap: 0.5em;
+	padding: 0.25em 0;
+}
+.sgh-reasoning-verdict {
+	padding: 0.25em 0;
+	font-weight: var(--font-semibold);
+}
+.sgh-reasoning-model-row {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.5em;
+	padding: 0.25em 0;
+}
+.sgh-reasoning-consensus {
+	padding: 0.25em 0;
+}
 
