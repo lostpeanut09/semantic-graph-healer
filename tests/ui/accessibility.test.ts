@@ -398,6 +398,26 @@ describe('focus survival and row activation', () => {
 		expect(tabs.map((tab) => tab.tabIndex)).toEqual([0, -1, -1]);
 	});
 
+	it('lands focus on the list container, never body, when wheel scroll carries the focused row out of the window', async () => {
+		const harness = createHarness(makeFindings(5000));
+		flushSync();
+		harness.focusRow('finding-0');
+		expect(harness.activeRowId()).toBe('finding-0');
+
+		// Simulate a deep mouse-wheel scroll: the focused row unmounts, and in a
+		// real browser focus would fall to <body>.
+		const list = harness.listEl();
+		list.scrollTop = 44 * 4000;
+		list.dispatchEvent(new Event('scroll'));
+		await vi.waitFor(() => {
+			expect(harness.rowById('finding-0')).toBeUndefined();
+		});
+		await vi.waitFor(() => {
+			expect(document.activeElement).toBe(list);
+		});
+		expect(document.activeElement).not.toBe(document.body);
+	});
+
 	it('exposes confidence as percent text and keeps the 44px row-height contract pinned', () => {
 		const harness = createHarness([makeFinding('pct', { confidence: 0.87 })]);
 		flushSync();

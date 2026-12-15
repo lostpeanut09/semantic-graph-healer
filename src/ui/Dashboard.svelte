@@ -369,6 +369,24 @@
 			});
 		}
 	});
+
+	// Wheel-scrolling the focused row out of the rendered window unmounts its
+	// element and drops focus to <body>; the survivor rule above only covers
+	// removal from the filtered list. Land focus on the list container (its
+	// tabindex="-1" exists for this) so keyboard travel resumes from a known
+	// element instead of body. Deliberate mouse scrolling is never fought:
+	// the window is left where the user put it.
+	$effect(() => {
+		const visible = visibleFindings;
+		if (!focusInside || focusedId === null) return;
+		if (visible.some((finding) => finding.id === focusedId)) return;
+		if (!filtered.some((finding) => finding.id === focusedId)) return;
+		void tick().then(() => {
+			if (document.activeElement === document.body) {
+				scrollEl?.focus({ preventScroll: true });
+			}
+		});
+	});
 </script>
 
 <div class="sgh-dashboard">
