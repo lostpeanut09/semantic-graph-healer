@@ -91,6 +91,12 @@ export interface BatchKindClassification {
 /** The shared default threshold: the conflict gate's autoSuggestMin (0.8). */
 export const DEFAULT_BATCH_THRESHOLD = DEFAULT_REPAIR_CONSTANTS.conflict.autoSuggestMin;
 
+const kindRow = (
+	kind: SuggestionKind,
+	destructive: boolean,
+	confidenceSource: BatchConfidenceSource,
+): BatchKindClassification => ({ kind, destructive, confidenceSource, threshold: DEFAULT_BATCH_THRESHOLD });
+
 /**
  * The one gate table, pinned for all 18 suggestion kinds. `triple-relink` is
  * non-destructive at kind level; its `replace-direct` interpretation (and any
@@ -102,12 +108,6 @@ export const DEFAULT_BATCH_THRESHOLD = DEFAULT_REPAIR_CONSTANTS.conflict.autoSug
  * top-1 choice score, gated inside the planner - see the planner branch of
  * {@link unweightedEffectiveConfidence} for the pre-plan fallback).
  */
-const kindRow = (
-	kind: SuggestionKind,
-	destructive: boolean,
-	confidenceSource: BatchConfidenceSource,
-): BatchKindClassification => ({ kind, destructive, confidenceSource, threshold: DEFAULT_BATCH_THRESHOLD });
-
 export const BATCH_KIND_TABLE: Readonly<Record<SuggestionKind, BatchKindClassification>> =
 	Object.freeze({
 		'reconnect-orphan': kindRow('reconnect-orphan', false, 'planner'),
