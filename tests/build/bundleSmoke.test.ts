@@ -51,6 +51,13 @@ describe('bundle smoke', () => {
 		expect(inputs.some((path) => /src\/ui\/[^/]+\.svelte$/.test(path))).toBe(true);
 	});
 
+	it('production metafile includes every dashboard-phase component input', () => {
+		const inputs = metafileInputs();
+		for (const name of ['Dashboard', 'ReasoningShell', 'AnalysisTable', 'GraphPopup', 'Onboarding']) {
+			expect(inputs.some((path) => path.endsWith(`src/ui/${name}.svelte`)), name).toBe(true);
+		}
+	});
+
 	it('built main.js contains the dashboard view-type string', () => {
 		const bundle = readFileSync(bundlePath, 'utf8');
 		expect(bundle).toContain(DASHBOARD_VIEW_TYPE);
