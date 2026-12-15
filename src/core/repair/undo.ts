@@ -155,6 +155,20 @@ export async function undoBatch(
 	}[] = [];
 	try {
 		for (const file of batch.files) {
+			if (file.created === true) {
+				// A created file has no before-image to restore: absent means the
+				// restore already happened (idempotent), byte-equal to the
+				// after-image means deletable, anything else is later user
+				// content and conflicts - it is never deleted.
+				const classification =
+					deps.vault.getFile(file.path) === null
+						? 'already-restored'
+						: (await deps.vault.read(file.path)) === file.after
+							? 'restorable'
+							: 'conflict';
+				classified.push({ file, classification });
+				continue;
+			}
 			const current = await deps.vault.read(file.path);
 			classified.push({
 				file,
@@ -197,7 +211,16 @@ export async function undoBatch(
 			continue;
 		}
 		try {
-			await writeGuarded(deps.guard, deps.vault, entry.file.path, entry.file.after, entry.file.before);
+			if (entry.file.created === true) {
+				// Classification proved the file still byte-equals the after-image;
+				// restoring means deleting it. Verify the deletion landed.
+				await deps.vault.deleteFile(entry.file.path);
+				if (deps.vault.getFile(entry.file.path) !== null) {
+					throw new Error(`delete did not remove ${entry.file.path}`);
+				}
+			} else {
+				await writeGuarded(deps.guard, deps.vault, entry.file.path, entry.file.after, entry.file.before);
+			}
 			reports.push({ path: entry.file.path, outcome: 'restored' });
 			restored.push(entry.file);
 		} catch (cause) {
@@ -292,7 +315,16 @@ async function reapplyRestored(files: readonly MementoFile[], deps: UndoDeps): P
 	const reports: FileReport[] = [];
 	for (const file of [...files].reverse()) {
 		try {
-			await writeGuarded(deps.guard, deps.vault, file.path, file.before, file.after);
+			if (file.created === true) {
+				// The undo deleted this file; re-applying the batch recreates it
+				// with exactly the created content.
+				await deps.vault.create(file.path, file.after);
+				if ((await deps.vault.read(file.path)) !== file.after) {
+					throw new Error(`${file.path} does not hold the content that was written`);
+				}
+			} else {
+				await writeGuarded(deps.guard, deps.vault, file.path, file.before, file.after);
+			}
 			reports.push({ path: file.path, outcome: 'written' });
 		} catch (cause) {
 			reports.push({ path: file.path, outcome: 'conflict', message: messageOf(cause) });
@@ -345,6 +377,19 @@ async function recoverBatch(batch: MementoBatch, deps: UndoDeps): Promise<BatchR
 	const classified: ClassifiedFile[] = [];
 	for (const file of batch.files) {
 		try {
+			if (file.created === true) {
+				// Same absent/after/other rule as undo: absent is not-applied,
+				// byte-equal to the after-image is applied, anything else is a
+				// conflict recovery must never write over.
+				const classification =
+					deps.vault.getFile(file.path) === null
+						? 'not-applied'
+						: (await deps.vault.read(file.path)) === file.after
+							? 'applied'
+							: 'conflict';
+				classified.push({ file, classification });
+				continue;
+			}
 			const current = await deps.vault.read(file.path);
 			classified.push({
 				file,

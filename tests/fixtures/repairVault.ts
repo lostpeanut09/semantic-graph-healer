@@ -104,7 +104,7 @@ export function createRepairVault(options: RepairVaultOptions = {}): RepairVault
 		deleteFile: (path) =>
 			gate(path, async () => {
 				deletes += 1;
-				await app.vault.delete(requireFile(path));
+				await app.fileManager.trashFile(requireFile(path));
 			}),
 	};
 

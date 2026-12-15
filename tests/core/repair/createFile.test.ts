@@ -118,9 +118,11 @@ describe('create-file execution', () => {
 		expect(second.ok).toBe(false);
 		if (!second.ok) {
 			expect(second.error.kind).toBe('conflict');
-			expect(second.error.kind === 'conflict' ? second.error.report.files : []).toEqual([
-				{ path: MOC_PATH, outcome: 'conflict', message: expect.any(String) },
-			]);
+			const files = second.error.kind === 'conflict' ? second.error.report.files : [];
+			expect(files).toHaveLength(1);
+			expect(files[0]?.path).toBe(MOC_PATH);
+			expect(files[0]?.outcome).toBe('conflict');
+			expect(typeof files[0]?.message).toBe('string');
 		}
 		expect(fixture.content(MOC_PATH)).toBe(MOC_CONTENT);
 		expect(fixture.createCalls()).toBe(1);
@@ -186,5 +188,215 @@ describe('create-file execution', () => {
 		expect(stored?.files).toHaveLength(2);
 		expect(stored?.files.find((file) => file.path === MOC_PATH)?.created).toBe(true);
 		expect(stored?.files.find((file) => file.path === 'A.md')?.created).toBeUndefined();
+	});
+});
+
+describe('created-file undo and rollback', () => {
+	it('undo deletes a still-byte-equal created file; a second undo explains itself and writes nothing', async () => {
+		const { fixture, executor } = createHarness();
+		await executor.execute(createPlan('batch-undo-create'));
+		expect(fixture.content(MOC_PATH)).toBe(MOC_CONTENT);
+
+		const undone = await executor.undo('batch-undo-create');
+
+		expect(undone.ok).toBe(true);
+		if (undone.ok) {
+			expect(undone.value.state).toBe('undone');
+			expect(undone.value.files).toEqual([{ path: MOC_PATH, outcome: 'restored' }]);
+		}
+		expect(fixture.vault.getFile(MOC_PATH)).toBeNull();
+		expect(fixture.deleteCalls()).toBe(1);
+
+		const calls = fixture.processCalls();
+		const second = await executor.undo('batch-undo-create');
+		expect(second.ok).toBe(false);
+		if (!second.ok) expect(second.error.kind).toBe('already_undone');
+		expect(fixture.processCalls()).toBe(calls);
+		expect(fixture.deleteCalls()).toBe(1);
+	});
+
+	it('treats an externally deleted created file as already-restored on undo', async () => {
+		const { fixture, executor } = createHarness();
+		await executor.execute(createPlan('batch-undo-absent'));
+		await fixture.externalDelete(MOC_PATH);
+
+		const undone = await executor.undo('batch-undo-absent');
+
+		expect(undone.ok).toBe(true);
+		if (undone.ok) {
+			expect(undone.value.files).toEqual([
+				{ path: MOC_PATH, outcome: 'already-restored' },
+			]);
+		}
+		expect(fixture.deleteCalls()).toBe(0);
+	});
+
+	it('refuses undo when the user edited the created file: edited bytes survive and nothing else is restored', async () => {
+		const { fixture, memento, executor } = createHarness();
+		const plan: RepairPlan = {
+			id: 'plan-batch-undo-edited',
+			batchId: 'batch-undo-edited',
+			reason: { suggestionKind: 'create-moc' },
+			steps: [
+				{ kind: 'create-file', file: MOC_PATH, content: MOC_CONTENT },
+				{ kind: 'append-link', file: 'A.md', linktext: 'MOC - Notes' },
+			],
+		};
+		await executor.execute(plan);
+		const afterA = fixture.content('A.md');
+		const edited = `${MOC_CONTENT}user wrote this after creation\n`;
+		await fixture.externalModify(MOC_PATH, edited);
+
+		const result = await executor.undo('batch-undo-edited');
+
+		expect(result.ok).toBe(false);
+		if (!result.ok) {
+			expect(result.error.kind).toBe('conflict');
+			if (result.error.kind === 'conflict') {
+				expect(result.error.report.files).toContainEqual({
+					path: MOC_PATH,
+					outcome: 'conflict',
+				});
+				expect(result.error.report.files).toContainEqual({
+					path: 'A.md',
+					outcome: 'not-written',
+				});
+			}
+		}
+		// The user-edited MOC is intact byte-for-byte, the child link was NOT
+		// selectively restored (all-or-none), and the batch stays applied.
+		expect(fixture.content(MOC_PATH)).toBe(edited);
+		expect(fixture.content('A.md')).toBe(afterA);
+		expect(fixture.deleteCalls()).toBe(0);
+		expect((await memento.load('batch-undo-edited'))?.state).toBe('applied');
+	});
+
+	it('rollback deletes an earlier created file when a later write fails', async () => {
+		const { fixture, memento, executor } = createHarness();
+		const beforeB = fixture.content('B.md');
+		const plan: RepairPlan = {
+			id: 'plan-batch-rollback-create',
+			batchId: 'batch-rollback-create',
+			reason: { suggestionKind: 'create-moc' },
+			steps: [
+				{ kind: 'create-file', file: MOC_PATH, content: MOC_CONTENT },
+				{ kind: 'append-link', file: 'B.md', linktext: 'MOC - Notes' },
+			],
+		};
+		// Unified write sequence: create is call 1, the B process is call 2.
+		fixture.failWriteAt(2);
+
+		const result = await executor.execute(plan);
+
+		expect(result.ok).toBe(false);
+		if (!result.ok) {
+			expect(result.error.kind).toBe('vault');
+			if (result.error.kind === 'vault') {
+				expect(result.error.report?.state).toBe('rolled-back');
+				expect(result.error.report?.files).toContainEqual({
+					path: MOC_PATH,
+					outcome: 'rolled-back',
+				});
+			}
+		}
+		expect(fixture.vault.getFile(MOC_PATH)).toBeNull();
+		expect(fixture.deleteCalls()).toBe(1);
+		expect(fixture.content('B.md')).toBe(beforeB);
+		expect((await memento.load('batch-rollback-create'))?.state).toBe('rolled-back');
+	});
+
+	it('rollback refuses to delete a created file the user edited mid-batch and reports partial', async () => {
+		const { fixture, memento, executor } = createHarness();
+		const edited = `${MOC_CONTENT}edited during the batch\n`;
+		const plan: RepairPlan = {
+			id: 'plan-batch-rollback-edited',
+			batchId: 'batch-rollback-edited',
+			reason: { suggestionKind: 'create-moc' },
+			steps: [
+				{ kind: 'create-file', file: MOC_PATH, content: MOC_CONTENT },
+				{ kind: 'append-link', file: 'B.md', linktext: 'MOC - Notes' },
+			],
+		};
+		// Before the B write: a concurrent editor changes B (pre-state mismatch,
+		// so the batch aborts) and edits the just-created MOC.
+		fixture.beforeWrite(2, async () => {
+			await fixture.externalModify('B.md', '# B\n\nconcurrent edit\n');
+			await fixture.externalModify(MOC_PATH, edited);
+		});
+
+		const result = await executor.execute(plan);
+
+		expect(result.ok).toBe(false);
+		if (!result.ok) {
+			expect(result.error.kind).toBe('partial');
+			if (result.error.kind === 'partial') {
+				expect(result.error.report.state).toBe('partial');
+				const conflicted = result.error.report.files.find(
+					(file) => file.path === MOC_PATH,
+				);
+				expect(conflicted?.outcome).toBe('conflict');
+				expect(typeof conflicted?.message).toBe('string');
+			}
+		}
+		// Edited content is never deleted; the batch is honestly partial.
+		expect(fixture.content(MOC_PATH)).toBe(edited);
+		expect(fixture.deleteCalls()).toBe(0);
+		expect((await memento.load('batch-rollback-edited'))?.state).toBe('partial');
+	});
+
+	it('recovery classifies a prepared created file by presence and bytes', async () => {
+		const { fixture, memento, executor } = createHarness();
+		const { mementoFileFor } = await import('../../../src/core/repair/repairPlan');
+		const beforeA = fixture.content('A.md');
+		const afterA = `${beforeA}%% sgh:repair %% [[MOC - Notes]]\n`;
+		// Crash after both writes landed but before markApplied.
+		await fixture.app.vault.create(MOC_PATH, MOC_CONTENT);
+		await fixture.externalModify('A.md', afterA);
+		await memento.prepare({
+			batchId: 'batch-recover-created',
+			schemaVersion: MEMENTO_SCHEMA_VERSION,
+			createdAt: 1,
+			lastAccessedAt: 1,
+			state: 'prepared',
+			reason: { suggestionKind: 'create-moc' },
+			files: [
+				mementoFileFor(MOC_PATH, '', MOC_CONTENT, { created: true }),
+				mementoFileFor('A.md', beforeA, afterA),
+			],
+		});
+
+		const recovered = await executor.recover();
+
+		expect(recovered.ok).toBe(true);
+		if (recovered.ok) {
+			expect(recovered.value).toHaveLength(1);
+			expect(recovered.value[0]?.state).toBe('applied');
+		}
+		expect((await memento.load('batch-recover-created'))?.state).toBe('applied');
+	});
+
+	it('recovery treats an absent created file as not-applied', async () => {
+		const { fixture, memento, executor } = createHarness();
+		const { mementoFileFor } = await import('../../../src/core/repair/repairPlan');
+		await memento.prepare({
+			batchId: 'batch-recover-absent',
+			schemaVersion: MEMENTO_SCHEMA_VERSION,
+			createdAt: 1,
+			lastAccessedAt: 1,
+			state: 'prepared',
+			reason: { suggestionKind: 'create-moc' },
+			files: [mementoFileFor(MOC_PATH, '', MOC_CONTENT, { created: true })],
+		});
+
+		const recovered = await executor.recover();
+
+		expect(recovered.ok).toBe(true);
+		if (recovered.ok) {
+			expect(recovered.value[0]?.state).toBe('rolled-back');
+			expect(recovered.value[0]?.files).toEqual([
+				{ path: MOC_PATH, outcome: 'already-restored' },
+			]);
+		}
+		expect(fixture.deleteCalls()).toBe(0);
 	});
 });

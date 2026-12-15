@@ -558,11 +558,12 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 			getFile: (path) => vault.getFileByPath(path),
 			read: (path) => vault.read(requireFile(path)),
 			process: (path, fn) => vault.process(requireFile(path), fn),
-			// Vault API only (never adapter writes): create throws on an existing
-			// path, so a create-file step can never overwrite; delete removes the
-			// file the batch created when undo/rollback proves it untouched.
+			// Vault/FileManager APIs only (never adapter writes): create throws on
+			// an existing path, so a create-file step can never overwrite; deleting
+			// goes through trashFile so the user's deletion preference is honoured
+			// (and an undone creation stays recoverable from the trash).
 			create: (path, data) => vault.create(path, data),
-			deleteFile: (path) => vault.delete(requireFile(path)),
+			deleteFile: (path) => this.app.fileManager.trashFile(requireFile(path)),
 		};
 	}
 
