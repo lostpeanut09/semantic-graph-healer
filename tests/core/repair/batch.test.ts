@@ -288,6 +288,27 @@ describe('batch tracer: prepare -> execute (one plan, one memento) -> undoBatch'
 		expect(harness.fixture.content('C.md')).toContain('up: "[[B]]"');
 	});
 
+	it('recomputes the confirmation requirement from the plan, not the caller flag', async () => {
+		const harness = createHarness();
+		const plan: RepairPlan = {
+			id: 'plan-forge',
+			batchId: 'batch-forge',
+			reason: { suggestionKind: 'add-reciprocal' },
+			steps: [{ kind: 'body-link-remove', file: 'A.md', linktext: 'C', predicate: 'body-holds-token' }],
+		};
+		const prepared = {
+			plan,
+			items: [{ suggestion: reciprocal('A.md', 'B.md'), state: 'pending' as const, files: ['A.md'] }],
+			requiresConfirmation: false,
+		};
+		const refused = await harness.service.executeBatch(prepared);
+		expect(refused.ok).toBe(false);
+		if (!refused.ok) expect(refused.error.kind).toBe('confirmation_required');
+		expect(harness.fixture.processCalls()).toBe(0);
+		const executed = await harness.service.executeBatch(prepared, tokenFor(plan));
+		expect(executed.ok).toBe(true);
+	});
+
 	it('folds two appends to the same file into one memento entry and one write', async () => {
 		const harness = createHarness();
 		const prepared = await harness.service.prepareBatch([

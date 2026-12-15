@@ -11,7 +11,9 @@
  */
 import {
 	composeBatch,
+	DESTRUCTIVE_STEP_KINDS,
 	evaluateBatchGate,
+	isDestructiveSuggestionKind,
 	normalizeBatchInput,
 	projectBatchItems,
 	type BatchItemInput,
@@ -571,7 +573,19 @@ export class RepairService extends EventTarget {
 		token?: ConfirmationToken,
 	): Promise<Result<BatchResult, RepairError>> {
 		const plan = prepared.plan;
-		const refusal = this.checkAndConsumeToken(plan, token, prepared.requiresConfirmation, 'a batch');
+		// The token requirement is recomputed from the plan itself (flag,
+		// reason, destructive steps/kind) - never trusted from the caller.
+		// The composed 'batch' sentinel kind is exempt from the kind check:
+		// composeBatch already folds constituent destructiveness into
+		// reason.destructive.
+		const requiresConfirmation =
+			prepared.requiresConfirmation ||
+			plan.reason.destructive === true ||
+			plan.reason.interpretation === 'replace-direct' ||
+			plan.steps.some((step) => DESTRUCTIVE_STEP_KINDS.includes(step.kind)) ||
+			(plan.reason.suggestionKind !== 'batch' &&
+				isDestructiveSuggestionKind(plan.reason.suggestionKind));
+		const refusal = this.checkAndConsumeToken(plan, token, requiresConfirmation, 'a batch');
 		if (refusal !== null) return { ok: false, error: refusal };
 		this.deps.log?.(
 			`repair ${plan.batchId}: applying batch of ${prepared.items.length} item(s), ${plan.steps.length} step(s)`,
