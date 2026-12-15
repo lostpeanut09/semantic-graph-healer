@@ -1,4 +1,13 @@
-import { FileSystemAdapter, Notice, Platform, Plugin, TFile, parseLinktext } from 'obsidian';
+import {
+	FileSystemAdapter,
+	Notice,
+	Platform,
+	Plugin,
+	TFile,
+	parseLinktext,
+	type EventRef,
+} from 'obsidian';
+import { MetadataCacheOracle } from './adapters/metadataCacheOracle';
 import { NativeCanvasSource } from './adapters/nativeCanvasSource';
 import { linktextPath, resolveLinkpath } from './adapters/linkPaths';
 import { NativeMetadataSource } from './adapters/nativeMetadataSource';
@@ -329,6 +338,9 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 			memento,
 			history,
 			vault: this.repairVault(),
+			// The P0-06 safety net: after every write the metadata cache must re-parse the
+			// file; a positive parse failure rolls the batch back, a timeout only logs.
+			oracle: this.repairOracle(),
 			now: () => Date.now(),
 			log: (message) => this.logger.debug(message),
 		});
@@ -575,6 +587,24 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 				return file instanceof TFile ? this.app.metadataCache.getFileCache(file) : null;
 			},
 		};
+	}
+
+	/**
+	 * The post-write parse oracle over the real metadata cache. The cache is keyed
+	 * by TFile, so the path is resolved first; the event subscription is passed
+	 * through unchanged so the oracle unsubscribes exactly the ref it registered.
+	 */
+	private repairOracle(): MetadataCacheOracle<EventRef> {
+		const cache = this.app.metadataCache;
+		const vault = this.app.vault;
+		return new MetadataCacheOracle({
+			getFileCache: (path) => {
+				const file = vault.getAbstractFileByPath(path);
+				return file instanceof TFile ? cache.getFileCache(file) : null;
+			},
+			on: (name, callback) => cache.on(name, (file) => callback(file)),
+			offref: (ref) => cache.offref(ref),
+		});
 	}
 }
 

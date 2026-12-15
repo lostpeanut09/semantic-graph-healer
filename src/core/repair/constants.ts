@@ -25,10 +25,15 @@ export interface RepairConstants {
 		/** When true, an ai_generated candidate is never pre-selected over an explicit one. */
 		readonly aiNeverAuto: boolean;
 	};
+	/** The post-write parse oracle: how long one file's metadata-cache re-parse may take. */
+	readonly oracle: {
+		readonly timeoutMs: number;
+	};
 }
 
-/** The shipped defaults: 50 batches or 16 MB, and a conservative conflict gate. */
+/** The shipped defaults: 50 batches or 16 MB, a conservative conflict gate and a 2 s oracle wait. */
 export const DEFAULT_REPAIR_CONSTANTS: RepairConstants = Object.freeze({
 	memento: Object.freeze({ maxBatches: 50, maxBytes: 16 * 1024 * 1024 }),
 	conflict: Object.freeze({ autoSuggestMin: 0.8, minMargin: 0.2, aiNeverAuto: true }),
+	oracle: Object.freeze({ timeoutMs: 2000 }),
 });
