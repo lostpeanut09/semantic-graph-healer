@@ -46,7 +46,11 @@ import {
 	applyFrontmatterTagInsert,
 	applyFrontmatterValueRewrite,
 } from './core/repair/linkEdit';
-import { planForSuggestion, REPAIR_PLANNERS } from './core/repair/planner';
+import {
+	DEFAULT_TAG_PROPAGATION,
+	planForSuggestion,
+	REPAIR_PLANNERS,
+} from './core/repair/planner';
 import type { MetadataOracle } from './core/repair/tripleRelink';
 import {
 	appendManagedLink,
@@ -63,6 +67,7 @@ import { SerialQueue } from './infra/serialQueue';
 import { WorkerGraphRunner } from './infra/workerGraphRunner';
 import { WorkerHost } from './infra/workerHost';
 import { mergeEdges, type TypedEdge } from './model/graph';
+import type { NoteFacts } from './model/noteFacts';
 import type { GraphRunner } from './ports/graphEngine';
 import { CapabilityMatrix } from './services/capabilityMatrix';
 import { DETECTION_REPORT_EVENT, DetectionService } from './services/detectionService';
@@ -396,19 +401,75 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 		});
 		this.repairService = new RepairService({
 			executor,
-			planner: (suggestion, deps) =>
-				planForSuggestion(suggestion, {}, {
+			planner: (suggestion, deps) => {
+				// Tag settings are read at plan time through the supplier the
+				// service forwards, so a settings change applies to the next plan
+				// without reconstructing anything (W-04-3).
+				const tagSettings = deps.tagSettings?.();
+				// Case-folded existence set for create-moc unique-ify, rebuilt per
+				// plan call: 'moc - notes.md' must block 'MOC - Notes.md' on
+				// case-insensitive filesystems (P8-10). The executor's inside-queue
+				// re-check remains the race-proof backstop.
+				const existingPaths = new Set(
+					this.app.vault.getFiles().map((file) => file.path.toLowerCase()),
+				);
+				return planForSuggestion(suggestion, {}, {
 					vault: this.repairVault(),
 					links: this.repairLinks(),
 					metadata: this.repairMetadata(),
 					edges: deps.edges,
 					constants: DEFAULT_REPAIR_CONSTANTS,
-				}),
+					exists: (path) => existingPaths.has(path.toLowerCase()),
+					...(deps.snapshot === undefined
+						? {}
+						: {
+								notes: deps.snapshot.notes,
+								communities: deps.snapshot.communities,
+								centrality: deps.snapshot.centrality,
+							}),
+					...(tagSettings === undefined
+						? {}
+						: { tagThreshold: tagSettings.threshold, tagExclusions: tagSettings.exclusions }),
+				});
+			},
 			memento,
 			history,
 			ignore: {
 				add: (a, b) => this.ignorePair(a, b),
 				has: (a, b) => isIgnored(this.settings.repair.ignoredPairs, a, b),
+			},
+			// Planner-context snapshot (B-05-1): fresh NoteFacts per plan call via
+			// the metadata source (per-path errors skipped), communities and
+			// degree centrality from the last detection report's metrics.
+			// Staleness bound: facts are current; communities/centrality are as
+			// of the last detection run. Before the first report there is no
+			// snapshot, and snapshot-dependent planners refuse typed.
+			plannerSnapshot: () => {
+				const report = this.detectionService?.getLastReport() ?? null;
+				if (report === null) return undefined;
+				const notes = new Map<string, NoteFacts>();
+				for (const file of this.app.vault.getMarkdownFiles()) {
+					const facts = this.metadataSource.factsForPath(file.path);
+					if (facts.ok) notes.set(file.path, facts.value);
+				}
+				const communities = new Map<string, number>();
+				const centrality = new Map<string, number>();
+				for (const record of report.metrics) {
+					centrality.set(record.path, record.degree);
+					if (record.community !== null) communities.set(record.path, record.community);
+				}
+				return { notes, communities, centrality };
+			},
+			// Tag-propagation settings read live at plan time (W-04-3): the leaf
+			// when present, the planner defaults when absent.
+			tagSettings: () => {
+				const leaf = this.settings.repair.tagPropagation;
+				return leaf === undefined
+					? {
+							threshold: DEFAULT_TAG_PROPAGATION.threshold,
+							exclusions: [...DEFAULT_TAG_PROPAGATION.exclusions],
+						}
+					: { threshold: leaf.threshold, exclusions: [...leaf.exclusions] };
 			},
 			// REP-12: weights are read live from the parsed settings (a settings
 			// reset therefore takes effect immediately) and feedback persists

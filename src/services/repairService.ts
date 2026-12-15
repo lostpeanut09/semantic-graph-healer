@@ -35,6 +35,7 @@ import type {
 	UndoReport,
 } from '../core/repair/repairPlan';
 import type { LearningDirection, LearningPort } from '../core/repair/learning';
+import type { NoteFacts } from '../model/noteFacts';
 import type { TypedEdge } from '../model/graph';
 import { toGraphError, type Result } from '../model/errors';
 import type { ConfirmationToken } from '../ui/repairConfirmationModal';
@@ -55,12 +56,37 @@ export interface BatchProgressDetail {
 }
 
 /**
- * How a suggestion becomes a validated plan. The service injects only the
- * merged-edge provider; the caller closes over its vault, links and metadata.
+ * One planner-context snapshot: fresh note facts plus the communities and
+ * degree centrality of the last detection run. The production supplier in
+ * main.ts builds it per plan call (facts fresh via the metadata source;
+ * communities/centrality as of the last report) and returns `undefined`
+ * before the first detection run, which planners refuse typed - never a throw.
+ */
+export interface PlannerSnapshot {
+	readonly notes: ReadonlyMap<string, NoteFacts>;
+	readonly communities: ReadonlyMap<string, number>;
+	readonly centrality: ReadonlyMap<string, number>;
+}
+
+/** Reads the tag-propagation settings at plan time (never cached by the service). */
+export type TagPropagationSettingsSupplier = () => {
+	readonly threshold: number;
+	readonly exclusions: readonly string[];
+};
+
+/**
+ * How a suggestion becomes a validated plan. The service injects the merged-edge
+ * provider plus, when the optional suppliers below are wired, the planner
+ * snapshot and the tag-settings supplier; the caller closes over its vault,
+ * links and metadata. Absent suppliers preserve the edges-only call shape.
  */
 export type RepairPlannerFn = (
 	suggestion: Suggestion,
-	deps: { readonly edges: (path: string) => readonly TypedEdge[] },
+	deps: {
+		readonly edges: (path: string) => readonly TypedEdge[];
+		readonly snapshot?: PlannerSnapshot;
+		readonly tagSettings?: TagPropagationSettingsSupplier;
+	},
 ) => Promise<Result<RepairPlan, RepairError>>;
 
 /**
@@ -90,6 +116,19 @@ export interface RepairServiceDeps {
 	readonly edges: (path: string) => readonly TypedEdge[];
 	/** Deliberately `whenIdle` only - the repair service never takes an exclusive section. */
 	readonly index: { whenIdle(): Promise<void> };
+	/**
+	 * Production planner-context supplier: invoked fresh on every plan call
+	 * (review and each batch item), never cached. `undefined` means no
+	 * detection report exists yet; snapshot-dependent planners then refuse
+	 * typed instead of throwing. Absent = today's edges-only behavior.
+	 */
+	readonly plannerSnapshot?: () => PlannerSnapshot | undefined;
+	/**
+	 * Tag-propagation settings supplier, forwarded to the planner so the
+	 * threshold/exclusions are read at plan time from live settings.
+	 * Absent = planner defaults apply, exactly as before this seam existed.
+	 */
+	readonly tagSettings?: TagPropagationSettingsSupplier;
 	readonly files?: () => readonly string[];
 	readonly now?: () => number;
 	readonly log?: (message: string) => void;
@@ -211,6 +250,25 @@ export class RepairService extends EventTarget {
 	}
 
 	/**
+	 * The deps handed to the planner for ONE plan call. The snapshot supplier
+	 * runs here, per call, so facts are always current (no caching inside the
+	 * service); the tag-settings supplier itself is forwarded so settings are
+	 * read at plan time. Absent suppliers keep the exact edges-only shape.
+	 */
+	private plannerCallDeps(): {
+		edges: (path: string) => readonly TypedEdge[];
+		snapshot?: PlannerSnapshot;
+		tagSettings?: TagPropagationSettingsSupplier;
+	} {
+		const snapshot = this.deps.plannerSnapshot?.();
+		return {
+			edges: this.deps.edges,
+			...(snapshot === undefined ? {} : { snapshot }),
+			...(this.deps.tagSettings === undefined ? {} : { tagSettings: this.deps.tagSettings }),
+		};
+	}
+
+	/**
 	 * A vault-flavoured RepairError from any thrown value. `toGraphError` always
 	 * yields the vault variant at runtime; the union is narrowed so the message
 	 * is read without a cast.
@@ -227,11 +285,16 @@ export class RepairService extends EventTarget {
 	 * is a typed `not_found` instead of a modal for a stale path (T-07-16).
 	 */
 	async review(suggestion: Suggestion): Promise<Result<RepairPlan, RepairError>> {
-		const planned = await this.deps.planner(suggestion, { edges: this.deps.edges });
+		const planned = await this.deps.planner(suggestion, this.plannerCallDeps());
 		if (!planned.ok) return planned;
 		if (this.deps.files !== undefined) {
 			const known = new Set(this.deps.files());
-			const missing = planned.value.steps.find((step) => !known.has(step.file));
+			// create-file steps target a note that must NOT exist yet, so they are
+			// exempt from the vanished-note check (the executor re-checks absence
+			// inside the queue before creating).
+			const missing = planned.value.steps.find(
+				(step) => step.kind !== 'create-file' && !known.has(step.file),
+			);
 			if (missing !== undefined) {
 				return {
 					ok: false,
@@ -434,7 +497,7 @@ export class RepairService extends EventTarget {
 				};
 				continue;
 			}
-			const plannedResult = await this.deps.planner(suggestion, { edges: this.deps.edges });
+			const plannedResult = await this.deps.planner(suggestion, this.plannerCallDeps());
 			if (!plannedResult.ok) {
 				results[index] = {
 					suggestion,
@@ -457,7 +520,10 @@ export class RepairService extends EventTarget {
 			}
 			if (this.deps.files !== undefined) {
 				const known = new Set(this.deps.files());
-				const missing = plan.steps.find((step) => !known.has(step.file));
+				// create-file targets must not exist yet (see review()).
+				const missing = plan.steps.find(
+					(step) => step.kind !== 'create-file' && !known.has(step.file),
+				);
 				if (missing !== undefined) {
 					results[index] = {
 						suggestion,

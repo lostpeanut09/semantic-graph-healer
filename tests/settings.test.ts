@@ -771,6 +771,14 @@ describe('repair tag propagation settings (REP-09)', () => {
 		 expect(result.repair.tagPropagation).toEqual({ threshold: 0.6, exclusions: ['draft'] });
 	});
 
+	 it('reads the persisted leaf through the planner-supplier shape exactly', () => {
+		const result = parse({ repair: { tagPropagation: { threshold: 0.6, exclusions: ['draft'] } } });
+		// The shape the repair pipeline's tagSettings supplier hands the planner.
+		const supplierShape: { threshold: number; exclusions: readonly string[] } =
+			result.repair.tagPropagation ?? { threshold: 0.8, exclusions: [] };
+		 expect(supplierShape).toEqual({ threshold: 0.6, exclusions: ['draft'] });
+	});
+
 	 it('sanitizes malformed leaves per leaf while valid siblings survive', () => {
 		const clamped = parse({ repair: { tagPropagation: { threshold: 2, exclusions: [' Draft ', 42, 'draft', ''] } } });
 		 expect(clamped.repair.tagPropagation).toEqual({ threshold: 1, exclusions: ['draft'] });

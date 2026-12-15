@@ -41,9 +41,10 @@ export interface PlannerDeps {
 	readonly constants?: RepairConstants;
 	/**
 	 * Note facts for plan-time re-validation (propagate-tags reads the parent's
-	 * FRONTMATTER tags and each child's merged tags from here). The production
-	 * supplier lands with the repair-pipeline wiring; absent this, the metadata
-	 * oracle is the fallback source and absent both the planner refuses typed.
+	 * FRONTMATTER tags and each child's merged tags from here; reconnect-orphan
+	 * ranks candidates over them). Supplied fresh per plan call by the repair
+	 * pipeline's planner-snapshot closure in main.ts; absent this, the metadata
+	 * oracle is propagate-tags' fallback source and snapshot planners refuse typed.
 	 */
 	readonly notes?: ReadonlyMap<string, NoteFacts>;
 	/**
@@ -253,9 +254,9 @@ function frontmatterTagsOfRaw(frontmatter: unknown): string[] {
  * after dropping children that already carry the tag in their merged facts)
  * must meet the threshold. Exclusions match the tag value by substring.
  * Production settings injection is read at plan time from PlannerDeps
- * ({tagThreshold, tagExclusions}); the shipped wiring that fills them from
- * settings lands with the repair-pipeline closure, and the safe defaults
- * above apply until then.
+ * ({tagThreshold, tagExclusions}), filled by the repair-pipeline closure in
+ * main.ts from the live settings leaf; the safe defaults above apply when
+ * the leaf (or the supplier) is absent.
  */
 const propagateTags: Planner = {
 	kind: 'propagate-tags',

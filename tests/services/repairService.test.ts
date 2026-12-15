@@ -19,9 +19,11 @@ import type { ConfirmationToken } from '../../src/ui/repairConfirmationModal';
 import {
 	REPAIR_REPORT_EVENT,
 	RepairService,
+	type PlannerSnapshot,
 	type RepairPlannerFn,
 	type RepairValidator,
 } from '../../src/services/repairService';
+import type { NoteFacts } from '../../src/model/noteFacts';
 import { createRepairVault } from '../fixtures/repairVault';
 
 const tokenFor = (plan: RepairPlan): ConfirmationToken => ({
@@ -90,6 +92,9 @@ class MemoryHistory implements HistoryPort {
 interface HarnessOptions {
 	planner?: RepairPlannerFn;
 	files?: () => readonly string[];
+	edges?: (path: string) => readonly TypedEdge[];
+	plannerSnapshot?: () => PlannerSnapshot | undefined;
+	tagSettings?: () => { threshold: number; exclusions: readonly string[] };
 	plannerValidators?: readonly RepairValidator[];
 	validatorTimeoutMs?: number;
 }
@@ -121,7 +126,7 @@ function createHarness(options: HarnessOptions = {}) {
 			return key !== null && ignored.has(key);
 		},
 	};
-	const edges = vi.fn((_path: string): readonly TypedEdge[] => []);
+	const edges = options.edges ?? vi.fn((_path: string): readonly TypedEdge[] => []);
 	const whenIdle = vi.fn(async () => undefined);
 	// The index dep has no runExclusive member by contract; a fake that would throw
 	// proves the service never reaches for one even when handed the whole service.
@@ -148,6 +153,8 @@ function createHarness(options: HarnessOptions = {}) {
 		...(options.validatorTimeoutMs === undefined
 			? {}
 			: { validatorTimeoutMs: options.validatorTimeoutMs }),
+		...(options.plannerSnapshot === undefined ? {} : { plannerSnapshot: options.plannerSnapshot }),
+		...(options.tagSettings === undefined ? {} : { tagSettings: options.tagSettings }),
 	});
 	return { fixture, queue, memento, history, executor, service, ignore, edges, index, whenIdle, runExclusive };
 }
@@ -488,6 +495,243 @@ describe('RepairService', () => {
 			expect(reviewed.ok).toBe(false);
 			if (!reviewed.ok) expect(reviewed.error.message).toContain('timed out');
 		});
+	});
+});
+
+/**
+ * The production-shaped planner closure (mirrors main.ts setupRepairPipeline):
+ * forwards the service-supplied snapshot and the at-plan-time tag settings
+ * into PlannerDeps without any hand-injected deps at the review call site.
+ */
+function productionShapedPlanner(
+	extra: { readonly exists?: (path: string) => boolean } = {},
+): RepairPlannerFn {
+	return async (suggestion, deps) =>
+		planForSuggestion(suggestion, {}, {
+			edges: deps.edges,
+			...(deps.snapshot === undefined
+				? {}
+				: {
+						notes: deps.snapshot.notes,
+						communities: deps.snapshot.communities,
+						centrality: deps.snapshot.centrality,
+					}),
+			...(deps.tagSettings === undefined
+				? {}
+				: (() => {
+						const tag = deps.tagSettings();
+						return { tagThreshold: tag.threshold, tagExclusions: tag.exclusions };
+					})()),
+			...(extra.exists === undefined ? {} : { exists: extra.exists }),
+		});
+}
+
+/** One note's facts for supplier fixtures (merged tags + frontmatter tags set apart). */
+function supplierFacts(
+	path: string,
+	mergedTags: readonly string[],
+	folder: string,
+	frontmatterTags: readonly string[] = [],
+): NoteFacts {
+	return {
+		path,
+		name: path.replace(/\.md$/, '').split('/').pop() ?? path,
+		folder,
+		tags: [...mergedTags],
+		frontmatter: {
+			multiValueKeys:
+				frontmatterTags.length > 0 ? [{ key: 'tags', values: [...frontmatterTags] }] : [],
+			scalars: {},
+		},
+		mtime: 0,
+	};
+}
+
+/** The strong reconnect snapshot: Context shares tags, folder depth and max centrality. */
+function strongSnapshot(): PlannerSnapshot {
+	return {
+		notes: new Map<string, NoteFacts>([
+			['Orphan.md', supplierFacts('Orphan.md', ['chemistry', 'organic'], 'notes/sub')],
+			[
+				'notes/sub/Context.md',
+				supplierFacts('notes/sub/Context.md', ['chemistry', 'organic'], 'notes/sub'),
+			],
+			['Other.md', supplierFacts('Other.md', ['chemistry'], '')],
+		]),
+		communities: new Map([
+			['Orphan.md', 7],
+			['notes/sub/Context.md', 7],
+			['Other.md', 3],
+		]),
+		centrality: new Map([
+			['Orphan.md', 0],
+			['notes/sub/Context.md', 10],
+			['Other.md', 1],
+		]),
+	};
+}
+
+describe('planner snapshot and tag settings suppliers', () => {
+	it('reviews reconnect-orphan through the snapshot supplier alone, with zero writes', async () => {
+		const harness = createHarness({
+			planner: productionShapedPlanner(),
+			plannerSnapshot: () => strongSnapshot(),
+			files: () => ['Orphan.md', 'notes/sub/Context.md', 'Other.md'],
+		});
+
+		const reviewed = await harness.service.review({
+			kind: 'reconnect-orphan',
+			payload: { note: 'Orphan.md' },
+		});
+
+		expect(reviewed.ok).toBe(true);
+		if (!reviewed.ok) return;
+		expect(reviewed.value.steps).toEqual([
+			{ kind: 'append-link', file: 'Orphan.md', linktext: 'notes/sub/Context' },
+		]);
+		expect(harness.fixture.processCalls()).toBe(0);
+	});
+
+	it('returns the typed missing-snapshot rejection (never a throw) before any snapshot exists', async () => {
+		const harness = createHarness({
+			planner: productionShapedPlanner(),
+			plannerSnapshot: () => undefined,
+			files: () => ['Orphan.md'],
+		});
+
+		const reviewed = await harness.service.review({
+			kind: 'reconnect-orphan',
+			payload: { note: 'Orphan.md' },
+		});
+
+		expect(reviewed.ok).toBe(false);
+		if (!reviewed.ok) {
+			expect(reviewed.error.kind).toBe('unknown_suggestion');
+			if (reviewed.error.kind === 'unknown_suggestion') {
+				expect(reviewed.error.message).toContain('communities');
+			}
+		}
+	});
+
+	it('rebuilds the snapshot from current facts on every review (no service-side caching)', async () => {
+		const base = strongSnapshot();
+		const notes = new Map(base.notes);
+		notes.set('notes/sub/Context.md', supplierFacts('notes/sub/Context.md', [], 'notes/sub'));
+		let calls = 0;
+		const harness = createHarness({
+			planner: productionShapedPlanner(),
+			plannerSnapshot: () => {
+				calls += 1;
+				return { ...base, notes };
+			},
+			files: () => ['Orphan.md', 'notes/sub/Context.md', 'Other.md'],
+		});
+		const suggestion: Suggestion = { kind: 'reconnect-orphan', payload: { note: 'Orphan.md' } };
+
+		const first = await harness.service.review(suggestion);
+		expect(first.ok).toBe(false);
+
+		notes.set(
+			'notes/sub/Context.md',
+			supplierFacts('notes/sub/Context.md', ['chemistry', 'organic'], 'notes/sub'),
+		);
+		const second = await harness.service.review(suggestion);
+		expect(second.ok).toBe(true);
+		expect(calls).toBe(2);
+	});
+
+	it('reads tag settings at plan time: flipping the threshold flips the propagate-tags outcome', async () => {
+		const parent = 'P.md';
+		const children = ['C1.md', 'C2.md', 'C3.md', 'C4.md', 'C5.md'];
+		const upEdge = (child: string): TypedEdge => ({
+			source: child,
+			target: parent,
+			kind: 'explicit',
+			confidence: 1,
+			linktext: 'P',
+			provenance: 'frontmatter',
+			provenanceKey: 'up',
+			resolved: true,
+		});
+		const childSet = new Set(children);
+		const notes = new Map<string, NoteFacts>([
+			[parent, supplierFacts(parent, ['chemistry'], '', ['chemistry'])],
+			...children.map(
+				(child) =>
+					[
+						child,
+						supplierFacts(child, child === 'C5.md' ? [] : ['chemistry'], ''),
+					] as const,
+			),
+		]);
+		let threshold = 0.9;
+		const harness = createHarness({
+			planner: productionShapedPlanner(),
+			plannerSnapshot: () => ({
+				notes,
+				communities: new Map(),
+				centrality: new Map(),
+			}),
+			tagSettings: () => ({ threshold, exclusions: [] }),
+			edges: (path) => (childSet.has(path) ? [upEdge(path)] : []),
+			files: () => [parent, ...children],
+		});
+		const suggestion: Suggestion = {
+			kind: 'propagate-tags',
+			payload: { parent, tag: 'chemistry', missingChildren: ['C5.md'], totalChildren: 5 },
+		};
+
+		// Coverage is 0.80: refused at a 0.90 supplier threshold...
+		const refused = await harness.service.review(suggestion);
+		expect(refused.ok).toBe(false);
+
+		// ...and planned the moment the supplier flips, with no reconstruction.
+		threshold = 0.6;
+		const planned = await harness.service.review(suggestion);
+		expect(planned.ok).toBe(true);
+		if (planned.ok) {
+			expect(planned.value.steps).toEqual([
+				{ kind: 'frontmatter-tag-insert', file: 'C5.md', tag: 'chemistry' },
+			]);
+		}
+	});
+
+	it('reviews and batch-prepares a create-moc whose new file is not in the vault file list yet', async () => {
+		const harness = createHarness({
+			planner: productionShapedPlanner({ exists: () => false }),
+			files: () => ['A.md', 'B.md', 'C.md'],
+		});
+		const suggestion: Suggestion = {
+			kind: 'create-moc',
+			payload: { community: 7, title: 'MOC - Notes', members: ['A.md', 'B.md'] },
+		};
+
+		const reviewed = await harness.service.review(suggestion);
+		expect(reviewed.ok).toBe(true);
+		if (reviewed.ok) {
+			expect(reviewed.value.steps).toEqual([
+				{
+					kind: 'create-file',
+					file: 'MOC - Notes.md',
+					content: '# MOC - Notes\n- [[A]]\n- [[B]]\n',
+				},
+			]);
+		}
+
+		const prepared = await harness.service.prepareBatch([
+			{
+				suggestion,
+				finding: {
+					id: 'finding-moc',
+					kind: 'missing-reciprocal',
+					confidence: 1,
+					notes: ['A.md'],
+					explanation: 'test finding',
+					suggestion,
+				},
+			},
+		]);
+		expect(prepared.items.map((item) => item.state)).toEqual(['pending']);
 	});
 });
 
