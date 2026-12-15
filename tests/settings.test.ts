@@ -8,6 +8,7 @@ import { IGNORE_MAX_PAIRS } from '../src/core/repair/ignore';
 import { AI_PROVIDER_KEY_ID, KeychainService } from '../src/services/keychainService';
 import { AI_PROVIDERS, DEFAULT_SETTINGS, parseJsonSafe, settingsSchema, type PluginSettings } from '../src/types';
 import { createConfiguredApp, createManifest } from './conftest';
+import { DEFAULT_TAG_PROPAGATION } from '../src/core/repair/planner';
 
 /** The mock's constructor hook, the only seam a Notice assertion can spy on. */
 type NoticeHook = { constructor__(message: DocumentFragment | string, duration?: number): void };
@@ -784,6 +785,21 @@ describe('repair tag propagation settings (REP-09)', () => {
 		 expect(clamped.repair.tagPropagation).toEqual({ threshold: 1, exclusions: ['draft'] });
 		const fallback = parse({ repair: { tagPropagation: { threshold: 'high', exclusions: 'draft' } } });
 		 expect(fallback.repair.tagPropagation).toEqual({ threshold: 0.8, exclusions: ['moc', 'index', 'dashboard'] });
+	});
+
+	 it('pins schema, settings-control and planner tag defaults together', () => {
+		const { tab } = makeTab({ ai: {}, diagnostics: {}, thresholds: {}, repair: { ignoredPairs: [] } });
+		expect(tab.getControlValue('repair-tag-threshold')).toBe(DEFAULT_TAG_PROPAGATION.threshold);
+		expect(tab.getControlValue('repair-tag-exclusions')).toBe(
+			DEFAULT_TAG_PROPAGATION.exclusions.join(', '),
+		);
+		const schemaDefaults = parse({
+			repair: { tagPropagation: { threshold: 'high', exclusions: 'draft' } },
+		}).repair.tagPropagation;
+		expect(schemaDefaults).toEqual({
+			threshold: DEFAULT_TAG_PROPAGATION.threshold,
+			exclusions: [...DEFAULT_TAG_PROPAGATION.exclusions],
+		});
 	});
 
 	 it('persists threshold and exclusions through the merge-on-write patch path only', async () => {
