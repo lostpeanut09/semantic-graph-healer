@@ -520,6 +520,22 @@ describe('REP-04 gate table (classification, confidence source, threshold)', () 
 		expect(effective.detail).not.toContain('ai_generated 0.90 wins');
 	});
 
+	it('never lets a sole ai_generated edge lift eligibility above the finding value', () => {
+		const edges = (): readonly TypedEdge[] => [
+			{
+				source: 'A.md',
+				target: 'B.md',
+				kind: 'ai_generated',
+				confidence: 0.95,
+				linktext: 'B',
+				provenance: 'body',
+				resolved: true,
+			},
+		];
+		const effective = effectiveConfidence(inputFor(reciprocal('A.md', 'B.md'), 0.5), { edges });
+		expect(effective.value).toBe(0.5);
+	});
+
 	it('skips below-threshold items with effective vs threshold in the reason and writes nothing', async () => {
 		const harness = createHarness();
 		const prepared = await harness.service.prepareBatch([

@@ -340,8 +340,9 @@ function unweightedEffectiveConfidence(
 		};
 	}
 	// Explicit edges are the merge base: strict-> keeps them on an equal-confidence tie.
+	// ai_generated edges never lift eligibility (aiNeverAuto): excluded from the gate max.
 	const merged = mergeEdges(
-		derived.filter((edge) => edge.kind !== 'explicit'),
+		derived.filter((edge) => edge.kind !== 'explicit' && edge.kind !== 'ai_generated'),
 		derived.filter((edge) => edge.kind === 'explicit'),
 	);
 	let best: TypedEdge | undefined;
