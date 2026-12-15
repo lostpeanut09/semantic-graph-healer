@@ -1,6 +1,20 @@
 import { App, Notice } from 'obsidian';
 import { describe, expect, it, vi } from 'vitest';
-import { buildCommands, buildDetectionCommand, buildRepairCommand } from '../src/commands';
+import {
+	buildApplyAllCommand,
+	buildCommands,
+	buildDetectionCommand,
+	buildRepairCommand,
+} from '../src/commands';
+import type { Suggestion, SuggestionKind } from '../src/core/detection/types';
+import type {
+	BatchItemResult,
+	BatchItemState,
+	BatchResult,
+	PreparedBatch,
+} from '../src/core/repair/batch';
+import type { Result } from '../src/model/errors';
+import type { RepairError } from '../src/core/repair/repairPlan';
 import { CapabilityMatrix } from '../src/services/capabilityMatrix';
 import type { ConfirmationToken, RepairSummary } from '../src/ui/repairConfirmationModal';
 import { createConfiguredApp } from './conftest';
@@ -222,5 +236,255 @@ describe('buildRepairCommand', () => {
 		const message = notify.mock.calls[0]?.[0] as string;
 		expect(message).toContain('repair failed');
 		expect(message).toContain('writer died');
+	});
+});
+
+const batchSuggestion = (kind: SuggestionKind = 'add-reciprocal'): Suggestion => ({
+	kind,
+	payload: { source: 'A.md', target: 'B.md' },
+});
+
+const batchItem = (state: BatchItemState, kind?: SuggestionKind): BatchItemResult => ({
+	suggestion: batchSuggestion(kind),
+	state,
+	...(state === 'skipped' ? { reason: 'below the confidence gate' } : {}),
+});
+
+const preparedBatch = (overrides: {
+	requiresConfirmation?: boolean;
+	items: readonly BatchItemResult[];
+}): PreparedBatch => ({
+	plan: {
+		id: 'plan-batch-1',
+		batchId: 'batch-1',
+		reason: { suggestionKind: 'add-reciprocal' },
+		steps: [],
+	},
+	items: overrides.items,
+	requiresConfirmation: overrides.requiresConfirmation ?? false,
+});
+
+describe('buildApplyAllCommand', () => {
+	/**
+	 * The fake service mirrors the real two-phase contract (08-01): a token
+	 * must name the prepared plan, destructive batches require one, and
+	 * exactly one execution projects per-item states from the outcome.
+	 */
+	const fakes = (prepared: PreparedBatch) => {
+		const order: string[] = [];
+		const messages: string[] = [];
+		const notify = vi.fn<(message: string) => void>((message) => {
+			order.push('notify');
+			messages.push(message);
+		});
+		const prepareBatch = vi.fn(async (_inputs: readonly unknown[]) => {
+			order.push('prepare');
+			return prepared;
+		});
+		const executeBatch = vi.fn<
+			(
+				prepared: PreparedBatch,
+				token?: ConfirmationToken,
+			) => Promise<Result<BatchResult, RepairError>>
+		>(async (preparedArg, tokenArg) => {
+			order.push('execute');
+			if (tokenArg !== undefined && tokenArg.planId !== preparedArg.plan.id) {
+				return {
+					ok: false,
+					error: {
+						kind: 'confirmation_required',
+						planId: preparedArg.plan.id,
+						message: 'the confirmation token was minted for a different plan',
+					} satisfies RepairError,
+				};
+			}
+			if (preparedArg.requiresConfirmation && tokenArg === undefined) {
+				return {
+					ok: false,
+					error: {
+						kind: 'confirmation_required',
+						planId: preparedArg.plan.id,
+						message: 'a batch needs the confirmation token from the modal',
+					} satisfies RepairError,
+				};
+			}
+			const items = preparedArg.items.map((item) => ({
+				...item,
+				state: item.state === 'pending' ? 'applied' : item.state,
+			}));
+			return {
+				ok: true,
+				value: {
+					batchId: preparedArg.plan.batchId,
+					planId: preparedArg.plan.id,
+					items,
+					report: { batchId: preparedArg.plan.batchId, state: 'applied' as const, files: [] },
+				},
+			};
+		});
+		const openModal = vi.fn(async (preparedArg: PreparedBatch) => {
+			order.push('modal');
+			return { confirmedByUser: true as const, planId: preparedArg.plan.id };
+		});
+		const service = { prepareBatch, executeBatch };
+		return { order, messages, notify, prepareBatch, executeBatch, openModal, service };
+	};
+
+	const inputs = [{ suggestion: batchSuggestion(), finding: undefined }];
+
+	it('registers the apply-all command with its documented id and name', () => {
+		const prepared = preparedBatch({ items: [] });
+		const { service, openModal, notify } = fakes(prepared);
+
+		const command = buildApplyAllCommand(() => inputs, service, openModal, notify);
+
+		expect(command.id).toBe('sgh-apply-all');
+		expect(command.name).toBe('Apply all suggestions');
+	});
+
+	it('notifies zero eligible and never prepares or executes when there are no inputs', async () => {
+		const prepared = preparedBatch({ items: [] });
+		const { service, prepareBatch, executeBatch, openModal, notify } = fakes(prepared);
+
+		buildApplyAllCommand(() => [], service, openModal, notify).callback?.();
+
+		await vi.waitFor(() => expect(notify).toHaveBeenCalledTimes(1));
+		const message = notify.mock.calls[0]?.[0] as string;
+		expect(message).toContain('no eligible suggestions');
+		expect(prepareBatch).not.toHaveBeenCalled();
+		expect(executeBatch).not.toHaveBeenCalled();
+		expect(openModal).not.toHaveBeenCalled();
+	});
+
+	it('is preview-only when every input is gated out: zero eligible notice, executor untouched', async () => {
+		const prepared = preparedBatch({
+			items: [batchItem('skipped'), batchItem('skipped', 'break-cycle')],
+		});
+		const { service, prepareBatch, executeBatch, openModal, notify } = fakes(prepared);
+
+		buildApplyAllCommand(() => inputs, service, openModal, notify).callback?.();
+
+		await vi.waitFor(() => expect(notify).toHaveBeenCalledTimes(1));
+		const message = notify.mock.calls[0]?.[0] as string;
+		expect(message).toContain('no eligible suggestions');
+		expect(message).toContain('2 skipped');
+		expect(prepareBatch).toHaveBeenCalledTimes(1);
+		expect(executeBatch).not.toHaveBeenCalled();
+		expect(openModal).not.toHaveBeenCalled();
+	});
+
+	it('prepares once, executes exactly once behind start/end notices, and reports applied/skipped counts', async () => {
+		const prepared = preparedBatch({
+			items: [batchItem('pending'), batchItem('pending'), batchItem('skipped')],
+		});
+		const { order, messages, service, prepareBatch, executeBatch, openModal, notify } =
+			fakes(prepared);
+
+		buildApplyAllCommand(() => inputs, service, openModal, notify).callback?.();
+
+		await vi.waitFor(() => expect(executeBatch).toHaveBeenCalledTimes(1));
+		await vi.waitFor(() => expect(notify).toHaveBeenCalledTimes(2));
+
+		expect(prepareBatch).toHaveBeenCalledTimes(1);
+		expect(prepareBatch).toHaveBeenCalledWith(inputs);
+		expect(executeBatch).toHaveBeenCalledTimes(1);
+		expect(executeBatch).toHaveBeenCalledWith(prepared, undefined);
+		expect(openModal).not.toHaveBeenCalled();
+
+		// Start notice before the single execution; end notice carries the counts.
+		expect(order.indexOf('notify')).toBeLessThan(order.indexOf('execute'));
+		expect(messages[0]).toContain('applying');
+		const end = messages[messages.length - 1] as string;
+		expect(end).toContain('finished');
+		expect(end).toContain('2 applied');
+		expect(end).toContain('1 skipped');
+	});
+
+	it('mints the token for the prepared plan id through the modal before executing a destructive batch', async () => {
+		const prepared = preparedBatch({
+			requiresConfirmation: true,
+			items: [batchItem('pending', 'break-cycle')],
+		});
+		const { order, service, executeBatch, openModal, notify } = fakes(prepared);
+
+		buildApplyAllCommand(() => inputs, service, openModal, notify).callback?.();
+
+		await vi.waitFor(() => expect(executeBatch).toHaveBeenCalledTimes(1));
+
+		expect(order).toEqual(['prepare', 'modal', 'notify', 'execute', 'notify']);
+		expect(openModal).toHaveBeenCalledWith(prepared);
+		expect(executeBatch).toHaveBeenCalledWith(prepared, {
+			confirmedByUser: true,
+			planId: 'plan-batch-1',
+		});
+		expect(notify).toHaveBeenCalledTimes(2);
+	});
+
+	it('never executes when the confirmation modal is cancelled (zero writes)', async () => {
+		const prepared = preparedBatch({
+			requiresConfirmation: true,
+			items: [batchItem('pending', 'break-cycle')],
+		});
+		const { service, executeBatch, notify } = fakes(prepared);
+		const openModal = vi.fn(async () => null);
+		const loadInputs = () => inputs;
+
+		buildApplyAllCommand(loadInputs, service, openModal, notify).callback?.();
+
+		await vi.waitFor(() => expect(openModal).toHaveBeenCalledTimes(1));
+		await vi.waitFor(() =>
+			expect(notify).toHaveBeenCalledWith(expect.stringContaining('cancelled')),
+		);
+		expect(executeBatch).not.toHaveBeenCalled();
+	});
+
+	it('surfaces the typed refusal when the token names a different plan', async () => {
+		const prepared = preparedBatch({
+			requiresConfirmation: true,
+			items: [batchItem('pending', 'break-cycle')],
+		});
+		const { service, executeBatch, notify } = fakes(prepared);
+		const openModal = vi.fn(async () => ({
+			confirmedByUser: true as const,
+			planId: 'plan-someone-else',
+		}));
+
+		buildApplyAllCommand(() => inputs, service, openModal, notify).callback?.();
+
+		await vi.waitFor(() => expect(executeBatch).toHaveBeenCalledTimes(1));
+		await vi.waitFor(() =>
+			expect(notify).toHaveBeenCalledWith(
+				expect.stringContaining('confirmation_required'),
+			),
+		);
+		const failure = notify.mock.calls
+			.map(([message]) => message)
+			.find((message) => message.includes('failed'));
+		expect(failure).toContain('confirmation_required');
+		expect(failure).toContain('different plan');
+	});
+
+	it('notifies a failure line instead of throwing when execution rejects', async () => {
+		const prepared = preparedBatch({ items: [batchItem('pending')] });
+		const { service, notify } = fakes(prepared);
+		const openModal = vi.fn(async () => null);
+		const rejecting = {
+			prepareBatch: service.prepareBatch,
+			executeBatch: vi.fn(async () => {
+				throw new Error('writer died');
+			}),
+		};
+
+		expect(() => {
+			buildApplyAllCommand(() => inputs, rejecting, openModal, notify).callback?.();
+		}).not.toThrow();
+
+		await vi.waitFor(() =>
+			expect(notify).toHaveBeenCalledWith(expect.stringContaining('apply all failed')),
+		);
+		const failure = notify.mock.calls
+			.map(([message]) => message)
+			.find((message) => message.includes('apply all failed'));
+		expect(failure).toContain('writer died');
 	});
 });

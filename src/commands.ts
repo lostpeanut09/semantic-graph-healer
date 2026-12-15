@@ -1,6 +1,9 @@
 import { Notice } from 'obsidian';
 import type { Command } from 'obsidian';
-import { toGraphError, withErrorBoundary } from './model/errors';
+import type { Suggestion } from './core/detection/types';
+import type { BatchItemInput, BatchResult, PreparedBatch } from './core/repair/batch';
+import type { RepairError } from './core/repair/repairPlan';
+import { toGraphError, withErrorBoundary, type Result } from './model/errors';
 import type { CapabilityMatrix } from './services/capabilityMatrix';
 import type { ConfirmationToken, RepairSummary } from './ui/repairConfirmationModal';
 
@@ -64,6 +67,87 @@ export function buildRepairCommand(
 					const detail = error.kind === 'vault' ? `: ${error.message}` : '';
 					notify(`Semantic Graph Healer: repair failed (${error.kind})${detail}`);
 				});
+		},
+	};
+}
+
+/** The batch surface the Apply All command drives: prepare once, execute once. */
+export interface BatchCommandService {
+	prepareBatch(inputs: readonly (BatchItemInput | Suggestion)[]): Promise<PreparedBatch>;
+	executeBatch(
+		prepared: PreparedBatch,
+		token?: ConfirmationToken,
+	): Promise<Result<BatchResult, RepairError>>;
+}
+
+/**
+ * Apply All: the batch leg of the repair command (REP-06). Modal-first like
+ * the single repair, through the two-phase handshake: `prepareBatch` composes
+ * the ONE prepared plan with zero writes, the confirmation modal mints the
+ * single-use token naming `prepared.plan.id` when the batch is destructive,
+ * and `executeBatch` runs that plan exactly once - never a per-suggestion
+ * apply loop (P8-6). Start/end Notices bound the execution so a batch is
+ * never silent (T-08-12); the whole flow is a bounded promise whose
+ * rejection notifies a typed failure line instead of escaping unhandled.
+ */
+export function buildApplyAllCommand(
+	loadInputs: () => readonly (BatchItemInput | Suggestion)[],
+	service: BatchCommandService,
+	openModal: (prepared: PreparedBatch) => Promise<ConfirmationToken | null>,
+	notify: (message: string) => void = (message) => new Notice(message),
+): Command {
+	return {
+		id: 'sgh-apply-all',
+		name: 'Apply all suggestions',
+		callback: () => {
+			void (async () => {
+				const inputs = loadInputs();
+				if (inputs.length === 0) {
+					notify(
+						'Semantic Graph Healer: apply all found no eligible suggestions (0 skipped) — nothing applied',
+					);
+					return;
+				}
+				const prepared = await service.prepareBatch(inputs);
+				const pending = prepared.items.filter((item) => item.state === 'pending').length;
+				const skipped = prepared.items.filter((item) => item.state === 'skipped').length;
+				if (pending === 0) {
+					notify(
+						`Semantic Graph Healer: apply all found no eligible suggestions (${skipped} skipped) — nothing applied`,
+					);
+					return;
+				}
+				let token: ConfirmationToken | undefined;
+				if (prepared.requiresConfirmation) {
+					const minted = await openModal(prepared);
+					if (minted === null) {
+						notify('Semantic Graph Healer: apply all cancelled — nothing applied');
+						return;
+					}
+					token = minted;
+				}
+				notify(`Semantic Graph Healer: applying ${pending} suggestion(s)...`);
+				const result = await service.executeBatch(prepared, token);
+				if (!result.ok) {
+					const message = 'message' in result.error ? result.error.message : undefined;
+					notify(
+						`Semantic Graph Healer: apply all failed (${result.error.kind})${message !== undefined && message.length > 0 ? `: ${message}` : ''}`,
+					);
+					return;
+				}
+				const applied = result.value.items.filter((item) => item.state === 'applied').length;
+				const resultSkipped = result.value.items.filter((item) => item.state === 'skipped').length;
+				const failed = result.value.items.filter(
+					(item) => item.state === 'failed' || item.state === 'conflict',
+				).length;
+				notify(
+					`Semantic Graph Healer: apply all finished — ${applied} applied, ${resultSkipped} skipped${failed > 0 ? `, ${failed} failed` : ''}`,
+				);
+			})().catch((cause: unknown) => {
+				const error = toGraphError(cause);
+				const detail = error.kind === 'vault' ? `: ${error.message}` : '';
+				notify(`Semantic Graph Healer: apply all failed (${error.kind})${detail}`);
+			});
 		},
 	};
 }

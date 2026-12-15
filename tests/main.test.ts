@@ -12,6 +12,8 @@ import { WorkerHost } from '../src/infra/workerHost';
 import { IGNORE_MAX_PAIRS } from '../src/core/repair/ignore';
 import { AI_PROVIDER_KEY_ID } from '../src/services/keychainService';
 import { HealerLogger } from '../src/services/logger';
+import { DetectionService } from '../src/services/detectionService';
+import { REPAIR_REPORT_EVENT } from '../src/services/repairService';
 import { createManifest } from './conftest';
 
 // The edges provider must run both the metadata read and the merge; a spy on the
@@ -215,6 +217,49 @@ describe('SemanticGraphHealerPlugin', () => {
 				request.onerror = () => reject(new Error(request.error?.message ?? 'deleteDatabase failed'));
 			});
 		}
+
+		it('registers the apply-all command via addCommand', async () => {
+			const { plugin } = setup({ thresholds: { persistIndex: false } });
+			const addCommand = vi.spyOn(plugin, 'addCommand');
+
+			await plugin.onload();
+
+			expect(addCommand).toHaveBeenCalledWith(expect.objectContaining({ id: 'sgh-apply-all' }));
+		});
+
+		it('constructs the refresh scheduler beside the repair pipeline and disposes it on unload', async () => {
+			const { app, plugin } = setup({ thresholds: { persistIndex: false } });
+			const run = vi.spyOn(DetectionService.prototype, 'run');
+
+			await plugin.onload();
+			app.workspace.setLayoutReady__();
+			await vi.waitFor(() => expect(plugin.refreshScheduler).not.toBeNull());
+			await vi.waitFor(() => expect(plugin.repairService).toBeDefined());
+			const scheduler = plugin.refreshScheduler;
+			expect(scheduler).not.toBeNull();
+			const dispose = vi.spyOn(scheduler as NonNullable<typeof scheduler>, 'dispose');
+
+			// A post-execution report arms the debounce; unload must drop it.
+			plugin.repairService.dispatchEvent(
+				new CustomEvent(REPAIR_REPORT_EVENT, {
+					detail: { batchId: 'batch-1', state: 'applied', files: [] },
+				}),
+			);
+			plugin.onunload();
+			expect(dispose).toHaveBeenCalledTimes(1);
+
+			await new Promise((resolve) => window.setTimeout(resolve, 600));
+			expect(run).not.toHaveBeenCalled();
+
+			// Later reports are inert after dispose.
+			plugin.repairService.dispatchEvent(
+				new CustomEvent(REPAIR_REPORT_EVENT, {
+					detail: { batchId: 'batch-2', state: 'applied', files: [] },
+				}),
+			);
+			await new Promise((resolve) => window.setTimeout(resolve, 600));
+			expect(run).not.toHaveBeenCalled();
+		});
 
 		it('starts the index only after layout ready and reports disabled persistence', async () => {
 			const { app, plugin } = setup({ thresholds: { persistIndex: false } });

@@ -11,7 +11,12 @@ import { MetadataCacheOracle } from './adapters/metadataCacheOracle';
 import { NativeCanvasSource } from './adapters/nativeCanvasSource';
 import { linktextPath, resolveLinkpath } from './adapters/linkPaths';
 import { NativeMetadataSource } from './adapters/nativeMetadataSource';
-import { buildCommands, buildDetectionCommand, buildRepairCommand } from './commands';
+import {
+	buildApplyAllCommand,
+	buildCommands,
+	buildDetectionCommand,
+	buildRepairCommand,
+} from './commands';
 import {
 	INDEX_PROGRESS_EVENT,
 	INDEX_STATE_EVENT,
@@ -69,6 +74,8 @@ import {
 	RepairService,
 	SessionHistory,
 } from './services/repairService';
+import { RefreshScheduler } from './services/refreshScheduler';
+import type { BatchItemInput } from './core/repair/batch';
 import { SemanticGraphHealerSettingTab } from './settings';
 import { DEFAULT_SETTINGS, parseJsonSafe, settingsSchema, type PluginSettings } from './types';
 import {
@@ -111,6 +118,9 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 	repairQueue!: SerialQueue;
 	// Public so the lifecycle guard can observe the repair pipeline the plugin owns.
 	repairService!: RepairService;
+	// Public so the lifecycle guard can observe the post-repair refresh scheduler;
+	// null until the repair pipeline is built beside the existing report bridge.
+	refreshScheduler: RefreshScheduler | null = null;
 	// Kept so onunload closes it only after the last journal write settles.
 	repairStore: MementoStore | null = null;
 	// Kept so onunload can close the connection after the last write settles.
@@ -175,6 +185,28 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 				(summary) => new RepairConfirmationModal(this.app).confirm(summary),
 			),
 		);
+		this.addCommand(
+			buildApplyAllCommand(
+				() => this.applyAllBatchInputs(),
+				{
+					prepareBatch: async (batchInputs) => {
+						if (this.repairService === undefined) throw new Error('Repair is not ready yet');
+						return this.repairService.prepareBatch(batchInputs);
+					},
+					executeBatch: async (prepared, token) => {
+						if (this.repairService === undefined) throw new Error('Repair is not ready yet');
+						return this.repairService.executeBatch(prepared, token);
+					},
+				},
+				async (prepared) => {
+					const summary = await this.summarizePlan(prepared.plan);
+					return new RepairConfirmationModal(this.app).confirm({
+						...summary,
+						title: 'Apply all suggestions',
+					});
+				},
+			),
+		);
 		this.app.workspace.onLayoutReady(() => {
 			this.metadataSource.start();
 			this.capabilityMatrix.evaluate();
@@ -195,6 +227,14 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 			this.indexService?.dispose();
 		} catch {
 			// dispose clears timers; a failing flush inside it must not break the unload.
+		}
+		try {
+			// The refresh scheduler drops its pending debounce on unload so no
+			// detection pass can start into a half-unloaded plugin (idempotent
+			// with the Component.register cleanup in setupRepairPipeline).
+			this.refreshScheduler?.dispose();
+		} catch {
+			// A failing dispose must not break the unload hook either.
 		}
 		// Close only after the last write settled: a leaked connection would block the
 		// next session's schema upgrade. close() itself waits for in-flight transactions.
@@ -392,6 +432,19 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 		this.repairService.addEventListener(REPAIR_REPORT_EVENT, (event) => {
 			this.app.workspace.trigger(REPAIR_REPORT_EVENT, (event as CustomEvent<BatchReport>).detail);
 		});
+		// Post-mutation refresh (REP-13): beside the app-wide bridge, the
+		// scheduler subscribes to the same post-execution reports and runs one
+		// debounced detection+analysis tick per coalesced mutation. Registered
+		// for dispose on unload; onunload also disposes explicitly (idempotent).
+		const detection = this.detectionService;
+		if (detection !== null) {
+			this.refreshScheduler = new RefreshScheduler({
+				reports: this.repairService,
+				detection,
+				log: (message) => this.logger.debug(message),
+			});
+			this.register(() => this.refreshScheduler?.dispose());
+		}
 		await this.recoverRepairJournal();
 	}
 
@@ -505,6 +558,22 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 	 */
 	override async onExternalSettingsChange(): Promise<void> {
 		this.settings = await this.readSettings();
+	}
+
+	/**
+	 * The Apply All inputs: every repairable finding of the last detection
+	 * report, carried with its finding so the batch gate reads the finding
+	 * confidence exactly as the single-repair route does. Kinds without a
+	 * planner are excluded here; the gate still decides eligibility, skips
+	 * and reasons for everything that reaches `prepareBatch`.
+	 */
+	private applyAllBatchInputs(): BatchItemInput[] {
+		const report = this.detectionService?.getLastReport() ?? null;
+		if (report === null) return [];
+		const supported = new Set(REPAIR_PLANNERS.map((planner) => planner.kind));
+		return report.findings
+			.filter((finding) => supported.has(finding.suggestion.kind))
+			.map((finding) => ({ suggestion: finding.suggestion, finding }));
 	}
 
 	/**
