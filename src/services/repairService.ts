@@ -9,7 +9,18 @@
  * exclusive section around an executor call would self-deadlock the
  * non-reentrant index chain.
  */
-import type { Suggestion } from '../core/detection/types';
+import {
+	composeBatch,
+	evaluateBatchGate,
+	normalizeBatchInput,
+	projectBatchItems,
+	type BatchItemInput,
+	type BatchItemResult,
+	type BatchResult,
+	type PlannedBatchItem,
+	type PreparedBatch,
+} from '../core/repair/batch';
+import type { Suggestion, SuggestionKind } from '../core/detection/types';
 import type { RepairExecutor } from '../core/repair/executor';
 import { normalizePair, type IgnoreError } from '../core/repair/ignore';
 import type {
@@ -29,6 +40,18 @@ import type { ConfirmationToken } from '../ui/repairConfirmationModal';
 
 /** Workspace event carrying the latest {@link BatchReport}. */
 export const REPAIR_REPORT_EVENT = 'sgh:repair-report';
+
+/** Workspace event carrying per-file batch progress; a batch is never silent. */
+export const BATCH_PROGRESS_EVENT = 'sgh:batch-progress';
+
+/** One progress observation for a batch: lifecycle phase plus the file, when one is involved. */
+export interface BatchProgressDetail {
+	readonly batchId: string;
+	readonly planId: string;
+	readonly phase: 'started' | 'written' | 'rolled-back' | 'finished';
+	readonly path?: string;
+	readonly state?: string;
+}
 
 /**
  * How a suggestion becomes a validated plan. The service injects only the
@@ -55,6 +78,8 @@ export interface RepairServiceDeps {
 	readonly files?: () => readonly string[];
 	readonly now?: () => number;
 	readonly log?: (message: string) => void;
+	/** Per-kind batch gate threshold overrides; kinds absent here use the batch table default. */
+	readonly batchThresholds?: Readonly<Partial<Record<SuggestionKind, number>>>;
 }
 
 /** Why a pair could not be ignored: the canonicalizer's rejection or a failed settings write. */
@@ -198,38 +223,8 @@ export class RepairService extends EventTarget {
 		plan: RepairPlan,
 		token: ConfirmationToken,
 	): Promise<Result<BatchReport, RepairError>> {
-		if (token?.confirmedByUser !== true) {
-			return {
-				ok: false,
-				error: {
-					kind: 'confirmation_required',
-					planId: plan.id,
-					message: 'a repair needs the confirmation token from the modal',
-				},
-			};
-		}
-		// The token names the plan the user saw: it never authorizes another one.
-		if (token.planId !== plan.id) {
-			return {
-				ok: false,
-				error: {
-					kind: 'confirmation_required',
-					planId: plan.id,
-					message: 'the confirmation token was minted for a different plan',
-				},
-			};
-		}
-		if (this.consumedTokens.has(token)) {
-			return {
-				ok: false,
-				error: {
-					kind: 'confirmation_required',
-					planId: plan.id,
-					message: 'that confirmation token was already used; confirm the repair again',
-				},
-			};
-		}
-		this.consumedTokens.add(token);
+		const refusal = this.checkAndConsumeToken(plan, token, true);
+		if (refusal !== null) return { ok: false, error: refusal };
 		this.deps.log?.(`repair ${plan.batchId}: applying ${plan.steps.length} step(s)`);
 		try {
 			// The index settles before the plan is executed; the repair queue is the
@@ -237,7 +232,9 @@ export class RepairService extends EventTarget {
 			await this.deps.index.whenIdle();
 			const applied = await this.deps.executor.execute(plan);
 			if (!applied.ok) {
-				if ('report' in applied.error) this.publish(applied.error.report);
+				if ('report' in applied.error && applied.error.report !== undefined) {
+					this.publish(applied.error.report);
+				}
 				return applied;
 			}
 			this.publish(applied.value);
@@ -248,13 +245,232 @@ export class RepairService extends EventTarget {
 		}
 	}
 
+	/**
+	 * Validates a confirmation token against a plan and consumes it on success:
+	 * the token must be the modal's, must name this exact plan, and authorizes
+	 * exactly one execution. Returns the typed refusal, or null when accepted.
+	 */
+	private checkAndConsumeToken(
+		plan: RepairPlan,
+		token: ConfirmationToken | undefined,
+		required: boolean,
+		repairNoun = 'a repair',
+	): RepairError | null {
+		if (token === undefined) {
+			if (!required) return null;
+			return {
+				kind: 'confirmation_required',
+				planId: plan.id,
+				message: `${repairNoun} needs the confirmation token from the modal`,
+			};
+		}
+		if (token?.confirmedByUser !== true) {
+			return {
+				kind: 'confirmation_required',
+				planId: plan.id,
+				message: `${repairNoun} needs the confirmation token from the modal`,
+			};
+		}
+		// The token names the plan the user saw: it never authorizes another one.
+		if (token.planId !== plan.id) {
+			return {
+				kind: 'confirmation_required',
+				planId: plan.id,
+				message: 'the confirmation token was minted for a different plan',
+			};
+		}
+		if (this.consumedTokens.has(token)) {
+			return {
+				kind: 'confirmation_required',
+				planId: plan.id,
+				message: 'that confirmation token was already used; confirm the repair again',
+			};
+		}
+		this.consumedTokens.add(token);
+		return null;
+	}
+
+	/** The typed planner error as an item reason: kind first, message when present. */
+	private plannerErrorReason(error: RepairError): string {
+		const message = 'message' in error ? error.message : undefined;
+		const detail =
+			error.kind === 'unknown_suggestion'
+				? `unknown_suggestion (${error.suggestionKind})`
+				: error.kind;
+		return `planner-error: ${detail}${message !== undefined && message.length > 0 ? `: ${message}` : ''}`;
+	}
+
+	/**
+	 * Composes one batch with ZERO writes: gates every item first (below the
+	 * confidence/category gate -> skipped with its numbers in the reason),
+	 * plans the rest (a planner rejection -> that item skipped with the typed
+	 * reason, never a batch abort), then folds the survivors into ONE plan
+	 * with one batchId. The returned `plan.id` is mintable into a confirmation
+	 * token by the caller before anything executes.
+	 */
+	async prepareBatch(
+		inputs: readonly (BatchItemInput | Suggestion)[],
+	): Promise<PreparedBatch> {
+		const results: (BatchItemResult | undefined)[] = inputs.map(() => undefined);
+		const planned: PlannedBatchItem[] = [];
+		const plannedIndexes: number[] = [];
+		for (const [index, raw] of inputs.entries()) {
+			const input = normalizeBatchInput(raw);
+			const suggestion: Suggestion = input.suggestion;
+			const gate = evaluateBatchGate(input, {
+				edges: this.deps.edges,
+				...(this.deps.batchThresholds === undefined
+					? {}
+					: { thresholds: this.deps.batchThresholds }),
+			});
+			if (!gate.eligible) {
+				results[index] = {
+					suggestion,
+					state: 'skipped',
+					reason: gate.reason ?? gate.explanation,
+					files: [],
+				};
+				continue;
+			}
+			const plannedResult = await this.deps.planner(suggestion, { edges: this.deps.edges });
+			if (!plannedResult.ok) {
+				results[index] = {
+					suggestion,
+					state: 'skipped',
+					reason: this.plannerErrorReason(plannedResult.error),
+					files: [],
+				};
+				continue;
+			}
+			const plan = plannedResult.value;
+			if (plan.steps.length === 0) {
+				const interpretation = plan.reason.interpretation ?? 'empty plan';
+				results[index] = {
+					suggestion,
+					state: 'skipped',
+					reason: `planner produced no steps (${interpretation})`,
+					files: [],
+				};
+				continue;
+			}
+			if (this.deps.files !== undefined) {
+				const known = new Set(this.deps.files());
+				const missing = plan.steps.find((step) => !known.has(step.file));
+				if (missing !== undefined) {
+					results[index] = {
+						suggestion,
+						state: 'skipped',
+						reason: `not-found: the plan targets ${missing.file}, which is no longer in the vault`,
+						files: [],
+					};
+					continue;
+				}
+			}
+			planned.push({ suggestion, plan });
+			plannedIndexes.push(index);
+		}
+		const composed = composeBatch(planned);
+		plannedIndexes.forEach((inputIndex, plannedIndex) => {
+			results[inputIndex] = composed.items[plannedIndex];
+		});
+		return {
+			plan: composed.plan,
+			items: results.map((item) => item as BatchItemResult),
+			requiresConfirmation: composed.requiresConfirmation,
+		};
+	}
+
+	/**
+	 * Executes one prepared batch through exactly one `executor.execute` call
+	 * on the composed plan - never a loop of single applies. A supplied token
+	 * is validated against `prepared.plan.id`; when the batch is
+	 * destructive-classified a token is required. Per-file progress is
+	 * published as it is verified, the final report goes out on the existing
+	 * repair-report event, and item states are projected from that report.
+	 */
+	async executeBatch(
+		prepared: PreparedBatch,
+		token?: ConfirmationToken,
+	): Promise<Result<BatchResult, RepairError>> {
+		const plan = prepared.plan;
+		const refusal = this.checkAndConsumeToken(plan, token, prepared.requiresConfirmation, 'a batch');
+		if (refusal !== null) return { ok: false, error: refusal };
+		this.deps.log?.(
+			`repair ${plan.batchId}: applying batch of ${prepared.items.length} item(s), ${plan.steps.length} step(s)`,
+		);
+		this.publishProgress({ batchId: plan.batchId, planId: plan.id, phase: 'started' });
+		try {
+			await this.deps.index.whenIdle();
+			const executed = await this.deps.executor.execute(plan, {
+				onFileWritten: (path) =>
+					this.publishProgress({ batchId: plan.batchId, planId: plan.id, phase: 'written', path }),
+				onFileRolledBack: (path) =>
+					this.publishProgress({
+						batchId: plan.batchId,
+						planId: plan.id,
+						phase: 'rolled-back',
+						path,
+					}),
+			});
+			const errorReport =
+				!executed.ok && 'report' in executed.error ? executed.error.report : undefined;
+			const outcomeState = executed.ok
+				? executed.value.state
+				: errorReport !== undefined
+					? errorReport.state
+					: executed.error.kind;
+			this.publishProgress({
+				batchId: plan.batchId,
+				planId: plan.id,
+				phase: 'finished',
+				state: outcomeState,
+			});
+			if (!executed.ok) {
+				if (errorReport !== undefined) {
+					// The batch ran and its outcome is data: rolled-back/partial
+					// reports project to per-item states instead of a bare error.
+					this.publish(errorReport);
+					return {
+						ok: true,
+						value: {
+							batchId: plan.batchId,
+							planId: plan.id,
+							items: projectBatchItems(prepared.items, errorReport),
+							report: errorReport,
+						},
+					};
+				}
+				return executed;
+			}
+			this.publish(executed.value);
+			return {
+				ok: true,
+				value: {
+					batchId: plan.batchId,
+					planId: plan.id,
+					items: projectBatchItems(prepared.items, executed.value),
+					report: executed.value,
+				},
+			};
+		} catch (cause) {
+			return { ok: false, error: this.vaultError(cause) };
+		}
+	}
+
+	/** The locked automation alias for {@link undo}: atomic restore or refuse-all. */
+	async undoBatch(batchId: string): Promise<Result<BatchReport, RepairError>> {
+		return this.undo(batchId);
+	}
+
 	/** Undoes one applied batch through the executor's queue; a second undo explains itself. */
 	async undo(batchId: string): Promise<Result<UndoReport, RepairError>> {
 		try {
 			const undone = await this.deps.executor.undo(batchId);
 			if (undone.ok) this.publish(undone.value);
 			// A journal failure still carries the true vault outcome: publish it too.
-			else if ('report' in undone.error) this.publish(undone.error.report);
+			else if ('report' in undone.error && undone.error.report !== undefined) {
+				this.publish(undone.error.report);
+			}
 			return undone;
 		} catch (cause) {
 			return { ok: false, error: this.vaultError(cause) };
@@ -321,6 +537,11 @@ export class RepairService extends EventTarget {
 		} catch (cause) {
 			return { ok: false, error: this.vaultError(cause) };
 		}
+	}
+
+	/** Publishes one per-file progress observation app-wide. */
+	private publishProgress(detail: BatchProgressDetail): void {
+		this.dispatchEvent(new CustomEvent(BATCH_PROGRESS_EVENT, { detail }));
 	}
 
 	/** Publishes one batch report app-wide; the detail is the same report the caller gets. */

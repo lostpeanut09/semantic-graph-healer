@@ -75,6 +75,17 @@ export interface RepairExecutorDeps {
 	readonly oracle?: PostWriteOracle;
 }
 
+/**
+ * Per-file progress callbacks, supplied at execute time by the caller (the
+ * repair service is the publisher; the executor constructor stays untouched).
+ * Invoked after each verified write and each successful rollback restore. A
+ * throwing hook is logged and never breaks the write it merely observes.
+ */
+export interface ExecuteProgressHooks {
+	readonly onFileWritten?: (path: string) => void;
+	readonly onFileRolledBack?: (path: string) => void;
+}
+
 /** A step that already wrote, with both images needed for a reverse rollback. */
 interface WrittenStep {
 	readonly path: string;
@@ -100,14 +111,17 @@ export class RepairExecutor {
 	 * Runs one plan as a journaled transaction. Returns the per-file report; a
 	 * failed batch is rolled back (or reported partial) before it returns.
 	 */
-	async execute(plan: RepairPlan): Promise<Result<BatchReport, RepairError>> {
+	async execute(
+		plan: RepairPlan,
+		hooks?: ExecuteProgressHooks,
+	): Promise<Result<BatchReport, RepairError>> {
 		if (this.writeCallback.active) {
 			return err({
 				kind: 'writer_busy',
 				message: 'a repair write callback is running; a nested repair would deadlock the writer',
 			});
 		}
-		return this.deps.queue.run(() => this.executeBatch(plan));
+		return this.deps.queue.run(() => this.executeBatch(plan, hooks));
 	}
 
 	/**
@@ -160,24 +174,35 @@ export class RepairExecutor {
 		return this.deps.now?.() ?? Date.now();
 	}
 
-	private async executeBatch(plan: RepairPlan): Promise<Result<BatchReport, RepairError>> {
-		const seen = new Set<string>();
+	private async executeBatch(
+		plan: RepairPlan,
+		hooks?: ExecuteProgressHooks,
+	): Promise<Result<BatchReport, RepairError>> {
+		// Group steps per file: same-file steps fold sequentially onto the
+		// single before-image into ONE memento entry and ONE write per file.
+		// Batch composition guarantees this grouping (mixed-kind same-file
+		// items are skipped there), and a hand-built plan gets the same fold
+		// instead of a crash - one before/after pair per path, always.
+		const stepsByFile = new Map<string, RepairStep[]>();
 		for (const step of plan.steps) {
-			if (seen.has(step.file)) {
-				throw new Error(`repair plan ${plan.id} targets ${step.file} more than once`);
-			}
-			seen.add(step.file);
+			const group = stepsByFile.get(step.file);
+			if (group === undefined) stepsByFile.set(step.file, [step]);
+			else group.push(step);
 		}
 
 		// Read every pre-image first (never cachedRead) and journal the whole
 		// prepared batch before the first write.
-		const entries: { step: RepairStep; file: MementoFile }[] = [];
+		const entries: { steps: readonly RepairStep[]; file: MementoFile }[] = [];
 		try {
-			for (const step of plan.steps) {
-				const before = await this.deps.vault.read(step.file);
-				const after = afterForStep(step, before);
-				if (!after.ok) return after;
-				entries.push({ step, file: mementoFileFor(step.file, before, after.value) });
+			for (const [file, steps] of stepsByFile) {
+				const before = await this.deps.vault.read(file);
+				let current = before;
+				for (const step of steps) {
+					const after = afterForStep(step, current);
+					if (!after.ok) return after;
+					current = after.value;
+				}
+				entries.push({ steps, file: mementoFileFor(file, before, current) });
 			}
 		} catch (cause) {
 			return err({ kind: 'vault', message: messageOf(cause) });
@@ -206,28 +231,29 @@ export class RepairExecutor {
 			try {
 				// Re-fetched by path per step: a rename/delete mid-batch is detected here,
 				// never masked by a stale TFile captured before the first write.
-				if (this.deps.vault.getFile(entry.step.file) === null) {
-					throw new FileNotFound(entry.step.file);
+				if (this.deps.vault.getFile(entry.file.path) === null) {
+					throw new FileNotFound(entry.file.path);
 				}
 				await this.writeVerified(
-					entry.step.file,
+					entry.file.path,
 					entry.file.before,
 					entry.file.after,
-					(data) => semanticCheckFails(entry.step, data),
+					(data) => foldedSemanticCheckFails(entry.steps, data),
 				);
 			} catch (cause) {
 				// The write may have landed even though it failed its post-check: count it
 				// as written so the rollback covers it instead of leaving it in place.
 				if (cause instanceof PostWriteMismatch) {
 					written.push({
-						path: entry.step.file,
+						path: entry.file.path,
 						before: entry.file.before,
 						after: entry.file.after,
 					});
 				}
-				return this.abortBatch(plan, batch.files, written, cause);
+				return this.abortBatch(plan, batch.files, written, cause, hooks);
 			}
-			written.push({ path: entry.step.file, before: entry.file.before, after: entry.file.after });
+			written.push({ path: entry.file.path, before: entry.file.before, after: entry.file.after });
+			this.notifyWritten(plan, entry.file.path, hooks);
 		}
 
 		// `applied` only after every file really equals its after-content.
@@ -237,7 +263,7 @@ export class RepairExecutor {
 				if (current !== entry.file.after) throw new PreStateMismatch(entry.file.path);
 			}
 		} catch (cause) {
-			return this.abortBatch(plan, batch.files, written, cause);
+			return this.abortBatch(plan, batch.files, written, cause, hooks);
 		}
 
 		// Post-write oracle: a positive parse failure rolls the whole batch back;
@@ -246,9 +272,12 @@ export class RepairExecutor {
 			for (const entry of entries) {
 				let verdict: PostWriteVerdict;
 				try {
-					verdict = await this.deps.oracle.verify(entry.file.path, entry.file.after, entry.step);
+					// A folded file is verified once against its final content with its
+					// first step as the representative descriptor.
+					const representative = entry.steps[0] as RepairStep;
+					verdict = await this.deps.oracle.verify(entry.file.path, entry.file.after, representative);
 				} catch (cause) {
-					return this.abortBatch(plan, batch.files, written, cause);
+					return this.abortBatch(plan, batch.files, written, cause, hooks);
 				}
 				if (verdict === 'parse-failure') {
 					return this.abortBatch(
@@ -259,6 +288,7 @@ export class RepairExecutor {
 							entry.file.path,
 							`the post-write oracle could not parse ${entry.file.path}`,
 						),
+						hooks,
 					);
 				}
 				if (verdict === 'unverified') {
@@ -326,13 +356,45 @@ export class RepairExecutor {
 		}
 	}
 
+	/** Invokes a progress hook; a throwing observer is logged, never allowed to break the write. */
+	private notifyWritten(plan: RepairPlan, path: string, hooks?: ExecuteProgressHooks): void {
+		if (hooks?.onFileWritten === undefined) return;
+		try {
+			hooks.onFileWritten(path);
+		} catch (cause) {
+			this.deps.log?.(
+				`repair ${plan.batchId}: progress hook failed for ${path}: ${messageOf(cause)}`,
+			);
+		}
+	}
+
+	private notifyRolledBack(
+		plan: RepairPlan,
+		path: string,
+		hooks?: ExecuteProgressHooks,
+	): void {
+		if (hooks?.onFileRolledBack === undefined) return;
+		try {
+			hooks.onFileRolledBack(path);
+		} catch (cause) {
+			this.deps.log?.(
+				`repair ${plan.batchId}: progress hook failed for ${path}: ${messageOf(cause)}`,
+			);
+		}
+	}
+
 	/** Reverse-chronological rollback from the journal; a refusal is reported, never hidden. */
-	private async rollback(written: readonly WrittenStep[]): Promise<FileReport[]> {
+	private async rollback(
+		plan: RepairPlan,
+		written: readonly WrittenStep[],
+		hooks?: ExecuteProgressHooks,
+	): Promise<FileReport[]> {
 		const reports: FileReport[] = [];
 		for (const step of [...written].reverse()) {
 			try {
 				await this.writeVerified(step.path, step.after, step.before, () => false);
 				reports.push({ path: step.path, outcome: 'rolled-back' });
+				this.notifyRolledBack(plan, step.path, hooks);
 			} catch (cause) {
 				reports.push({ path: step.path, outcome: 'conflict', message: messageOf(cause) });
 			}
@@ -345,8 +407,9 @@ export class RepairExecutor {
 		files: readonly MementoFile[],
 		written: readonly WrittenStep[],
 		cause: unknown,
+		hooks?: ExecuteProgressHooks,
 	): Promise<Result<BatchReport, RepairError>> {
-		const rollbackReports = await this.rollback(written);
+		const rollbackReports = await this.rollback(plan, written, hooks);
 		const byPath = new Map(rollbackReports.map((report) => [report.path, report]));
 		const failedPath =
 			cause instanceof PreStateMismatch ||
@@ -394,10 +457,15 @@ export class RepairExecutor {
 			});
 		}
 		if (cause instanceof PreStateMismatch) {
-			return err({ kind: 'pre_state_mismatch', path: cause.path, message: cause.message });
+			return err({
+				kind: 'pre_state_mismatch',
+				path: cause.path,
+				message: cause.message,
+				report,
+			});
 		}
 		if (cause instanceof FileNotFound) {
-			return err({ kind: 'not_found', path: cause.path, message: cause.message });
+			return err({ kind: 'not_found', path: cause.path, message: cause.message, report });
 		}
 		if (cause instanceof SemanticConflict) {
 			return err({ kind: 'conflict', batchId: plan.batchId, report, message: cause.message });
@@ -406,6 +474,7 @@ export class RepairExecutor {
 			kind: 'vault',
 			path: failedPath,
 			message: messageOf(cause),
+			report,
 		});
 	}
 
@@ -460,6 +529,22 @@ function fromLinkEdit(
 ): Result<string, RepairError> {
 	if (result.ok) return result;
 	return { ok: false, error: repairErrorFromLinkEdit(path, result.error) };
+}
+
+/**
+ * The folded semantic check for one file's step group: each step's basis must
+ * hold on the intermediate image produced by the steps before it, exactly as
+ * the fold that computed the after-image replayed them.
+ */
+function foldedSemanticCheckFails(steps: readonly RepairStep[], data: string): boolean {
+	let current = data;
+	for (const step of steps) {
+		if (semanticCheckFails(step, current)) return true;
+		const after = afterForStep(step, current);
+		if (!after.ok) return true;
+		current = after.value;
+	}
+	return false;
 }
 
 /** The repair would be a duplicate or the splice basis no longer holds. */

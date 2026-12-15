@@ -237,8 +237,8 @@ export type UndoReport = BatchReport;
  */
 export type RepairError =
 	| { kind: 'unknown_suggestion'; suggestionKind: string; message?: string }
-	| { kind: 'pre_state_mismatch'; path: string; message: string }
-	| { kind: 'not_found'; path: string; message: string }
+	| { kind: 'pre_state_mismatch'; path: string; message: string; report?: BatchReport }
+	| { kind: 'not_found'; path: string; message: string; report?: BatchReport }
 	| { kind: 'already_undone'; batchId: string; message: string }
 	| { kind: 'confirmation_required'; planId: string; message?: string }
 	| { kind: 'conflict'; batchId: string; report: BatchReport; message: string }
@@ -254,7 +254,7 @@ export type RepairError =
 	| { kind: 'unparseable_frontmatter'; path: string; message: string }
 	| { kind: 'ambiguous_link'; path: string; message: string }
 	| { kind: 'unsafe_link_text'; path: string; message: string }
-	| { kind: 'vault'; path?: string; message: string };
+	| { kind: 'vault'; path?: string; message: string; report?: BatchReport };
 
 // ---------------------------------------------------------------------------
 // Ports

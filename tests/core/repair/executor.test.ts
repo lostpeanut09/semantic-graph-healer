@@ -328,8 +328,8 @@ describe('RepairExecutor', () => {
 			expect(await memento.load('batch-partial')).toMatchObject({ state: 'partial' });
 		});
 
-		it('refuses a plan that targets one path twice before any write', async () => {
-			const { fixture, executor } = createHarness();
+		it('folds steps targeting one path into one journal entry and one write', async () => {
+			const { fixture, executor, memento } = createHarness();
 			const plan: RepairPlan = {
 				id: 'plan-duplicate',
 				batchId: 'batch-duplicate',
@@ -340,8 +340,13 @@ describe('RepairExecutor', () => {
 				],
 			};
 
-			await expect(executor.execute(plan)).rejects.toThrow(/more than once/);
-			expect(fixture.processCalls()).toBe(0);
+			const result = await executor.execute(plan);
+
+			expect(result.ok).toBe(true);
+			expect(fixture.processCalls()).toBe(1);
+			expect(fixture.content('A.md')).toContain('%% sgh:repair %% [[B]]');
+			expect(fixture.content('A.md')).toContain('%% sgh:repair %% [[C]]');
+			expect((await memento.load('batch-duplicate'))?.files).toHaveLength(1);
 		});
 
 		it('serializes two batches: the second write starts only after the first ends', async () => {
