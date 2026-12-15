@@ -34,7 +34,9 @@
 	}
 
 	let step = $state(0);
+	// svelte-ignore state_referenced_locally -- one-shot wizard: props are fixed at mount, so seeding local state from them is intended.
 	let chosenProfile = $state<SettingsProfilePreset>(initialChoice());
+	// svelte-ignore state_referenced_locally -- one-shot wizard: props are fixed at mount, so seeding local state from them is intended.
 	let folder = $state(exportFolder.trim() ? exportFolder : DEFAULT_FOLDER);
 	let done = false;
 

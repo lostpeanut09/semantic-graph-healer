@@ -29,6 +29,16 @@ const FEATURE_LABELS: Record<string, string> = {
 	excalibrain: 'ontology view',
 };
 
+/** Human-facing name of an optional dependency; unknown ids render verbatim. */
+export function capabilityDisplayName(id: string): string {
+	return DISPLAY_NAMES[id] ?? id;
+}
+
+/** The feature an optional dependency would unlock; unknown ids render verbatim. */
+export function capabilityFeatureLabel(id: string): string {
+	return FEATURE_LABELS[id] ?? id;
+}
+
 /**
  * D-11 / 03-RESEARCH Pitfall P7: `App.plugins`, `enabledPlugins`, `manifests` and `plugins` are
  * `@unofficial` obsidian-typings augmentations — the public `obsidian.d.ts` has no `App.plugins`.
@@ -41,7 +51,7 @@ interface PluginsSurface {
 }
 
 function label(id: string): string {
-	return DISPLAY_NAMES[id] ?? id;
+	return capabilityDisplayName(id);
 }
 
 /**

@@ -1,14 +1,19 @@
-import { App } from 'obsidian';
+import { App, Plugin, Setting, type SettingDefinitionItem, type SettingGroup } from 'obsidian';
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import Onboarding from '../../src/ui/Onboarding.svelte';
 import {
 	OnboardingModal,
 	persistOnboardingDecision,
+	runFirstRunOnboarding,
 	type OnboardingData,
+	type OnboardingDecision,
 	type OnboardingFinishPayload,
 } from '../../src/ui/onboardingModal';
-import type { SettingsProfilePreset } from '../../src/settings';
+import { SemanticGraphHealerSettingTab, type SettingsProfilePreset } from '../../src/settings';
+import { KeychainService } from '../../src/services/keychainService';
+import { DEFAULT_SETTINGS, parseJsonSafe, settingsSchema, type PluginSettings } from '../../src/types';
+import { createConfiguredApp, createManifest } from '../conftest';
 
 /**
  * Onboarding wizard (VIW-16): five steps rendered from injected data only -
@@ -299,5 +304,191 @@ describe('persistOnboardingDecision', () => {
 			true,
 		);
 		expect(log).toEqual(['complete']);
+	});
+
+	it('on a manual re-open applies profile and folder but never touches completion', async () => {
+		const finishedLog: string[] = [];
+		await persistOnboardingDecision(
+			{ decision: 'finished', profile: 'privacy', exportFolder: 'Reopen/Exports' },
+			{
+				applyProfile: async (profile) => {
+					finishedLog.push(`apply:${profile}`);
+				},
+				setExportFolder: async (folder) => {
+					finishedLog.push(`folder:${folder}`);
+				},
+				completeOnboarding: async () => {
+					finishedLog.push('complete');
+				},
+			},
+			false,
+		);
+		expect(finishedLog).toEqual(['apply:privacy', 'folder:Reopen/Exports']);
+
+		const skippedLog: string[] = [];
+		await persistOnboardingDecision(
+			{ decision: 'skipped' },
+			{
+				applyProfile: async () => {
+					skippedLog.push('apply');
+				},
+				setExportFolder: async () => {
+					skippedLog.push('folder');
+				},
+				completeOnboarding: async () => {
+					skippedLog.push('complete');
+				},
+			},
+			false,
+		);
+		expect(skippedLog).toEqual([]);
+	});
+});
+
+/** The mock Plugin subclass the settings tab tests build stand-ins from. */
+class TestPlugin extends Plugin {}
+
+function flattenDefinitions(items: SettingDefinitionItem[]): SettingDefinitionItem[] {
+	return items.flatMap((item) => [
+		item,
+		...flattenDefinitions((item as { items?: SettingDefinitionItem[] }).items ?? []),
+	]);
+}
+
+describe('first-run onboarding wiring', () => {
+	it('opens the wizard only when the flag is false, after evaluation, and persists its decision', async () => {
+		const order: string[] = [];
+		const matrix = {
+			state: 'missing',
+			evaluate(): void {
+				order.push('evaluate');
+				this.state = 'api-ready';
+			},
+			records(): readonly { state: string }[] {
+				return [{ state: this.state }];
+			},
+		};
+		// The layout-ready composition: evaluate first, then the first-run gate reads records.
+		matrix.evaluate();
+		await runFirstRunOnboarding({
+			onboardingCompleted: false,
+			open: async () => {
+				order.push(`open:${matrix.records()[0]?.state ?? ''}`);
+				return { decision: 'skipped' } satisfies OnboardingDecision;
+			},
+			persist: async (decision) => {
+				order.push(`persist:${decision.decision}`);
+			},
+			onError: () => {
+				order.push('error');
+			},
+		});
+		// Scalar assertion on purpose: vitest's multi-line array diff is not parseable TAP.
+		expect(order.join(',')).toBe('evaluate,open:api-ready,persist:skipped');
+
+		const closedOrder: string[] = [];
+		await runFirstRunOnboarding({
+			onboardingCompleted: true,
+			open: async () => {
+				closedOrder.push('open');
+				return { decision: 'skipped' } satisfies OnboardingDecision;
+			},
+			persist: async () => {
+				closedOrder.push('persist');
+			},
+			onError: () => {
+				closedOrder.push('error');
+			},
+		});
+		expect(closedOrder.join(',')).toBe('');
+	});
+
+	it('a throwing wizard open is caught and never blocks the caller', async () => {
+		const log: string[] = [];
+		await runFirstRunOnboarding({
+			onboardingCompleted: false,
+			open: () => {
+				throw new Error('wizard boom');
+			},
+			persist: async () => {
+				log.push('persist');
+			},
+			onError: (error) => {
+				log.push(error instanceof Error ? error.message : String(error));
+			},
+		});
+		log.push('after');
+		expect(log).toEqual(['wizard boom', 'after']);
+	});
+
+	it('carries the edited export folder from the real wizard into the persistence handler', async () => {
+		const modal = new OnboardingModal(
+			App.createConfigured__({ files: {} }),
+			wizardData({ initialProfile: 'balanced', exportFolder: 'Start' }),
+		);
+		document.body.appendChild(modal.containerEl);
+		cleanups.push(() => modal.containerEl.remove());
+		const answer = modal.openOnboarding();
+		flushSync();
+		clickByText(modal.contentEl, 'Next');
+		clickByText(modal.contentEl, 'Next');
+		clickByText(modal.contentEl, 'Next');
+		const input = modal.contentEl.querySelector<HTMLInputElement>('.sgh-onboarding-export-folder-input');
+		expect(input?.value).toBe('Start');
+		if (input) {
+			input.value = 'Edited/Folder';
+			input.dispatchEvent(new Event('input', { bubbles: true }));
+			flushSync();
+		}
+		clickByText(modal.contentEl, 'Next');
+		clickByText(modal.contentEl, 'Finish');
+		const decision = await answer;
+		expect(decision.decision).toBe('finished');
+
+		const log: string[] = [];
+		await persistOnboardingDecision(
+			decision,
+			{
+				applyProfile: async (profile) => {
+					log.push(`apply:${profile}`);
+				},
+				setExportFolder: async (folder) => {
+					log.push(`folder:${folder}`);
+				},
+				completeOnboarding: async () => {
+					log.push('complete');
+				},
+			},
+			true,
+		);
+		expect(log).toEqual(['apply:balanced', 'folder:Edited/Folder', 'complete']);
+	});
+
+	it('exposes a settings re-open row that constructs the wizard through the injected opener', () => {
+		const app = createConfiguredApp();
+		const plugin = new TestPlugin(app, createManifest());
+		plugin.settings = parseJsonSafe({}, settingsSchema, DEFAULT_SETTINGS);
+		const keychain = new KeychainService(app, {
+			read: () => plugin.settings as PluginSettings,
+			write: (next) => {
+				plugin.settings = next;
+				return plugin.saveData(next);
+			},
+		});
+		const opener = vi.fn<() => void>();
+		const tab = new SemanticGraphHealerSettingTab(app, plugin, keychain, () => 42, opener);
+		tab.plugin = plugin;
+		const row = flattenDefinitions(tab.getSettingDefinitions()).find(
+			(item) => 'name' in item && item.name === 'Onboarding wizard',
+		);
+		expect(row).toBeDefined();
+		const render = row && 'render' in row ? row.render : undefined;
+		expect(render).toBeTypeOf('function');
+		if (!render) return;
+		const setting = new Setting(document.body.createDiv());
+		cleanups.push(() => setting.settingEl.remove());
+		render(setting, {} as SettingGroup);
+		setting.controlEl.querySelector('button')?.click();
+		expect(opener).toHaveBeenCalledTimes(1);
 	});
 });

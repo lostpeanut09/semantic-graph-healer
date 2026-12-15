@@ -70,7 +70,7 @@ import { toGraphError } from './model/errors';
 import { mergeEdges, type TypedEdge } from './model/graph';
 import type { NoteFacts } from './model/noteFacts';
 import type { GraphRunner } from './ports/graphEngine';
-import { CapabilityMatrix } from './services/capabilityMatrix';
+import { CapabilityMatrix, capabilityDisplayName, capabilityFeatureLabel } from './services/capabilityMatrix';
 import { DETECTION_REPORT_EVENT, DetectionService } from './services/detectionService';
 import { KeychainService, migrateApiKeyToKeychain, sanitizeApiKeySecretId } from './services/keychainService';
 import { createPluginLogger, type HealerLogger } from './services/logger';
@@ -82,7 +82,13 @@ import {
 } from './services/repairService';
 import { RefreshScheduler } from './services/refreshScheduler';
 import type { BatchItemInput } from './core/repair/batch';
-import { SemanticGraphHealerSettingTab } from './settings';
+import {
+	SemanticGraphHealerSettingTab,
+	applySettingsProfile,
+	markOnboardingCompleted,
+	setProfileExportFolder,
+	type SettingsProfileDeps,
+} from './settings';
 import { DEFAULT_SETTINGS, parseJsonSafe, settingsSchema, type PluginSettings } from './types';
 import {
 	DashboardStore,
@@ -90,6 +96,13 @@ import {
 	scopeApplyAllInputs,
 } from './ui/dashboardStore.svelte';
 import { DashboardView, DASHBOARD_VIEW_TYPE } from './ui/dashboardView';
+import {
+	OnboardingModal,
+	persistOnboardingDecision,
+	runFirstRunOnboarding,
+	type OnboardingData,
+	type OnboardingPersistDeps,
+} from './ui/onboardingModal';
 import {
 	RepairConfirmationModal,
 	type ConfirmationToken,
@@ -188,7 +201,11 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 		// One queue per subsystem: the repair queue owns every repair write and is
 		// never the index queue (a repair holds the writer for its whole batch).
 		this.repairQueue = new SerialQueue();
-		this.addSettingTab(new SemanticGraphHealerSettingTab(this.app, this, this.keychain));
+		this.addSettingTab(
+			new SemanticGraphHealerSettingTab(this.app, this, this.keychain, undefined, () =>
+				this.openOnboardingFromSettings(),
+			),
+		);
 		// The dashboard leaf: the factory builds one store per open from the real
 		// detection service (subscribed + seeded at open time, when the service
 		// exists), and row actions re-enter through the single-repair token flow
@@ -256,6 +273,18 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 		this.app.workspace.onLayoutReady(() => {
 			this.metadataSource.start();
 			this.capabilityMatrix.evaluate();
+			// VIW-16 first run: fire-and-forget after evaluation so the dependency step
+			// receives post-evaluate records; a wizard failure never blocks load (T-09-12).
+			void runFirstRunOnboarding({
+				onboardingCompleted: this.settings.profile?.onboardingCompleted ?? false,
+				open: () => new OnboardingModal(this.app, this.onboardingData()).openOnboarding(),
+				persist: (decision) => persistOnboardingDecision(decision, this.onboardingPersistDeps(), true),
+				onError: (error) => {
+					this.logger.error(
+						`Onboarding wizard failed: ${error instanceof Error ? error.message : String(error)}`,
+					);
+				},
+			});
 			void this.setupIndexPipeline();
 		});
 	}
@@ -808,6 +837,51 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 			const detail = error.kind === 'vault' ? `: ${error.message}` : '';
 			new Notice(`Semantic Graph Healer: repair failed (${error.kind})${detail}`);
 		});
+	}
+
+	/**
+	 * The wizard data from the just-evaluated matrix: records rendered verbatim
+	 * (id, state, display name, feature label) plus the injected missing wording.
+	 * The wizard never re-probes dependencies mid-flow.
+	 */
+	private onboardingData(): OnboardingData {
+		return {
+			records: this.capabilityMatrix.records().map((record) => ({
+				id: record.id,
+				state: record.state,
+				name: capabilityDisplayName(record.id),
+				featureLabel: capabilityFeatureLabel(record.id),
+			})),
+			missingLabels: this.capabilityMatrix.missingLabels(),
+			initialProfile: this.settings.profile?.active ?? 'balanced',
+			exportFolder: this.settings.profile?.exportFolder ?? '',
+		};
+	}
+
+	/** The persistence seam over the settings profile helpers (one merge-on-write save each). */
+	private onboardingPersistDeps(): OnboardingPersistDeps {
+		const deps = this as unknown as SettingsProfileDeps;
+		return {
+			applyProfile: (profile) => applySettingsProfile(deps, profile),
+			setExportFolder: (folder) => setProfileExportFolder(deps, folder),
+			completeOnboarding: () => markOnboardingCompleted(deps, true),
+		};
+	}
+
+	/**
+	 * The settings manual re-open: same wizard, never a first run - a finished
+	 * close applies the chosen profile and folder, a skipped close writes
+	 * nothing, and the completion flag is never reset.
+	 */
+	private openOnboardingFromSettings(): void {
+		void new OnboardingModal(this.app, this.onboardingData())
+			.openOnboarding()
+			.then((decision) => persistOnboardingDecision(decision, this.onboardingPersistDeps(), false))
+			.catch((error: unknown) => {
+				this.logger.error(
+					`Onboarding wizard failed: ${error instanceof Error ? error.message : String(error)}`,
+				);
+			});
 	}
 
 	/** Opens (or reveals) the single dashboard leaf. */

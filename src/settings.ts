@@ -161,6 +161,7 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 		plugin: Plugin,
 		private readonly keychain: KeychainService,
 		private readonly now: () => number = () => Date.now(),
+		private readonly onOpenOnboarding: (() => void) | null = null,
 	) {
 		super(app, plugin);
 	}
@@ -186,6 +187,22 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 								performance: 'Performance',
 								custom: 'Custom',
 							},
+						},
+					},
+					{
+						// VIW-16 manual re-open: the injected opener builds the same first-run
+						// wizard; closing it never resets the completion flag (the opener's
+						// persistence seam is firstRun-gated in main).
+						name: 'Onboarding wizard',
+						desc: 'Re-open the first-run wizard to review optional dependencies, the active profile and the export folder. Re-opening never resets your completion state.',
+						render: (setting) => {
+							setting.addButton((button) =>
+								button
+									.setButtonText('Open wizard')
+									.onClick(() => {
+										this.onOpenOnboarding?.();
+									}),
+							);
 						},
 					},
 				],

@@ -58,6 +58,30 @@ export async function persistOnboardingDecision(
 	if (firstRun) await deps.completeOnboarding();
 }
 
+/** The injected seams of the first-run gate: read the flag, open, persist, report. */
+export interface FirstRunOnboardingDeps {
+	onboardingCompleted: boolean;
+	open(): Promise<OnboardingDecision>;
+	persist(decision: OnboardingDecision): Promise<void>;
+	onError(error: unknown): void;
+}
+
+/**
+ * The layout-ready first-run gate: opens the wizard only while the persisted
+ * completion flag is false, persists the settled decision, and reports any
+ * failure through `onError` instead of throwing - a wizard failure must never
+ * block plugin load (T-09-12).
+ */
+export async function runFirstRunOnboarding(deps: FirstRunOnboardingDeps): Promise<void> {
+	if (deps.onboardingCompleted) return;
+	try {
+		const decision = await deps.open();
+		await deps.persist(decision);
+	} catch (error) {
+		deps.onError(error);
+	}
+}
+
 /**
  * Modal host for the onboarding wizard: mounts the Svelte wizard once into
  * `contentEl` over injected data, focuses the primary action, and settles the
