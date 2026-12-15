@@ -1,9 +1,13 @@
+import { App, WorkspaceLeaf } from 'obsidian';
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DetectionReport, Finding } from '../../src/core/detection/types';
 import { DETECTION_REPORT_EVENT } from '../../src/services/detectionService';
+import SemanticGraphHealerPlugin from '../../src/main';
 import Dashboard from '../../src/ui/Dashboard.svelte';
 import { DashboardStore } from '../../src/ui/dashboardStore.svelte';
+import { DASHBOARD_VIEW_TYPE, DashboardView } from '../../src/ui/dashboardView';
+import { createManifest } from '../conftest';
 
 /**
  * The dashboard tracer path: a real detection report event feeds the store,
@@ -194,5 +198,123 @@ describe('dashboard tracer', () => {
 
 		harness.dispatch(makeReport(findings));
 		expect(harness.store.findings).toBe(findings);
+	});
+});
+
+/**
+ * The mock leaf is constructed with its app (the public typings declare a no-arg
+ * constructor because Obsidian creates leaves itself); cast once, here.
+ */
+const MockLeaf = WorkspaceLeaf as unknown as new (app: App) => WorkspaceLeaf;
+
+/** View-level harness: a real DashboardView over a mock leaf and a fake reports target. */
+function createViewHarness(seed: DetectionReport | null = null) {
+	const app = App.createConfigured__({ files: {} });
+	const leaf = new MockLeaf(app);
+	const reports = new EventTarget();
+	let lastReport = seed;
+	const createdStores: DashboardStore[] = [];
+	const view = new DashboardView(leaf, {
+		createStore: () => {
+			const store = new DashboardStore({ reports, getLastReport: () => lastReport });
+			createdStores.push(store);
+			return store;
+		},
+		onRepair: vi.fn<(finding: Finding) => void>(),
+	});
+	return {
+		app,
+		leaf,
+		view,
+		createdStores,
+		dispatch(report: DetectionReport): void {
+			lastReport = report;
+			reports.dispatchEvent(new CustomEvent(DETECTION_REPORT_EVENT, { detail: report }));
+			flushSync();
+		},
+	};
+}
+
+describe('dashboard lifecycle', () => {
+	it('mounts exactly once on a second onOpen and keeps one subscription', async () => {
+		const harness = createViewHarness();
+		await harness.view.onOpen();
+		await harness.view.onOpen();
+
+		expect(harness.createdStores).toHaveLength(1);
+		expect(harness.view.contentEl.querySelectorAll('.sgh-dashboard')).toHaveLength(1);
+
+		const store = harness.createdStores[0] as DashboardStore;
+		const before = store.version;
+		harness.dispatch(makeReport([makeFinding({ id: 'one-update' })]));
+		// One live subscription: a single dispatch bumps the version exactly once.
+		expect(store.version).toBe(before + 1);
+		expect(harness.view.contentEl.querySelectorAll('.sgh-finding-row')).toHaveLength(1);
+		await harness.view.onClose();
+	});
+
+	it('remounts fresh after close and seeds a report dispatched while closed, without duplicating rows', async () => {
+		const harness = createViewHarness(makeReport([makeFinding({ id: 'first-open' })]));
+		await harness.view.onOpen();
+		expect(harness.view.contentEl.querySelectorAll('.sgh-finding-row')).toHaveLength(1);
+
+		await harness.view.onClose();
+		expect(harness.view.contentEl.querySelectorAll('.sgh-dashboard')).toHaveLength(0);
+		const closedStore = harness.createdStores[0] as DashboardStore;
+		const closedVersion = closedStore.version;
+
+		const whileClosed = makeReport([
+			makeFinding({ id: 'while-closed-a', explanation: 'Closed period alpha' }),
+			makeFinding({ id: 'while-closed-b', kind: 'cycle', explanation: 'Closed period beta' }),
+		]);
+		harness.dispatch(whileClosed);
+		// The disposed store never sees the closed-period dispatch.
+		expect(closedStore.version).toBe(closedVersion);
+
+		await harness.view.onOpen();
+		expect(harness.createdStores).toHaveLength(2);
+		expect(harness.view.contentEl.querySelectorAll('.sgh-dashboard')).toHaveLength(1);
+		// Seeded from getLastReport on reopen: exactly the two closed-period findings.
+		expect(harness.view.contentEl.querySelectorAll('.sgh-finding-row')).toHaveLength(2);
+		expect(harness.view.contentEl.textContent).toContain('Closed period alpha');
+		expect(harness.view.contentEl.textContent).toContain('Closed period beta');
+		await harness.view.onClose();
+	});
+
+	it('dispose called twice is a no-op the second time', () => {
+		const reports = new EventTarget();
+		const store = new DashboardStore({ reports, getLastReport: () => null });
+		expect(() => {
+			store.dispose();
+			store.dispose();
+		}).not.toThrow();
+		const before = store.version;
+		reports.dispatchEvent(
+			new CustomEvent(DETECTION_REPORT_EVENT, { detail: makeReport([makeFinding()]) }),
+		);
+		expect(store.version).toBe(before);
+	});
+
+	it('the open command resolves to the same view-type string the factory registers', async () => {
+		const app = App.createConfigured__({ files: {} });
+		const plugin = new SemanticGraphHealerPlugin(app, createManifest());
+		const registerSpy = vi.spyOn(plugin, 'registerView');
+		const commandSpy = vi.spyOn(plugin, 'addCommand');
+		await plugin.onload();
+
+		expect(registerSpy).toHaveBeenCalledWith(DASHBOARD_VIEW_TYPE, expect.any(Function));
+		const factory = registerSpy.mock.calls.find(([type]) => type === DASHBOARD_VIEW_TYPE)?.[1];
+		expect(factory).toBeDefined();
+		const probe = (factory as (leaf: WorkspaceLeaf) => DashboardView)(new MockLeaf(app));
+		expect(probe.getViewType()).toBe(DASHBOARD_VIEW_TYPE);
+
+		const command = commandSpy.mock.calls
+			.map(([cmd]) => cmd)
+			.find((cmd) => cmd.id === 'sgh-open-dashboard');
+		expect(command).toBeDefined();
+		command?.callback?.();
+		await vi.waitFor(() => {
+			expect(app.workspace.getLeavesOfType(DASHBOARD_VIEW_TYPE)).toHaveLength(1);
+		});
 	});
 });
