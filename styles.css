@@ -151,4 +151,23 @@
 	min-height: 44px;
 	min-width: 44px;
 }
+.sgh-graph-popup {
+	border: 1px solid var(--background-modifier-border);
+	padding: 0.75em;
+	margin-top: 0.5em;
+}
+.sgh-graph-popup-close,
+.sgh-graph-popup-link {
+	min-height: 44px;
+	min-width: 44px;
+}
+.sgh-graph-popup-links {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.5em;
+	padding: 0.5em 0;
+}
+.sgh-graph-popup-link-card {
+	padding: 0.5em 0;
+}
 

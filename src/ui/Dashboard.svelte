@@ -6,8 +6,15 @@
 	import { DETECTOR_FILTER_OPTIONS, type DashboardFilters } from './filters';
 	import AnalysisTable from './AnalysisTable.svelte';
 	import FindingRow from './FindingRow.svelte';
+	import GraphPopup from './GraphPopup.svelte';
 	import ReasoningShell from './ReasoningShell.svelte';
-	import { NULL_RATIONALE_SUPPLIER, type RationaleSupplier } from './graphDetail';
+	import {
+		NULL_RATIONALE_SUPPLIER,
+		buildNodeDetail,
+		type GraphLinkDetail,
+		type GraphNodeDetail,
+		type RationaleSupplier,
+	} from './graphDetail';
 	import { ROW_HEIGHT, computeWindow, sliceWindow } from './virtualList';
 
 	interface Props {
@@ -54,6 +61,40 @@
 	const analysisMetrics = $derived(store.report?.metrics ?? []);
 	const analysisTotalNotes = $derived(store.report?.graph.nodes ?? 0);
 	const analysisTruncated = $derived(analysisMetrics.length < analysisTotalNotes);
+
+	// --- Graph popup ---------------------------------------------------------------------
+	// Node detail derives from the invoking finding's first path: its metric
+	// record (absent fields stay absent) plus co-occurring findings sharing
+	// that path as top links. Closing returns focus to the invoking row
+	// through the bind:this registry.
+	let popupNode = $state<GraphNodeDetail | null>(null);
+	let popupLink = $state<GraphLinkDetail | null>(null);
+	let popupFindingId = $state<string | null>(null);
+
+	function onGraph(finding: Finding): void {
+		const path = finding.notes[0] ?? '';
+		const metric = store.report?.metrics.find((record) => record.path === path) ?? null;
+		const coOccurring = store.findings.filter((other) => other.notes.includes(path));
+		popupNode = buildNodeDetail(metric, path, coOccurring);
+		popupLink = null;
+		popupFindingId = finding.id;
+	}
+
+	function onSelectLink(linkDetail: GraphLinkDetail): void {
+		popupLink = linkDetail;
+	}
+
+	function closePopup(): void {
+		const invokingId = popupFindingId;
+		popupNode = null;
+		popupLink = null;
+		popupFindingId = null;
+		if (invokingId !== null) {
+			void tick().then(() => {
+				rowEls.get(invokingId)?.focus({ preventScroll: true });
+			});
+		}
+	}
 
 	// Health axes render as percent text, never color-only.
 	function percent(value: number): string {
@@ -391,6 +432,7 @@
 							{onRepair}
 							{onIgnore}
 							{onReasoning}
+							{onGraph}
 							onToggleSelect={(id) => store.toggleSelection(id)}
 						/>
 					{/each}
@@ -409,5 +451,13 @@
 		<div role="tabpanel" aria-label="Reasoning">
 			<ReasoningShell finding={selectedFinding} rationale={selectedRationale} />
 		</div>
+	{/if}
+	{#if popupNode !== null}
+		<GraphPopup
+			node={popupNode}
+			link={popupLink}
+			onSelectLink={onSelectLink}
+			onClose={closePopup}
+		/>
 	{/if}
 </div>
