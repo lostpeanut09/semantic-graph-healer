@@ -264,6 +264,12 @@
 				moveFocusTo(lastIndex);
 				break;
 			case 'Enter': {
+				// Only a keydown on the row element itself activates Repair: a
+				// keydown bubbling from a row control (button/checkbox) belongs
+				// to that control's own browser activation, never to the row.
+				if (!(event.target instanceof HTMLElement) || !event.target.classList.contains('sgh-finding-row')) {
+					break;
+				}
 				event.preventDefault();
 				const finding = filtered[index];
 				if (finding !== undefined) onRepair(finding);
@@ -271,6 +277,9 @@
 			}
 			case ' ':
 			case 'Spacebar': {
+				if (!(event.target instanceof HTMLElement) || !event.target.classList.contains('sgh-finding-row')) {
+					break;
+				}
 				event.preventDefault();
 				const finding = filtered[index];
 				if (finding !== undefined) store.toggleSelection(finding.id);

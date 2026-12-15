@@ -63,6 +63,7 @@ interface Harness {
 	store: DashboardStore;
 	component: ReturnType<typeof mount>;
 	onRepair: ReturnType<typeof vi.fn<(finding: Finding) => void>>;
+	onIgnore: ReturnType<typeof vi.fn<(finding: Finding) => void>>;
 	dispatch(report: DetectionReport): void;
 	rows(): HTMLElement[];
 	rowById(id: string): HTMLElement | undefined;
@@ -80,13 +81,14 @@ function createHarness(findings: readonly Finding[]): Harness {
 	const reports = new EventTarget();
 	const store = new DashboardStore({ reports, getLastReport: () => makeReport(findings) });
 	const onRepair = vi.fn<(finding: Finding) => void>();
+	const onIgnore = vi.fn<(finding: Finding) => void>();
 	const component = mount(Dashboard, {
 		target: container,
 		props: {
 			store,
 			onRepair,
 			onApplyAll: vi.fn<(ids: readonly string[]) => void>(),
-			onIgnore: vi.fn<(finding: Finding) => void>(),
+			onIgnore,
 			viewportHeightOverride: 440,
 		},
 	});
@@ -95,6 +97,7 @@ function createHarness(findings: readonly Finding[]): Harness {
 		store,
 		component,
 		onRepair,
+		onIgnore,
 		dispatch(report) {
 			reports.dispatchEvent(new CustomEvent(DETECTION_REPORT_EVENT, { detail: report }));
 			flushSync();
@@ -287,6 +290,42 @@ describe('focus survival and row activation', () => {
 		flushSync();
 		expect([...harness.store.selectedIds]).toEqual(['finding-1']);
 		expect(harness.onRepair).toHaveBeenCalledTimes(1);
+	});
+
+	it('does not treat Enter/Space from row controls as row activation', async () => {
+		const findings = makeFindings(10);
+		const harness = createHarness(findings);
+		flushSync();
+		harness.focusRow('finding-0');
+		const row = harness.rowById('finding-0');
+		if (row === undefined) throw new Error('row missing');
+		const ignoreButton = row.querySelector<HTMLButtonElement>('.sgh-finding-ignore');
+		if (ignoreButton === null) throw new Error('ignore button missing');
+		ignoreButton.focus();
+		flushSync();
+		ignoreButton.dispatchEvent(
+			new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+		);
+		await tick();
+		// The browser activates the focused button itself; the list handler must
+		// never also dispatch Repair for a keydown originating on a control.
+		expect(harness.onRepair).not.toHaveBeenCalled();
+		ignoreButton.click();
+		expect(harness.onIgnore).toHaveBeenCalledTimes(1);
+		expect(harness.onIgnore).toHaveBeenCalledWith(findings[0]);
+		expect(harness.onRepair).not.toHaveBeenCalled();
+
+		const checkbox = row.querySelector<HTMLInputElement>('.sgh-finding-select');
+		if (checkbox === null) throw new Error('checkbox missing');
+		checkbox.focus();
+		flushSync();
+		checkbox.dispatchEvent(
+			new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }),
+		);
+		await tick();
+		flushSync();
+		expect([...harness.store.selectedIds]).toEqual([]);
+		expect(harness.onRepair).not.toHaveBeenCalled();
 	});
 
 	it('exposes confidence as percent text and keeps the 44px row-height contract pinned', () => {
