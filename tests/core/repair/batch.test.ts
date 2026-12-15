@@ -72,6 +72,7 @@ const tokenFor = (plan: RepairPlan): ConfirmationToken => ({
 interface HarnessOptions {
 	planner?: RepairPlannerFn;
 	edges?: (path: string) => readonly TypedEdge[];
+	batchThresholds?: Readonly<Partial<Record<SuggestionKind, number>>>;
 }
 
 function createHarness(options: HarnessOptions = {}) {
@@ -100,6 +101,7 @@ function createHarness(options: HarnessOptions = {}) {
 		files: () => fixture.app.vault.getMarkdownFiles().map((file) => file.path),
 		now: () => 42,
 		log: (message) => logs.push(message),
+		...(options.batchThresholds === undefined ? {} : { batchThresholds: options.batchThresholds }),
 	});
 	return { fixture, memento, history, executor, service, logs };
 }
@@ -488,5 +490,82 @@ describe('REP-04 gate table (classification, confidence source, threshold)', () 
 		if (!result.ok) return;
 		expect(result.value.items.map((item) => item.state)).toEqual(['skipped', 'applied']);
 		expect(harness.fixture.content('A.md')).not.toContain('%% sgh:repair %% [[B]]');
+	});
+
+	it('marks a triple-relink plan destructive only under the replace-direct interpretation', () => {
+		const suggestion: Suggestion = {
+			kind: 'triple-relink',
+			payload: { source: 'A.md', middle: 'B.md', target: 'C.md' },
+		};
+		const base = composeBatch([
+			{
+				suggestion,
+				plan: {
+					id: 'plan-chain',
+					batchId: 'batch-chain',
+					reason: { suggestionKind: 'triple-relink', interpretation: 'add-only' },
+					steps: [{ kind: 'append-link', file: 'A.md', linktext: 'B' }],
+				},
+			},
+		]);
+		expect(base.requiresConfirmation).toBe(false);
+
+		const destructive = composeBatch([
+			{
+				suggestion,
+				plan: {
+					id: 'plan-replace',
+					batchId: 'batch-replace',
+					reason: { suggestionKind: 'triple-relink', interpretation: 'replace-direct' },
+					steps: [{ kind: 'append-link', file: 'A.md', linktext: 'B' }],
+				},
+			},
+		]);
+		expect(destructive.requiresConfirmation).toBe(true);
+	});
+
+	it('derives resolve-conflict edges from the payload pair and ignores edges for finding-only kinds', () => {
+		const edge: TypedEdge = {
+			source: 'A.md',
+			target: 'B.md',
+			kind: 'explicit',
+			confidence: 0.95,
+			linktext: 'B',
+			provenance: 'frontmatter',
+			resolved: true,
+		};
+		const conflict = effectiveConfidence(
+			inputFor(
+				{ kind: 'resolve-conflict', payload: { note: 'A.md', key: 'up', values: ['B.md'] } },
+				0.5,
+			),
+			{ edges: () => [edge] },
+		);
+		expect(conflict.value).toBe(0.95);
+
+		const findingOnly = effectiveConfidence(
+			inputFor({ kind: 'create-moc', payload: { title: 'MOC - X' } }, 0.5),
+			{ edges: () => [edge] },
+		);
+		expect(findingOnly.value).toBe(0.5);
+		expect(findingOnly.source).toBe('finding');
+	});
+
+	it('fails closed when an edge-backed payload cannot be derived', () => {
+		const effective = effectiveConfidence(
+			inputFor({ kind: 'add-reciprocal', payload: {} }, 0.95),
+			{ edges: () => [] },
+		);
+		expect(effective.destructive).toBe(true);
+		expect(effective.source).toContain('fail-closed');
+		expect(effective.value).toBe(0.95);
+	});
+
+	it('honours per-kind threshold overrides supplied through the service deps', async () => {
+		const harness = createHarness({ batchThresholds: { 'add-reciprocal': 0.6 } });
+		const prepared = await harness.service.prepareBatch([
+			inputFor(reciprocal('A.md', 'B.md'), 0.7),
+		]);
+		expect(prepared.items.map((item) => item.state)).toEqual(['pending']);
 	});
 });
