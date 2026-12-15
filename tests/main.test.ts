@@ -511,7 +511,7 @@ describe('SemanticGraphHealerPlugin', () => {
 					reason: { suggestionKind: 'add-reciprocal' },
 					steps: [{ kind: 'append-link', file: 'A.md', linktext: 'B' }],
 				},
-				{ confirmedByUser: true },
+				{ confirmedByUser: true, planId: 'plan-wired' },
 			);
 			expect(applied.ok).toBe(true);
 			expect(runExclusive).not.toHaveBeenCalled();

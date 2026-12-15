@@ -15,6 +15,7 @@ function createApp(): App {
 }
 
 const summary: RepairSummary = {
+	planId: 'plan-modal',
 	title: 'Apply repair?',
 	files: [
 		{ path: 'notes/A.md', kind: 'append-link', beforeLines: 10, afterLines: 11, destructive: false },
@@ -40,6 +41,7 @@ describe('RepairConfirmationModal', () => {
 			// Scalar assertion on purpose: vitest's multi-line object diff is not parseable TAP.
 			const token = await answer;
 			expect(token?.confirmedByUser).toBe(true);
+			expect(token?.planId).toBe('plan-modal');
 		});
 
 		it('resolves null when Cancel is clicked, so the caller never hangs', async () => {
@@ -68,7 +70,7 @@ describe('RepairConfirmationModal', () => {
 			const second = modal.confirm({ ...summary, title: 'Apply again?' });
 			expect(second).toBe(first);
 			buttonByText(modal, 'Apply')?.click();
-			await expect(first).resolves.toEqual({ confirmedByUser: true });
+			await expect(first).resolves.toEqual({ confirmedByUser: true, planId: 'plan-modal' });
 		});
 	});
 
@@ -106,6 +108,7 @@ describe('RepairConfirmationModal', () => {
 		it('renders hostile note content as literal text, never as markup', async () => {
 			const modal = new RepairConfirmationModal(createApp());
 			const hostile: RepairSummary = {
+				planId: 'plan-hostile',
 				title: 'Apply <b>repair</b>?',
 				files: [
 					{

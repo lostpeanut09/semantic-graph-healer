@@ -532,7 +532,7 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 		for (const step of plan.steps) {
 			countsByKind[step.kind] = (countsByKind[step.kind] ?? 0) + 1;
 		}
-		return { title: `Repair: ${plan.reason.suggestionKind}`, files, countsByKind };
+		return { planId: plan.id, title: `Repair: ${plan.reason.suggestionKind}`, files, countsByKind };
 	}
 
 	/** Current note content for the preview; a vanished or unreadable note previews as empty. */

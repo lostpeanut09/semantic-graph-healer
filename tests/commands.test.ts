@@ -137,6 +137,7 @@ describe('buildCommands', () => {
 });
 
 const summary: RepairSummary = {
+	planId: 'plan-command',
 	title: 'Repair: add-reciprocal',
 	files: [
 		{ path: 'A.md', kind: 'append-link', beforeLines: 3, afterLines: 4, destructive: false },
@@ -144,7 +145,7 @@ const summary: RepairSummary = {
 	countsByKind: { 'append-link': 1 },
 };
 
-const token: ConfirmationToken = { confirmedByUser: true };
+const token: ConfirmationToken = { confirmedByUser: true, planId: 'plan-command' };
 
 describe('buildRepairCommand', () => {
 	const fakes = () => {

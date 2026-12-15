@@ -141,6 +141,9 @@ export class SessionHistory implements HistoryPort {
  * - `undo`, `recover`, `ignorePair` and `history` expose the rest of the loop.
  */
 export class RepairService extends EventTarget {
+	/** Tokens already accepted: one token authorizes exactly one apply. */
+	private readonly consumedTokens = new WeakSet<ConfirmationToken>();
+
 	constructor(private readonly deps: RepairServiceDeps) {
 		super();
 	}
@@ -205,6 +208,28 @@ export class RepairService extends EventTarget {
 				},
 			};
 		}
+		// The token names the plan the user saw: it never authorizes another one.
+		if (token.planId !== plan.id) {
+			return {
+				ok: false,
+				error: {
+					kind: 'confirmation_required',
+					planId: plan.id,
+					message: 'the confirmation token was minted for a different plan',
+				},
+			};
+		}
+		if (this.consumedTokens.has(token)) {
+			return {
+				ok: false,
+				error: {
+					kind: 'confirmation_required',
+					planId: plan.id,
+					message: 'that confirmation token was already used; confirm the repair again',
+				},
+			};
+		}
+		this.consumedTokens.add(token);
 		this.deps.log?.(`repair ${plan.batchId}: applying ${plan.steps.length} step(s)`);
 		try {
 			// The index settles before the plan is executed; the repair queue is the

@@ -23,7 +23,10 @@ import {
 } from '../../src/services/repairService';
 import { createRepairVault } from '../fixtures/repairVault';
 
-const TOKEN: ConfirmationToken = { confirmedByUser: true };
+const tokenFor = (plan: RepairPlan): ConfirmationToken => ({
+	confirmedByUser: true,
+	planId: plan.id,
+});
 
 /** A token-shaped value that is not a proof: the service must refuse it. */
 const FAKE_TOKEN = {} as ConfirmationToken;
@@ -152,7 +155,7 @@ function appendPlan(file: string, linktext: string, batchId: string): RepairPlan
 
 /** Applies one plan with the real token and fails the test if it did not apply. */
 async function applyOne(harness: ReturnType<typeof createHarness>, plan: RepairPlan) {
-	const result = await harness.service.apply(plan, TOKEN);
+	const result = await harness.service.apply(plan, tokenFor(plan));
 	expect(result.ok).toBe(true);
 	return result;
 }
@@ -236,19 +239,46 @@ describe('RepairService', () => {
 		it('returns a typed error instead of throwing when a vault write fails', async () => {
 			const harness = createHarness();
 			harness.fixture.failWriteAt(1);
+			const plan = appendPlan('A.md', 'B', 'batch-fail');
 
-			const applied = await harness.service.apply(appendPlan('A.md', 'B', 'batch-fail'), TOKEN);
+			const applied = await harness.service.apply(plan, tokenFor(plan));
 
 			expect(applied.ok).toBe(false);
 			if (!applied.ok) expect(['vault', 'pre_state_mismatch', 'not_found']).toContain(applied.error.kind);
 		});
 
+		it('rejects a token minted for another plan and writes nothing', async () => {
+			const harness = createHarness();
+			const plan = appendPlan('A.md', 'B', 'batch-bound');
+			const other = appendPlan('A.md', 'B', 'batch-other');
+
+			const applied = await harness.service.apply(plan, tokenFor(other));
+
+			expect(applied.ok).toBe(false);
+			if (!applied.ok) expect(applied.error.kind).toBe('confirmation_required');
+			expect(harness.fixture.processCalls()).toBe(0);
+		});
+
+		it('rejects a reused token after the first apply', async () => {
+			const harness = createHarness();
+			const plan = appendPlan('A.md', 'B', 'batch-once');
+			const token = tokenFor(plan);
+			expect((await harness.service.apply(plan, token)).ok).toBe(true);
+
+			const second = await harness.service.apply(plan, token);
+
+			expect(second.ok).toBe(false);
+			if (!second.ok) expect(second.error.kind).toBe('confirmation_required');
+		});
+
 		it('serializes concurrent applies instead of interleaving writes', async () => {
 			const harness = createHarness();
+			const firstPlan = appendPlan('A.md', 'B', 'batch-one');
+			const secondPlan = appendPlan('B.md', 'C', 'batch-two');
 
 			const [first, second] = await Promise.all([
-				harness.service.apply(appendPlan('A.md', 'B', 'batch-one'), TOKEN),
-				harness.service.apply(appendPlan('B.md', 'C', 'batch-two'), TOKEN),
+				harness.service.apply(firstPlan, tokenFor(firstPlan)),
+				harness.service.apply(secondPlan, tokenFor(secondPlan)),
 			]);
 
 			expect(first.ok && second.ok).toBe(true);

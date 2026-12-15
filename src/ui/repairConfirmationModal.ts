@@ -15,6 +15,8 @@ export interface RepairSummaryFile {
 /** Everything the confirmation modal renders; the caller derives it from a plan. */
 export interface RepairSummary {
 	readonly title: string;
+	/** The plan this summary was derived from: the token is bound to it. */
+	readonly planId: string;
 	readonly files: readonly RepairSummaryFile[];
 	readonly countsByKind: Readonly<Record<string, number>>;
 }
@@ -22,10 +24,12 @@ export interface RepairSummary {
 /**
  * The proof a human pressed Apply. This modal is its only producer and the
  * service boundary requires it, so a non-UI caller cannot claim confirmation
- * (T-07-14).
+ * (T-07-14). It names the plan the user actually saw, and the service accepts
+ * each token once: it neither authorizes a different plan nor a second apply.
  */
 export interface ConfirmationToken {
 	readonly confirmedByUser: true;
+	readonly planId: string;
 }
 
 /**
@@ -66,7 +70,7 @@ export class RepairConfirmationModal extends Modal {
 		this.setTitle(summary.title);
 		this.renderFiles(summary.files);
 		this.renderCounts(summary.countsByKind);
-		this.renderActions();
+		this.renderActions(summary.planId);
 	}
 
 	override onClose(): void {
@@ -103,7 +107,7 @@ export class RepairConfirmationModal extends Modal {
 	}
 
 	/** Cancel first (and focused), Apply second as the destructive action. */
-	private renderActions(): void {
+	private renderActions(planId: string): void {
 		const buttons: HTMLButtonElement[] = [];
 		const actions = new Setting(this.contentEl).setClass('sgh-repair-summary-actions');
 		actions.addButton((button) => {
@@ -118,7 +122,7 @@ export class RepairConfirmationModal extends Modal {
 				.setButtonText('Apply')
 				.setDestructive()
 				.onClick(() => {
-					this.decide({ confirmedByUser: true });
+					this.decide({ confirmedByUser: true, planId });
 				});
 		});
 		buttons[0]?.focus();
