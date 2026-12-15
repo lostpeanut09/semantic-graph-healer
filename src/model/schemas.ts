@@ -6,6 +6,9 @@ import * as z from 'zod/mini';
 /** D-09: declared here (the boundary), re-exported unchanged from `src/types.ts`. */
 export const AI_PROVIDERS = ['disabled', 'ollama', 'openai'] as const;
 
+/** VIW-08: the closed set of settings profile identities (three presets plus manual `custom`). */
+export const PROFILE_IDS = ['balanced', 'privacy', 'performance', 'custom'] as const;
+
 /**
  * Plain `z.object` (unknown keys stripped), never a strict variant: persisted settings survive
  * app upgrades, so a field added in a future version must not reject a whole `data.json`.
@@ -151,6 +154,23 @@ export const settingsSchema = z.object({
 				z.object({ threshold: z.number(), exclusions: z.array(z.string()) }),
 			),
 		),
+	}),
+	// VIW-08: profile identity is synced settings, so it is untrusted on read like every
+	// other section. Declared here (the boundary) BEFORE any settings code persists these
+	// leaves: plain `z.object` strips undeclared keys on every save, so an undeclared
+	// profile leaf would be silently deleted by the first parse after a write (T-09-08).
+	// `active` is a closed enum; `overrides` keeps only string control keys (a non-array
+	// or a non-string entry can never discard the section); the two flags default empty.
+	profile: section({
+		active: z.catch(z.enum(PROFILE_IDS), 'balanced'),
+		overrides: z.pipe(
+			z.transform((value: unknown) =>
+				Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : [],
+			),
+			z.array(z.string()),
+		),
+		onboardingCompleted: z.catch(z.boolean(), false),
+		exportFolder: z.catch(z.string(), ''),
 	}),
 });
 
