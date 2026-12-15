@@ -574,7 +574,16 @@ export function applyFrontmatterTagInsert(
 	if (!parseable.ok) return parseable;
 	const range = frontmatterRange(content, cached);
 	if (range === null) {
-		// No block at all: prepend one; the original bytes follow untouched.
+		// Prepend only when absence is proven: no delimiter opens the file.
+		// A delimiter-led file whose strict scan failed (extra body `---`,
+		// BOM, `...` close) is refused, never given a second block.
+		const first = content.split(/\r?\n/, 1)[0]?.replace(/^\uFEFF/, '') ?? '';
+		if (/^---[ \t]*$/.test(first)) {
+			return {
+				ok: false,
+				error: { kind: 'no_frontmatter_range', message: 'frontmatter not locatable; refusing a second block' },
+			};
+		}
 		return { ok: true, value: `---\ntags:\n  - ${normalized}\n---\n${content}` };
 	}
 	const block = content.slice(range.start.offset, range.end.offset);

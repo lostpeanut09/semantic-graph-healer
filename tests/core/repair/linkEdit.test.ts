@@ -418,6 +418,21 @@ describe('applyFrontmatterTagInsert (shape table)', () => {
 		expect(result.value).toBe('---\ntags:\n  - chemistry\n---\n# Title\n\nBody #chemistry stays.\n');
 	});
 
+	it('refuses to prepend a second block when a delimiter-led file fails the strict scan', () => {
+		for (const content of [
+			'---\ntags: [x]\n---\nbody\n\n---\nmore\n',
+			'---\ntags: [x]\n...\nbody\n',
+			'\uFEFF---\ntags: [x]\n---\nbody\n',
+		]) {
+			const result = applyFrontmatterTagInsert(content, {}, 'chemistry');
+			expect(result.ok, content).toBe(false);
+			if (result.ok) continue;
+			expect(result.error.kind).toBe('no_frontmatter_range');
+		}
+		const bodyOnly = applyFrontmatterTagInsert('# T\n\n---\n', {}, 'chemistry');
+		expect(bodyOnly.ok).toBe(true);
+	});
+
 	it('strips a single leading # from the inserted tag', () => {
 		const result = applyFrontmatterTagInsert('---\nup: A\n---\n', {}, '#chemistry');
 		expect(result.ok).toBe(true);
