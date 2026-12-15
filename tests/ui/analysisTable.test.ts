@@ -228,6 +228,20 @@ describe('analysis table', () => {
 		expect(rowPaths(full)).toEqual(['notes/A.md']);
 	});
 
+	it('bounds the rendered rows on a large vault and says how many of how many are shown', () => {
+		const metrics = Array.from({ length: 5000 }, (_, i) =>
+			makeMetric({ path: `notes/N${String(i).padStart(4, '0')}.md`, degree: i }),
+		);
+		const container = mountTable({ metrics, truncatedMetrics: false, totalNotes: 5000 });
+		const rendered = container.querySelectorAll('.sgh-analysis-row');
+		expect(rendered.length).toBeLessThan(5000);
+		expect(rendered.length).toBeGreaterThan(0);
+		const notice = container.querySelector('.sgh-analysis-capped');
+		expect(notice).not.toBeNull();
+		expect(notice?.textContent).toContain('5000');
+		expect(notice?.textContent).toContain(String(rendered.length));
+	});
+
 	it('renders an honest empty state for an empty metrics list', () => {
 		const container = mountTable({ metrics: [], truncatedMetrics: false, totalNotes: 0 });
 		expect(container.querySelectorAll('.sgh-analysis-row')).toHaveLength(0);

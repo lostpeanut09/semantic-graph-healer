@@ -14,6 +14,14 @@
 
 	const DASH = '\u2014';
 
+	/**
+	 * Upper bound on rendered table rows: sorting 10k records in memory is
+	 * fine, rendering 10k DOM rows is not. Beyond the cap the table shows the
+	 * first rows in the active sort order plus an explicit notice; sorting is
+	 * how other records surface.
+	 */
+	const MAX_RENDERED_ROWS = 200;
+
 	let sortKey = $state<SortKey>('path');
 	let sortDir = $state<SortDir>('asc');
 
@@ -60,6 +68,9 @@
 		});
 	});
 
+	const visibleRows = $derived(sorted.slice(0, MAX_RENDERED_ROWS));
+	const capped = $derived(sorted.length > MAX_RENDERED_ROWS);
+
 	function toggleSort(key: SortKey): void {
 		if (sortKey === key) {
 			sortDir = sortDir === 'asc' ? 'desc' : 'asc';
@@ -80,6 +91,11 @@
 			Showing {metrics.length} of {totalNotes} notes — metric list truncated.
 		</p>
 	{/if}
+	{#if capped}
+		<p class="sgh-analysis-capped">
+			Showing {visibleRows.length} of {sorted.length} rows — sort a column to surface other records.
+		</p>
+	{/if}
 	<table class="sgh-analysis-table">
 		<thead>
 			<tr>
@@ -96,7 +112,7 @@
 			{#if sorted.length === 0}
 				<tr><td class="sgh-analysis-empty" colspan="7">No metric rows available.</td></tr>
 			{:else}
-				{#each sorted as record (record.path)}
+				{#each visibleRows as record (record.path)}
 					<tr class="sgh-analysis-row">
 						<td data-field="path">{record.path}</td>
 						<td data-field="inDegree">{display(record.inDegree)}</td>
