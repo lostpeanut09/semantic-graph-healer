@@ -26,6 +26,7 @@ import {
 	type RepairPlan,
 	type RepairStep,
 } from './repairPlan';
+import { planCreateMoc } from './mocPlanner';
 import { planTripleRelink, type TripleRelinkDeps } from './tripleRelink';
 
 /** What a planner may need beyond the suggestion; every field is injected, nothing global. */
@@ -56,6 +57,12 @@ export interface PlannerDeps {
 		readonly threshold?: number;
 		readonly exclusions?: readonly string[];
 	};
+	/**
+	 * Existence probe for create-moc unique-ify (see mocPlanner.ts): the
+	 * planner checks the authored casing and its case-fold, and the executor's
+	 * inside-queue re-check stays the race-proof backstop when this is absent.
+	 */
+	readonly exists?: (path: string) => boolean;
 	/** Ids forwarded from {@link planForSuggestion}; a planner without its own minting uses them. */
 	readonly ids?: PlanIds;
 }
@@ -363,12 +370,29 @@ const propagateTags: Planner = {
 	},
 };
 
+/**
+ * create-moc: one cluster payload becomes one create-file step (REP-10). The
+ * payload title is consumed verbatim (OQ-1) and unique-ified case-folded
+ * against the injected exists probe; see mocPlanner.ts for the contract.
+ */
+const createMoc: Planner = {
+	kind: 'create-moc',
+	plan(suggestion, deps) {
+		return planCreateMoc(suggestion, {
+			linktextForPath,
+			...(deps?.exists === undefined ? {} : { exists: deps.exists }),
+			...(deps?.ids === undefined ? {} : { ids: deps.ids }),
+		});
+	},
+};
+
 /** The frozen registration order; a later repair kind appends exactly one entry here. */
 export const REPAIR_PLANNERS: readonly Planner[] = Object.freeze([
 	addReciprocal,
 	tripleRelink,
 	resolveConflict,
 	propagateTags,
+	createMoc,
 ]);
 
 /** Kind -> planner. A duplicate kind would keep the first; a test pins uniqueness. */

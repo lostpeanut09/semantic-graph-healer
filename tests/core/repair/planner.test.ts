@@ -11,6 +11,11 @@ import { nextRepairId, repairPlanSchema } from '../../../src/core/repair/repairP
 /** One valid suggestion per registered kind; a later kind adds its sample here. */
 const SAMPLES: Partial<Record<SuggestionKind, Suggestion>> = {
 	'add-reciprocal': { kind: 'add-reciprocal', payload: { from: 'notes/A.md', to: 'notes/B.md' } },
+	// With no exists probe the title is assumed free (the executor re-checks).
+	'create-moc': {
+		kind: 'create-moc',
+		payload: { community: 1, title: 'MOC - Notes', members: ['notes/A.md'] },
+	},
 };
 
 /**
