@@ -349,6 +349,30 @@ describe('dashboard lifecycle', () => {
 			expect(app.workspace.getLeavesOfType(DASHBOARD_VIEW_TYPE)).toHaveLength(1);
 		});
 	});
+
+	it('a dashboard opened before the pipeline exists still receives later reports through the stable bus', async () => {
+		const app = App.createConfigured__({ files: {} });
+		const plugin = new SemanticGraphHealerPlugin(app, createManifest());
+		const registerSpy = vi.spyOn(plugin, 'registerView');
+		await plugin.onload();
+		const factory = registerSpy.mock.calls.find(([type]) => type === DASHBOARD_VIEW_TYPE)?.[1];
+		expect(factory).toBeDefined();
+		// The detection service does not exist yet (the pipeline is deferred to
+		// layout-ready); the view must subscribe to the plugin-owned bus that
+		// exists from the start, not to a throwaway fallback target.
+		const view = (factory as (leaf: WorkspaceLeaf) => DashboardView)(new MockLeaf(app));
+		await view.onOpen();
+		const bus = (plugin as unknown as { reportBus?: EventTarget }).reportBus;
+		expect(bus).toBeInstanceOf(EventTarget);
+		bus?.dispatchEvent(
+			new CustomEvent(DETECTION_REPORT_EVENT, {
+				detail: makeReport([makeFinding({ id: 'early-open' })]),
+			}),
+		);
+		flushSync();
+		expect(view.contentEl.querySelectorAll('.sgh-finding-row')).toHaveLength(1);
+		await view.onClose();
+	});
 });
 
 /** Sets a control's value and fires the given event type, then flushes Svelte. */

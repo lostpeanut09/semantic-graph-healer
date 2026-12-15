@@ -75,10 +75,12 @@ import { DETECTION_REPORT_EVENT, DetectionService } from './services/detectionSe
 import { KeychainService, migrateApiKeyToKeychain, sanitizeApiKeySecretId } from './services/keychainService';
 import { createPluginLogger, type HealerLogger } from './services/logger';
 import {
+	BATCH_PROGRESS_EVENT,
 	InMemoryMemento,
 	REPAIR_REPORT_EVENT,
 	RepairService,
 	SessionHistory,
+	type BatchProgressDetail,
 } from './services/repairService';
 import { RefreshScheduler } from './services/refreshScheduler';
 import type { BatchItemInput } from './core/repair/batch';
@@ -220,6 +222,12 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 	private canvasSource!: NativeCanvasSource;
 	// Null until layout ready builds the pipeline; the command reports that state.
 	private detectionService: DetectionService | null = null;
+	// Stable forwarding targets for dashboard stores: created with the plugin,
+	// before any service exists, so a leaf opened during startup subscribes to
+	// the same target forever; the services re-dispatch their events here once
+	// built (alongside the app-wide workspace bridge).
+	private readonly reportBus = new EventTarget();
+	private readonly repairBus = new EventTarget();
 	private indexCache!: LruCache<string, TypedEdge[]>;
 	private indexQueue!: SerialQueue;
 	// The repair writer queue: separate from indexQueue and the sole owner of repair
@@ -298,9 +306,12 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 			return new DashboardView(leaf, {
 				createStore: () =>
 					new DashboardStore({
-						reports: this.detectionService ?? new EventTarget(),
+						// Always the stable buses: a store created before the services
+						// exist still receives every later report (seeding via
+						// getLastReport covers reports published before the open).
+						reports: this.reportBus,
 						getLastReport: () => this.detectionService?.getLastReport() ?? null,
-						repairReports: this.repairService ?? new EventTarget(),
+						repairReports: this.repairBus,
 					}),
 				onRepair: (finding) => this.repairFinding(finding),
 				onApplyAll: (selectedIds) => this.applyAllFromDashboard(selectedIds),
@@ -502,6 +513,13 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 		this.detectionService.addEventListener(DETECTION_REPORT_EVENT, (event) => {
 			this.app.workspace.trigger(DETECTION_REPORT_EVENT, (event as CustomEvent<DetectionReport>).detail);
 		});
+		// Forward into the stable dashboard bus so stores created before this
+		// service existed receive the same reports.
+		this.detectionService.addEventListener(DETECTION_REPORT_EVENT, (event) => {
+			this.reportBus.dispatchEvent(
+				new CustomEvent(DETECTION_REPORT_EVENT, { detail: (event as CustomEvent<DetectionReport>).detail }),
+			);
+		});
 		// Vault events mark dirty; the service invalidates the cache after the 500 ms debounce.
 		const vault = this.app.vault;
 		this.registerEvent(vault.on('create', (file) => this.indexService.invalidate(file.path)));
@@ -652,6 +670,20 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 		});
 		this.repairService.addEventListener(REPAIR_REPORT_EVENT, (event) => {
 			this.app.workspace.trigger(REPAIR_REPORT_EVENT, (event as CustomEvent<BatchReport>).detail);
+		});
+		// Same stable-bus forwarding as the detection reports, for repair and
+		// batch-progress events alike.
+		this.repairService.addEventListener(REPAIR_REPORT_EVENT, (event) => {
+			this.repairBus.dispatchEvent(
+				new CustomEvent(REPAIR_REPORT_EVENT, { detail: (event as CustomEvent<BatchReport>).detail }),
+			);
+		});
+		this.repairService.addEventListener(BATCH_PROGRESS_EVENT, (event) => {
+			this.repairBus.dispatchEvent(
+				new CustomEvent(BATCH_PROGRESS_EVENT, {
+					detail: (event as CustomEvent<BatchProgressDetail>).detail,
+				}),
+			);
 		});
 		// Post-mutation refresh (REP-13): beside the app-wide bridge, the
 		// scheduler subscribes to the same post-execution reports and runs one
