@@ -333,6 +333,7 @@ describe('repair ignore-list persistence (REP-07)', () => {
 		await tab.setControlValue('repair-ignored-pairs', ['b.md|a.md', 'b.md|a.md']);
 		expect((plugin.settings as PluginSettings).repair).toEqual({
 			ignoredPairs: [{ pair: 'a.md|b.md', addedAt: 42 }],
+			learnedWeights: {},
 		});
 		expect((plugin.data__ as { repair?: unknown }).repair).toEqual({
 			ignoredPairs: [{ pair: 'a.md|b.md', addedAt: 42 }],
@@ -405,7 +406,7 @@ describe('repair ignore-list persistence (REP-07)', () => {
 		});
 		expect(tab.getControlValue('repair-ignored-pairs')).toEqual([{ pair: 'a.md|b.md', addedAt: 7 }]);
 		await tab.setControlValue('repair-ignored-pairs', []);
-		expect((plugin.settings as PluginSettings).repair).toEqual({ ignoredPairs: [] });
+		expect((plugin.settings as PluginSettings).repair).toEqual({ ignoredPairs: [], learnedWeights: {} });
 		expect((plugin.data__ as { repair?: unknown }).repair).toEqual({ ignoredPairs: [] });
 	});
 
@@ -428,6 +429,7 @@ describe('repair ignore-list persistence (REP-07)', () => {
 				{ pair: 'a.md|b.md', addedAt: 42 },
 				{ pair: 'c.md|d.md', addedAt: 9 },
 			],
+			learnedWeights: {},
 		});
 	});
 
@@ -450,6 +452,84 @@ describe('repair ignore-list persistence (REP-07)', () => {
 		expect(setDesc).toHaveBeenCalledWith(expect.stringContaining('1 of 2000'));
 		setting.controlEl.querySelector('button')?.click();
 		expect(setControlValue).toHaveBeenCalledWith('repair-ignored-pairs', []);
+	});
+});
+
+describe('repair learned-weights persistence (REP-12)', () => {
+	it('canonicalizes on write: sparse, clamped, per-entry tolerant, and reads back', async () => {
+		const { plugin, tab } = makeTab({ ai: {}, diagnostics: {}, thresholds: {} });
+		await tab.setControlValue('repair-learned-weights', {
+			'add-reciprocal': 1.1,
+			'create-moc': 1,
+			'break-cycle': Number.NaN,
+			'split-moc': 5,
+			'choose-branch': 'high',
+			'not-a-kind': 1.5,
+		});
+		const weights = { 'add-reciprocal': 1.1, 'split-moc': 2 };
+		expect(tab.getControlValue('repair-learned-weights')).toEqual(weights);
+		expect((plugin.settings as PluginSettings).repair.learnedWeights).toEqual(weights);
+		expect((plugin.data__ as { repair?: { learnedWeights?: unknown } }).repair?.learnedWeights).toEqual(weights);
+		const reparsed = settingsSchema.parse(plugin.data__);
+		expect(reparsed.repair.learnedWeights).toEqual(weights);
+	});
+
+	it('survives a hostile concurrent edit to the ai section byte-for-byte (P8-8 pin)', async () => {
+		const { plugin, tab } = makeTab({
+			ai: { endpoint: 'http://a:1', model: 'm1' },
+			diagnostics: {},
+			thresholds: {},
+			repair: { ignoredPairs: [{ pair: 'x.md|y.md', addedAt: 5 }], futureRepairKey: 1 },
+		});
+		// A sync write from another device lands after this plugin loaded its settings.
+		const data = plugin.data__ as { ai: Record<string, unknown>; repair: Record<string, unknown> };
+		data.ai.endpoint = 'http://sync:9';
+		data.ai.externalField = 'kept';
+		data.repair.futureRepairKey = 2;
+
+		await tab.setControlValue('repair-learned-weights', { 'add-reciprocal': 1.1 });
+
+		const persisted = plugin.data__ as {
+			ai: Record<string, unknown>;
+			repair: Record<string, unknown>;
+		};
+		expect(persisted.ai).toEqual({ endpoint: 'http://sync:9', model: 'm1', externalField: 'kept' });
+		expect(persisted.repair.futureRepairKey).toBe(2);
+		expect(persisted.repair.ignoredPairs).toEqual([{ pair: 'x.md|y.md', addedAt: 5 }]);
+		expect(persisted.repair.learnedWeights).toEqual({ 'add-reciprocal': 1.1 });
+		// In-memory followed the persisted merge, hostile edit included.
+		expect((plugin.settings as PluginSettings).ai.endpoint).toBe('http://sync:9');
+		expect((plugin.settings as PluginSettings).repair.ignoredPairs).toEqual([
+			{ pair: 'x.md|y.md', addedAt: 5 },
+		]);
+	});
+
+	it('preserves learned weights when the ignore list is written', async () => {
+		const { plugin, tab } = makeTab({
+			ai: {},
+			diagnostics: {},
+			thresholds: {},
+			repair: { learnedWeights: { 'add-reciprocal': 1.1 } },
+		});
+		await tab.setControlValue('repair-ignored-pairs', ['a.md|b.md']);
+		expect((plugin.settings as PluginSettings).repair).toEqual({
+			ignoredPairs: [{ pair: 'a.md|b.md', addedAt: 42 }],
+			learnedWeights: { 'add-reciprocal': 1.1 },
+		});
+		expect(
+			(plugin.data__ as { repair?: { learnedWeights?: unknown } }).repair?.learnedWeights,
+		).toEqual({ 'add-reciprocal': 1.1 });
+	});
+
+	it('ignores a malformed control value without writing', async () => {
+		const { plugin, tab } = makeTab({ ai: {}, diagnostics: {}, thresholds: {} });
+		const save = vi.spyOn(plugin, 'saveData');
+		await tab.setControlValue('repair-learned-weights', 'bogus');
+		await tab.setControlValue('repair-learned-weights', null);
+		await tab.setControlValue('repair-learned-weights', 42);
+		await tab.setControlValue('repair-learned-weights', [1.1]);
+		await tab.setControlValue('repair-learned-weights', undefined);
+		expect(save).not.toHaveBeenCalled();
 	});
 });
 

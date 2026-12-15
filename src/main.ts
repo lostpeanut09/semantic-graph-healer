@@ -27,6 +27,7 @@ import { compareCodeUnits } from './core/detection/id';
 import { DEFAULT_REPAIR_CONSTANTS } from './core/repair/constants';
 import { RepairExecutor } from './core/repair/executor';
 import { IGNORE_MAX_PAIRS, canonicalizeEntries, isIgnored, mergePairs, normalizePair } from './core/repair/ignore';
+import { canonicalizeLearnedWeights } from './core/repair/learning';
 import {
 	applyBodyLinkEdit,
 	applyBodyLinkRemove,
@@ -216,6 +217,7 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 			...parsed,
 			repair: {
 				ignoredPairs: canonicalizeEntries(parsed.repair.ignoredPairs, IGNORE_MAX_PAIRS, () => Date.now()),
+				learnedWeights: canonicalizeLearnedWeights(parsed.repair.learnedWeights),
 			},
 		};
 	}

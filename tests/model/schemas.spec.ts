@@ -129,7 +129,7 @@ describe('Zod boundary schemas', () => {
 
 	describe('repair ignore-list section (REP-07)', () => {
 		it('defaults ignoredPairs to an empty list', () => {
-			expect(FALLBACK.repair).toEqual({ ignoredPairs: [] });
+			expect(FALLBACK.repair).toEqual({ ignoredPairs: [], learnedWeights: {} });
 		});
 
 		it('recovers a non-array ignoredPairs without discarding the other sections', () => {
@@ -138,7 +138,7 @@ describe('Zod boundary schemas', () => {
 				repair: { ignoredPairs: 'bogus' },
 				thresholds: { maxOrphanLinks: 9 },
 			});
-			expect(result.repair).toEqual({ ignoredPairs: [] });
+			expect(result.repair).toEqual({ ignoredPairs: [], learnedWeights: {} });
 			expect(result.ai.provider).toBe('openai');
 			expect(result.thresholds.maxOrphanLinks).toBe(9);
 		});
@@ -154,6 +154,7 @@ describe('Zod boundary schemas', () => {
 					{ pair: 'a.md|b.md', addedAt: 0 },
 					{ pair: 'c.md|d.md', addedAt: 5 },
 				],
+				learnedWeights: {},
 			});
 		});
 	});

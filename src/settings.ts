@@ -1,6 +1,7 @@
 import { App, Notice, PluginSettingTab, SettingDefinitionItem, Plugin, SecretComponent } from 'obsidian';
 import { KeychainService } from './services/keychainService';
 import { IGNORE_MAX_PAIRS, canonicalizeEntries, parsePairs } from './core/repair/ignore';
+import { canonicalizeLearnedWeights } from './core/repair/learning';
 import {
 	PluginSettings,
 	DEFAULT_SETTINGS,
@@ -162,6 +163,8 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 				return s.thresholds.persistIndex;
 			case 'repair-ignored-pairs':
 				return s.repair.ignoredPairs;
+			case 'repair-learned-weights':
+				return s.repair.learnedWeights;
 			default:
 				return undefined;
 		}
@@ -176,7 +179,10 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 			ai: { ...current.ai },
 			diagnostics: { ...current.diagnostics },
 			thresholds: { ...current.thresholds },
-			repair: { ignoredPairs: [...current.repair.ignoredPairs] },
+			repair: {
+				ignoredPairs: [...current.repair.ignoredPairs],
+				learnedWeights: { ...current.repair.learnedWeights },
+			},
 		};
 		// The one field this control changes: only it is merged into the raw data.json, so
 		// a concurrent Sync change to the same section (or any other) is never clobbered.
@@ -248,13 +254,25 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 				// validates, normalizes, stamps, dedupes, sorts and caps them.
 				if (!Array.isArray(value)) return;
 				const before = parsePairs(value).length;
-				next.repair = { ignoredPairs: canonicalizeEntries(value, IGNORE_MAX_PAIRS, this.now) };
+				next.repair = {
+					ignoredPairs: canonicalizeEntries(value, IGNORE_MAX_PAIRS, this.now),
+					learnedWeights: next.repair.learnedWeights,
+				};
 				const dropped = before - next.repair.ignoredPairs.length;
 				// 07-CONTEXT: the oldest eviction is reported, never silent.
 				if (dropped > 0) {
 					new Notice(`Ignore list is full: dropped ${dropped} oldest pair(s)`);
 				}
 				patch = { section: 'repair', values: { ignoredPairs: next.repair.ignoredPairs } };
+				break;
+			}
+			case 'repair-learned-weights': {
+				// REP-12: the one write route for learned weights - canonicalize
+				// (sparse, clamped, per-entry tolerant) and patch only this leaf
+				// into the re-read raw data.json below, never a whole-object save.
+				if (typeof value !== 'object' || value === null || Array.isArray(value)) return;
+				next.repair.learnedWeights = canonicalizeLearnedWeights(value);
+				patch = { section: 'repair', values: { learnedWeights: next.repair.learnedWeights } };
 				break;
 			}
 			default:

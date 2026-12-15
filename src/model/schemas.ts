@@ -88,6 +88,28 @@ export const settingsSchema = z.object({
 				),
 			),
 		),
+		// REP-12: sparse per-kind learned weights (synced settings, untrusted on read).
+		// Per-entry tolerance like `ignoredPairs`/fallbackKeys: a non-finite or
+		// non-numeric entry is dropped, finite entries are clamped to [0.1, 2.0]
+		// (mirroring the tunables in core/repair/learning.ts - this file stays
+		// obsidian-free and imports nothing from core), and an entry equal to the
+		// neutral 1.0 is dropped so the record stays sparse. The write-path
+		// canonicalizer (learning.ts) additionally restricts keys to known kinds;
+		// on read, an unknown key is inert because scoring only looks up its own kind.
+		learnedWeights: z.pipe(
+			z.transform((value) => {
+				if (typeof value !== 'object' || value === null || Array.isArray(value)) return {};
+				const entries: [string, number][] = [];
+				for (const [kind, entry] of Object.entries(value)) {
+					if (typeof entry !== 'number' || !Number.isFinite(entry)) continue;
+					const clamped = Math.min(2.0, Math.max(0.1, entry));
+					if (clamped === 1) continue;
+					entries.push([kind, clamped]);
+				}
+				return Object.fromEntries(entries);
+			}),
+			z.record(z.string(), z.number()),
+		),
 	}),
 });
 
