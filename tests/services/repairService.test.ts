@@ -20,6 +20,7 @@ import {
 	REPAIR_REPORT_EVENT,
 	RepairService,
 	type RepairPlannerFn,
+	type RepairValidator,
 } from '../../src/services/repairService';
 import { createRepairVault } from '../fixtures/repairVault';
 
@@ -89,6 +90,8 @@ class MemoryHistory implements HistoryPort {
 interface HarnessOptions {
 	planner?: RepairPlannerFn;
 	files?: () => readonly string[];
+	plannerValidators?: readonly RepairValidator[];
+	validatorTimeoutMs?: number;
 }
 
 function createHarness(options: HarnessOptions = {}) {
@@ -139,6 +142,12 @@ function createHarness(options: HarnessOptions = {}) {
 		index,
 		files: options.files ?? (() => fixture.app.vault.getMarkdownFiles().map((file) => file.path)),
 		now: () => 42,
+		...(options.plannerValidators === undefined
+			? {}
+			: { plannerValidators: options.plannerValidators }),
+		...(options.validatorTimeoutMs === undefined
+			? {}
+			: { validatorTimeoutMs: options.validatorTimeoutMs }),
 	});
 	return { fixture, queue, memento, history, executor, service, ignore, edges, index, whenIdle, runExclusive };
 }
@@ -371,4 +380,117 @@ describe('RepairService', () => {
 			expect(harness.memento.batches.get('batch-crash')?.state).toBe('partial');
 		});
 	});
+
+	describe('plannerValidators seam', () => {
+		const finding = (suggestion: Suggestion) => ({
+			id: `finding-${suggestion.kind}-${typeof suggestion.payload['to'] === 'string' ? suggestion.payload['to'] : ''}`,
+			kind: 'missing-reciprocal' as const,
+			confidence: 0.95,
+			notes: [] as readonly string[],
+			explanation: 'validator test',
+			suggestion,
+		});
+
+		it('is a no-op when no validators are configured', async () => {
+			const harness = createHarness();
+			const reviewed = await harness.service.review(reciprocalSuggestion());
+			expect(reviewed.ok).toBe(true);
+			const prepared = await harness.service.prepareBatch([
+				{ suggestion: reciprocalSuggestion(), finding: finding(reciprocalSuggestion()) },
+			]);
+			expect(prepared.items.map((item) => item.state)).toEqual(['pending']);
+		});
+
+		it('skips a rejected item in batch and returns a typed error on single review, never throwing', async () => {
+			const rejecting: RepairValidator = {
+				kinds: ['add-reciprocal'],
+				validate: async (_suggestion, plan) =>
+					plan.steps.some((step) => step.kind === 'append-link' && step.linktext === 'B')
+						? { ok: false, reason: 'test double says no to B' }
+						: { ok: true },
+			};
+			const harness = createHarness({ plannerValidators: [rejecting] });
+
+			const reviewed = await harness.service.review(reciprocalSuggestion());
+			expect(reviewed.ok).toBe(false);
+			if (!reviewed.ok) expect(reviewed.error.message).toContain('test double says no to B');
+			expect(harness.fixture.processCalls()).toBe(0);
+
+			const prepared = await harness.service.prepareBatch([
+				{ suggestion: reciprocalSuggestion(), finding: finding(reciprocalSuggestion()) },
+				{
+					suggestion: { kind: 'add-reciprocal', payload: { from: 'B.md', to: 'C.md' } },
+					finding: finding({ kind: 'add-reciprocal', payload: { from: 'B.md', to: 'C.md' } }),
+				},
+			]);
+			expect(prepared.items.map((item) => item.state)).toEqual(['skipped', 'pending']);
+			expect(prepared.items[0]?.reason).toContain('test double says no to B');
+
+			const result = await harness.service.executeBatch(prepared);
+			expect(result.ok).toBe(true);
+			if (result.ok) {
+				expect(result.value.items.map((item) => item.state)).toEqual(['skipped', 'applied']);
+			}
+			expect(harness.fixture.processCalls()).toBe(1);
+		});
+
+		it('scopes validators by kind and passes only (suggestion, plan)', async () => {
+			const seenArity: number[] = [];
+			const scoped: RepairValidator = {
+				kinds: ['create-moc'],
+				validate: async (...args: unknown[]) => {
+					seenArity.push(args.length);
+					return { ok: false, reason: 'never consulted for reciprocals' };
+				},
+			};
+			const harness = createHarness({ plannerValidators: [scoped] });
+			const reviewed = await harness.service.review(reciprocalSuggestion());
+			expect(reviewed.ok).toBe(true);
+			expect(seenArity).toEqual([]);
+
+			const probe: RepairValidator = {
+				validate: async (...args: unknown[]) => {
+					seenArity.push(args.length);
+					return { ok: true };
+				},
+			};
+			const probed = createHarness({ plannerValidators: [probe] });
+			await probed.service.review(reciprocalSuggestion());
+			expect(seenArity).toEqual([2]);
+		});
+
+		it('maps a throwing validator to a rejection instead of propagating', async () => {
+			const throwing: RepairValidator = {
+				validate: async () => {
+					throw new Error('validator exploded');
+				},
+			};
+			const harness = createHarness({ plannerValidators: [throwing] });
+			const reviewed = await harness.service.review(reciprocalSuggestion());
+			expect(reviewed.ok).toBe(false);
+			const prepared = await harness.service.prepareBatch([
+				{ suggestion: reciprocalSuggestion(), finding: finding(reciprocalSuggestion()) },
+			]);
+			expect(prepared.items.map((item) => item.state)).toEqual(['skipped']);
+			expect(prepared.items[0]?.reason).toContain('validator exploded');
+			expect(harness.fixture.processCalls()).toBe(0);
+		});
+
+		it('times out a slow validator only when a timeout budget is injected', async () => {
+			const slow: RepairValidator = {
+				validate: async () => {
+					await new Promise((resolve) => window.setTimeout(resolve, 60));
+					return { ok: true };
+				},
+			};
+			const harness = createHarness({ plannerValidators: [slow], validatorTimeoutMs: 10 });
+			const reviewed = await harness.service.review(reciprocalSuggestion());
+			expect(reviewed.ok).toBe(false);
+			if (!reviewed.ok) expect(reviewed.error.message).toContain('timed out');
+		});
+	});
 });
+
+function reciprocalSuggestion(): Suggestion {
+	return { kind: 'add-reciprocal', payload: { from: 'A.md', to: 'B.md' } };
+}

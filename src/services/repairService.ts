@@ -62,6 +62,20 @@ export type RepairPlannerFn = (
 	deps: { readonly edges: (path: string) => readonly TypedEdge[] },
 ) => Promise<Result<RepairPlan, RepairError>>;
 
+/**
+ * A post-plan validator (Phase 10 attaches the AI ones): read-only - it
+ * receives only sealed data (`suggestion`, `plan`), cannot write, and runs
+ * after planning and before confirmation. Absent validators are a no-op.
+ */
+export interface RepairValidator {
+	/** Kinds this validator applies to; undefined means every kind. */
+	readonly kinds?: readonly SuggestionKind[];
+	validate(
+		suggestion: Suggestion,
+		plan: RepairPlan,
+	): Promise<{ ok: true } | { ok: false; reason: string }>;
+}
+
 /** Every collaborator the service needs; all injectable so tests use the real implementations. */
 export interface RepairServiceDeps {
 	readonly executor: RepairExecutor;
@@ -80,6 +94,18 @@ export interface RepairServiceDeps {
 	readonly log?: (message: string) => void;
 	/** Per-kind batch gate threshold overrides; kinds absent here use the batch table default. */
 	readonly batchThresholds?: Readonly<Partial<Record<SuggestionKind, number>>>;
+	/**
+	 * Optional post-plan validators (service-level seam; Phase 10 registers the
+	 * AI tribunal/branch/tag validators here). Absent or empty = pass-through
+	 * no-op, and production wiring ships zero validators in this phase.
+	 */
+	readonly plannerValidators?: readonly RepairValidator[];
+	/**
+	 * Validator timeout budget in milliseconds. Phase 10 owns finite timeout
+	 * budgets (AIS-19); this seam defaults to NO race-timeout (undefined) rather
+	 * than inventing a budget here. When set, a slow validator rejects its item.
+	 */
+	readonly validatorTimeoutMs?: number;
 }
 
 /** Why a pair could not be ignored: the canonicalizer's rejection or a failed settings write. */
@@ -210,6 +236,18 @@ export class RepairService extends EventTarget {
 				};
 			}
 		}
+		// Post-plan validators run after planning and before any confirmation;
+		// a rejection is a typed error here, never a throw and never a write.
+		const verdict = await this.runValidators(suggestion, planned.value);
+		if (!verdict.ok) {
+			return {
+				ok: false,
+				error: {
+					kind: 'vault',
+					message: `validator rejected ${suggestion.kind}: ${verdict.reason}`,
+				},
+			};
+		}
 		return planned;
 	}
 
@@ -290,6 +328,56 @@ export class RepairService extends EventTarget {
 		return null;
 	}
 
+	/**
+	 * Runs the kind-matching validators over one planned suggestion. A
+	 * rejection - including a throwing or (when a budget is injected) timed-out
+	 * validator - is a verdict, never an exception escaping this boundary.
+	 */
+	private async runValidators(
+		suggestion: Suggestion,
+		plan: RepairPlan,
+	): Promise<{ ok: true } | { ok: false; reason: string }> {
+		for (const validator of this.deps.plannerValidators ?? []) {
+			if (validator.kinds !== undefined && !validator.kinds.includes(suggestion.kind)) {
+				continue;
+			}
+			try {
+				const verdict =
+					this.deps.validatorTimeoutMs === undefined
+						? await validator.validate(suggestion, plan)
+						: await this.withValidatorTimeout(validator, suggestion, plan);
+				if (!verdict.ok) return verdict;
+			} catch (cause) {
+				const message = cause instanceof Error ? cause.message : String(cause);
+				return { ok: false, reason: `validator threw: ${message}` };
+			}
+		}
+		return { ok: true };
+	}
+
+	/** One validator call raced against the injected budget; a timeout is a rejection verdict. */
+	private async withValidatorTimeout(
+		validator: RepairValidator,
+		suggestion: Suggestion,
+		plan: RepairPlan,
+	): Promise<{ ok: true } | { ok: false; reason: string }> {
+		const budget = this.deps.validatorTimeoutMs as number;
+		let timer: number | undefined;
+		try {
+			return await Promise.race([
+				validator.validate(suggestion, plan),
+				new Promise<{ ok: false; reason: string }>((resolve) => {
+					timer = window.setTimeout(
+						() => resolve({ ok: false, reason: `validator timed out after ${budget}ms` }),
+						budget,
+					);
+				}),
+			]);
+		} finally {
+			if (timer !== undefined) window.clearTimeout(timer);
+		}
+	}
+
 	/** The typed planner error as an item reason: kind first, message when present. */
 	private plannerErrorReason(error: RepairError): string {
 		const message = 'message' in error ? error.message : undefined;
@@ -365,6 +453,16 @@ export class RepairService extends EventTarget {
 					};
 					continue;
 				}
+			}
+			const verdict = await this.runValidators(suggestion, plan);
+			if (!verdict.ok) {
+				results[index] = {
+					suggestion,
+					state: 'skipped',
+					reason: `validator-rejected: ${verdict.reason}`,
+					files: [],
+				};
+				continue;
 			}
 			planned.push({ suggestion, plan });
 			plannedIndexes.push(index);
