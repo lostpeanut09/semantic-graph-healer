@@ -16,6 +16,7 @@ import {
 	applyFrontmatterLinkEdit,
 	applyFrontmatterLinkInsert,
 	applyFrontmatterLinkRemove,
+	applyFrontmatterTagInsert,
 	applyFrontmatterValueRewrite,
 	frontmatterRange,
 	locateReference,
@@ -610,6 +611,8 @@ function afterForStep(step: RepairStep, before: string): Result<string, RepairEr
 			// The authored content is the after-image; the fold starts from the
 			// empty pre-image of a not-yet-existing file.
 			return { ok: true, value: step.content };
+		case 'frontmatter-tag-insert':
+			return fromLinkEdit(step.file, applyFrontmatterTagInsert(before, {}, step.tag));
 	}
 }
 
@@ -666,6 +669,8 @@ function semanticCheckFails(step: RepairStep, data: string): boolean {
 			// Creation has no content basis to hold: its precondition is absence,
 			// checked inside the queue immediately before vault.create.
 			return false;
+		case 'frontmatter-tag-insert':
+			return !applyFrontmatterTagInsert(data, {}, step.tag).ok;
 	}
 }
 

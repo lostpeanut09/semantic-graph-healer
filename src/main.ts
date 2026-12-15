@@ -38,6 +38,7 @@ import {
 	applyFrontmatterLinkEdit,
 	applyFrontmatterLinkInsert,
 	applyFrontmatterLinkRemove,
+	applyFrontmatterTagInsert,
 	applyFrontmatterValueRewrite,
 } from './core/repair/linkEdit';
 import { planForSuggestion, REPAIR_PLANNERS } from './core/repair/planner';
@@ -680,6 +681,8 @@ function previewAfter(step: RepairStep, before: string): string {
 			return orSame(applyBodyLinkRemove(before, step.linktext), before);
 		case 'create-file':
 			return step.content;
+		case 'frontmatter-tag-insert':
+			return orSame(applyFrontmatterTagInsert(before, {}, step.tag), before);
 		default: {
 			const unhandled: never = step;
 			return unhandled;

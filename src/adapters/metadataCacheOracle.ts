@@ -74,6 +74,10 @@ function expectedToken(step: RepairStep): string | null {
 			// No pre-existing token to look for: the cache only has to parse the
 			// new file (verified via the frontmatter check in `verify`).
 			return null;
+		case 'frontmatter-tag-insert':
+			// A tag leaves no link reference: the cache only has to parse the
+			// rewritten frontmatter (verified via the frontmatter check).
+			return null;
 	}
 }
 

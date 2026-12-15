@@ -4,8 +4,10 @@ import {
 	applyBodyLinkEdit,
 	applyFrontmatterLinkEdit,
 	applyFrontmatterLinkInsert,
+	applyFrontmatterTagInsert,
 	assertFrontmatterParseable,
 	assertSafeLinkText,
+	assertSafeTagText,
 	frontmatterRange,
 	locateReference,
 	rewriteLinkToken,
@@ -319,6 +321,158 @@ describe('applyFrontmatterLinkInsert', () => {
 		expect(result.ok).toBe(false);
 		if (result.ok) return;
 		expect(result.error.kind).toBe('unsafe_link_text');
+	});
+});
+
+describe('assertSafeTagText', () => {
+	it('accepts ordinary tags and strips a single leading #', () => {
+		expect(assertSafeTagText('chemistry')).toEqual({ ok: true, value: 'chemistry' });
+		expect(assertSafeTagText('#chemistry')).toEqual({ ok: true, value: 'chemistry' });
+		expect(assertSafeTagText('science/organic-chem_2')).toEqual({
+			ok: true,
+			value: 'science/organic-chem_2',
+		});
+	});
+
+	it('refuses whitespace, control, newline, #-only and YAML-hostile tags', () => {
+		for (const tag of ['#', '', 'a b', 'a\tb', 'a\nb', 'a\rb', 'a\x00b', 'a,b', 'a:b', 'a[b', 'a]b', 'a"b', "a'b", '##x', 'a#b']) {
+			const result = assertSafeTagText(tag);
+			expect(result.ok, JSON.stringify(tag)).toBe(false);
+			if (result.ok) continue;
+			expect(result.error.kind).toBe('unsafe_link_text');
+		}
+	});
+});
+
+describe('applyFrontmatterTagInsert (shape table)', () => {
+	it('absent key appends a two-line tags block before the closing delimiter', () => {
+		const content = '---\nup: A\n---\n\nbody\n';
+		const result = applyFrontmatterTagInsert(content, {}, 'chemistry');
+		expect(result.ok).toBe(true);
+		if (!result.ok) return;
+		expect(result.value).toBe('---\nup: A\ntags:\n  - chemistry\n---\n\nbody\n');
+	});
+
+	it('block list appends after the last item at the first-item indent', () => {
+		const content = '---\ntags:\n  - hub\n  - x\n---\nbody\n';
+		const result = applyFrontmatterTagInsert(content, {}, 'chemistry');
+		expect(result.ok).toBe(true);
+		if (!result.ok) return;
+		expect(result.value).toBe('---\ntags:\n  - hub\n  - x\n  - chemistry\n---\nbody\n');
+	});
+
+	it('flow list appends inside the brackets', () => {
+		const content = '---\ntags: [a, b]\n---\nbody\n';
+		const result = applyFrontmatterTagInsert(content, {}, 'chemistry');
+		expect(result.ok).toBe(true);
+		if (!result.ok) return;
+		expect(result.value).toBe('---\ntags: [a, b, chemistry]\n---\nbody\n');
+	});
+
+	it('empty flow list gains the tag without a leading comma', () => {
+		const result = applyFrontmatterTagInsert('---\ntags: []\n---\n', {}, 'chemistry');
+		expect(result.ok).toBe(true);
+		if (!result.ok) return;
+		expect(result.value).toBe('---\ntags: [chemistry]\n---\n');
+	});
+
+	it('scalar tags converts to a two-item block list preserving the scalar', () => {
+		const content = '---\ntags: x\n---\nbody\n';
+		const result = applyFrontmatterTagInsert(content, {}, 'chemistry');
+		expect(result.ok).toBe(true);
+		if (!result.ok) return;
+		expect(result.value).toBe('---\ntags:\n  - x\n  - chemistry\n---\nbody\n');
+	});
+
+	it('quoted scalar tags converts preserving the unquoted value', () => {
+		const result = applyFrontmatterTagInsert('---\ntags: "x"\n---\n', {}, 'chemistry');
+		expect(result.ok).toBe(true);
+		if (!result.ok) return;
+		expect(result.value).toBe('---\ntags:\n  - x\n  - chemistry\n---\n');
+	});
+
+	it('comma/space scalar tags converts preserving every listed tag', () => {
+		const result = applyFrontmatterTagInsert('---\ntags: x, y z\n---\n', {}, 'chemistry');
+		expect(result.ok).toBe(true);
+		if (!result.ok) return;
+		expect(result.value).toBe('---\ntags:\n  - x\n  - y\n  - z\n  - chemistry\n---\n');
+	});
+
+	it('empty scalar tags becomes a one-item block list', () => {
+		for (const [content, expected] of [
+			['---\ntags:\n---\nbody\n', '---\ntags:\n  - chemistry\n---\nbody\n'],
+			['---\ntags: ""\n---\nbody\n', '---\ntags:\n  - chemistry\n---\nbody\n'],
+		] as const) {
+			const result = applyFrontmatterTagInsert(content, {}, 'chemistry');
+			expect(result.ok).toBe(true);
+			if (!result.ok) continue;
+			expect(result.value).toBe(expected);
+		}
+	});
+
+	it('missing frontmatter prepends a tags block leaving the body bytes intact', () => {
+		const content = '# Title\n\nBody #chemistry stays.\n';
+		const result = applyFrontmatterTagInsert(content, {}, 'chemistry');
+		expect(result.ok).toBe(true);
+		if (!result.ok) return;
+		expect(result.value).toBe('---\ntags:\n  - chemistry\n---\n# Title\n\nBody #chemistry stays.\n');
+	});
+
+	it('strips a single leading # from the inserted tag', () => {
+		const result = applyFrontmatterTagInsert('---\nup: A\n---\n', {}, '#chemistry');
+		expect(result.ok).toBe(true);
+		if (!result.ok) return;
+		expect(result.value).toBe('---\nup: A\ntags:\n  - chemistry\n---\n');
+	});
+
+	it('refuses an exact duplicate and a nested child of the tag (typed, never a second line)', () => {
+		for (const content of [
+			'---\ntags:\n  - chemistry\n---\n',
+			'---\ntags: [chemistry]\n---\n',
+			'---\ntags: chemistry\n---\n',
+			'---\ntags:\n  - chemistry/organic\n---\n',
+		]) {
+			const result = applyFrontmatterTagInsert(content, {}, 'chemistry');
+			expect(result.ok, content).toBe(false);
+			if (result.ok) continue;
+			expect(result.error.kind).toBe('already_present');
+		}
+	});
+
+	it('allows a nested tag when only its parent prefix is present', () => {
+		const result = applyFrontmatterTagInsert('---\ntags: [chemistry]\n---\n', {}, 'chemistry/organic');
+		expect(result.ok).toBe(true);
+		if (!result.ok) return;
+		expect(result.value).toBe('---\ntags: [chemistry, chemistry/organic]\n---\n');
+	});
+
+	it('refuses unparseable YAML with a typed error, never reserializing', () => {
+		const result = applyFrontmatterTagInsert('---\ntags: [x\n---\n', { frontmatter: null }, 'chemistry');
+		expect(result.ok).toBe(false);
+		if (result.ok) return;
+		expect(result.error.kind).toBe('unparseable_frontmatter');
+	});
+
+	it('refuses malicious tag text before any splice', () => {
+		for (const tag of ['a b', 'a\n- evil', 'a\x00b', '#', 'a]b', 'a:b']) {
+			const result = applyFrontmatterTagInsert('---\nup: A\n---\n', {}, tag);
+			expect(result.ok, JSON.stringify(tag)).toBe(false);
+			if (result.ok) continue;
+			expect(result.error.kind).toBe('unsafe_link_text');
+		}
+	});
+
+	it('preserves every byte outside the insertion across shapes', () => {
+		const cases: readonly (readonly [string, string])[] = [
+			['---\nup: A\n---\n\nbody\n', '---\nup: A\ntags:\n  - chemistry\n---\n\nbody\n'],
+			['---\ntags: [a]\nother: keep\n---\n\nbody\n', '---\ntags: [a, chemistry]\nother: keep\n---\n\nbody\n'],
+		];
+		for (const [content, expected] of cases) {
+			const result = applyFrontmatterTagInsert(content, {}, 'chemistry');
+			expect(result.ok).toBe(true);
+			if (!result.ok) continue;
+			expect(result.value).toBe(expected);
+		}
 	});
 });
 

@@ -96,6 +96,13 @@ export const createFileStepSchema = z.object({
 	content: z.string(),
 });
 
+/** One frontmatter tag inserted under `tags` by byte splice, never YAML reserialization. */
+export const frontmatterTagInsertStepSchema = z.object({
+	kind: z.literal('frontmatter-tag-insert'),
+	file: z.string(),
+	tag: z.string(),
+});
+
 /** Discriminated union so a later repair kind extends it without touching the executor. */
 export const repairStepSchema = z.discriminatedUnion('kind', [
 	appendLinkStepSchema,
@@ -106,6 +113,7 @@ export const repairStepSchema = z.discriminatedUnion('kind', [
 	frontmatterLinkRemoveStepSchema,
 	bodyLinkRemoveStepSchema,
 	createFileStepSchema,
+	frontmatterTagInsertStepSchema,
 ]);
 
 /** One validated append-link step. */

@@ -56,6 +56,7 @@ export type LinkEditError =
 	| { kind: 'unparseable_frontmatter'; message: string }
 	| { kind: 'no_frontmatter_range'; message: string }
 	| { kind: 'key_occupied'; key: string; message: string }
+	| { kind: 'already_present'; tag: string; message: string }
 	| { kind: 'unsafe_link_text'; text: string; message: string };
 
 /** Maps a splice failure to the repair error the plan contract exposes. */
@@ -272,6 +273,28 @@ export function locateReference(
 	}
 	const start = base + first + 2;
 	return { ok: true, value: { start, end: start + inner.length, token: inner } };
+}
+
+/**
+ * The strict tag-text boundary (T-08-07): tag text is untrusted at the splice,
+ * so one leading `#` is stripped (normalizeTags semantics) and the remainder
+ * must carry no whitespace/control/newline and no YAML-hostile characters
+ * (`[]{},:#"'|\`) that could break out of the list it lands in. Returns the
+ * normalized tag to insert.
+ */
+export function assertSafeTagText(text: string): Result<string, LinkEditError> {
+	const stripped = text.startsWith('#') ? text.slice(1) : text;
+	if (stripped.length === 0 || /[\s\p{C}[\]{} ,:#"'\\|]/gu.test(stripped)) {
+		return {
+			ok: false,
+			error: {
+				kind: 'unsafe_link_text',
+				text,
+				message: 'tag text contains a character that is unsafe inside frontmatter',
+			},
+		};
+	}
+	return { ok: true, value: stripped };
 }
 
 /** Rejects link text that could break YAML when spliced into frontmatter. */
@@ -518,6 +541,171 @@ export function applyFrontmatterLinkInsert(
 			key,
 			message: `frontmatter key ${key} already holds a scalar; refusing to rewrite it`,
 		},
+	};
+}
+
+/**
+ * Inserts one tag under the `tags` key without re-serializing the YAML.
+ *
+ * Copied from {@link applyFrontmatterLinkInsert} with two deliberate
+ * inversions, both safe because the memento keeps the before-image: a file
+ * with NO frontmatter block gets a prepended `tags:` block (the link version
+ * refuses `no_frontmatter_range`), and a scalar `tags:` value converts to a
+ * block list preserving its tag(s) (the link version refuses `key_occupied`).
+ * Shapes covered: absent key, block list, flow list, scalar (incl. quoted and
+ * comma/space separated), empty scalar, and no block. A tag that is already
+ * present - exactly, or as a nested child of the tag (`chemistry/organic`
+ * already satisfies `chemistry`) - is a typed `already_present` refusal,
+ * never a duplicate line. Unparseable YAML stays a typed refusal.
+ *
+ * Deviation noted: Obsidian's `processFrontMatter` guideline would reserialize
+ * the block; the byte splice is kept deliberately so the memento before-image
+ * stays exact and every other byte survives untouched.
+ */
+export function applyFrontmatterTagInsert(
+	content: string,
+	cached: FrontmatterCacheShape,
+	tag: string,
+): Result<string, LinkEditError> {
+	const safe = assertSafeTagText(tag);
+	if (!safe.ok) return safe;
+	const normalized = safe.value;
+	const parseable = assertFrontmatterParseable(content, cached);
+	if (!parseable.ok) return parseable;
+	const range = frontmatterRange(content, cached);
+	if (range === null) {
+		// No block at all: prepend one; the original bytes follow untouched.
+		return { ok: true, value: `---\ntags:\n  - ${normalized}\n---\n${content}` };
+	}
+	const block = content.slice(range.start.offset, range.end.offset);
+	const lines = lineSpans(block);
+	const key = 'tags';
+	const keyPattern = new RegExp(`^${escapeRegExp(key)}[ \\t]*:`, 'gmu');
+	const keyMatches = [...block.matchAll(keyPattern)];
+	if (keyMatches.length > 1) {
+		return {
+			ok: false,
+			error: { kind: 'key_occupied', key, message: `frontmatter key ${key} appears more than once` },
+		};
+	}
+	const already = (): Result<string, LinkEditError> => ({
+		ok: false,
+		error: {
+			kind: 'already_present',
+			tag: normalized,
+			message: `tag ${normalized} is already present in frontmatter`,
+		},
+	});
+	const present = (values: readonly string[]): boolean =>
+		values.some((v) => v === normalized || v.startsWith(`${normalized}/`));
+	if (keyMatches.length === 0) {
+		const closing = lines[lines.length - 1];
+		if (closing === undefined || !/^---[ \t]*\r?$/u.test(closing.text)) {
+			return {
+				ok: false,
+				error: {
+					kind: 'no_frontmatter_range',
+					message: 'the frontmatter block has no closing delimiter line',
+				},
+			};
+		}
+		const at = range.start.offset + closing.start;
+		const before = content.slice(0, at);
+		const separator = before.length === 0 || before.endsWith('\n') ? '' : '\n';
+		return {
+			ok: true,
+			value: `${before}${separator}${key}:\n  - ${normalized}\n${content.slice(at)}`,
+		};
+	}
+
+	const keyMatch = keyMatches[0];
+	if (keyMatch === undefined || keyMatch.index === undefined) {
+		return {
+			ok: false,
+			error: { kind: 'key_occupied', key, message: `could not read the ${key} line` },
+		};
+	}
+	const keyLineIndex = lines.findIndex(
+		(line) => keyMatch.index !== undefined && keyMatch.index >= line.start && keyMatch.index <= line.end,
+	);
+	const keyLine = lines[keyLineIndex];
+	if (keyLine === undefined) {
+		return {
+			ok: false,
+			error: { kind: 'key_occupied', key, message: `could not read the ${key} line` },
+		};
+	}
+	const keyIndent = keyLine.text.length - keyLine.text.trimStart().length;
+	const valueStart = keyLine.start + keyMatch[0].length;
+	const valueEnd = keyLine.end;
+	const rawValue = block.slice(valueStart, valueEnd).trim();
+
+	// Block list: append after the last item at the first item's indent.
+	let lastItem: LineSpan | null = null;
+	let itemIndent = '  ';
+	const itemValues: string[] = [];
+	for (const line of lines.slice(keyLineIndex + 1)) {
+		const indent = line.text.length - line.text.trimStart().length;
+		const trimmed = line.text.trim();
+		if (trimmed === '') continue;
+		if (indent <= keyIndent) break;
+		if (trimmed.startsWith('-')) {
+			if (lastItem === null) itemIndent = line.text.slice(0, indent);
+			lastItem = line;
+			const item = unquoteScalar(trimmed.slice(1)).replace(/^#/, '');
+			if (item.length > 0) itemValues.push(item);
+		}
+	}
+	if (lastItem !== null) {
+		if (present(itemValues)) return already();
+		const at = range.start.offset + lastItem.end;
+		return {
+			ok: true,
+			value: `${content.slice(0, at)}\n${itemIndent}- ${normalized}${content.slice(at)}`,
+		};
+	}
+
+	// Flow list on the key line: append inside the brackets.
+	if (rawValue.startsWith('[')) {
+		const closeAt = rawValue.indexOf(']');
+		if (closeAt === -1) {
+			return {
+				ok: false,
+				error: { kind: 'unparseable_frontmatter', message: 'the flow list under tags is not closed' },
+			};
+		}
+		const inner = rawValue.slice(1, closeAt);
+		const flowValues = inner
+			.split(',')
+			.map((part) => unquoteScalar(part).replace(/^#/, '').trim())
+			.filter((part) => part.length > 0);
+		if (present(flowValues)) return already();
+		const absoluteClose = range.start.offset + valueStart + (block.slice(valueStart, valueEnd).indexOf(']'));
+		const insertion = flowValues.length === 0 ? normalized : `, ${normalized}`;
+		return {
+			ok: true,
+			value: `${content.slice(0, absoluteClose)}${insertion}${content.slice(absoluteClose)}`,
+		};
+	}
+
+	// Scalar (incl. empty): convert the value region to a block list.
+	const scalarValues =
+		rawValue === '' || rawValue === '""' || rawValue === "''"
+			? []
+			: unquoteScalar(rawValue)
+					.split(/[,\s]+/)
+					.map((part) => part.replace(/^#/, ''))
+					.filter((part) => part.length > 0);
+	if (present(scalarValues)) return already();
+	const items = [...scalarValues, normalized]
+		.map((value) => `\n  - ${value}`)
+		.join('');
+	return {
+		ok: true,
+		value:
+			content.slice(0, range.start.offset + valueStart) +
+			items +
+			content.slice(range.start.offset + valueEnd),
 	};
 }
 
