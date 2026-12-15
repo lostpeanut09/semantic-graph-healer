@@ -58,27 +58,40 @@ export class DashboardView extends ItemView {
 		// A second onOpen while open is a no-op: never mount twice into one contentEl.
 		if (this.component !== null) return;
 		this.store = this.deps.createStore();
-		this.component = mount(Dashboard, {
-			target: this.contentEl,
-			props: {
-				store: this.store,
-				onRepair: this.deps.onRepair,
-				onApplyAll: this.deps.onApplyAll,
-				onIgnore: this.deps.onIgnore,
-				onExport: (format: DashboardExportFormat) => {
-					this.deps.onExport?.(format, this.store?.report ?? null);
+		try {
+			this.component = mount(Dashboard, {
+				target: this.contentEl,
+				props: {
+					store: this.store,
+					onRepair: this.deps.onRepair,
+					onApplyAll: this.deps.onApplyAll,
+					onIgnore: this.deps.onIgnore,
+					onExport: (format: DashboardExportFormat) => {
+						this.deps.onExport?.(format, this.store?.report ?? null);
+					},
 				},
-			},
-		});
+			});
+		} catch (error) {
+			// A failed mount must not leak the just-subscribed store.
+			this.component = null;
+			this.store.dispose();
+			this.store = null;
+			throw error;
+		}
 	}
 
 	override async onClose(): Promise<void> {
-		if (this.component !== null) {
-			await unmount(this.component);
-			this.component = null;
+		// Null the handle before awaiting unmount so a concurrent onOpen cannot
+		// no-op against a closing view, and dispose in `finally` so a rejecting
+		// unmount still drops the store subscription.
+		const component = this.component;
+		this.component = null;
+		try {
+			if (component !== null) await unmount(component);
+		} finally {
+			this.store?.dispose();
+			this.store = null;
+			this.contentEl.empty();
 		}
-		this.store?.dispose();
-		this.store = null;
-		this.contentEl.empty();
 	}
 }

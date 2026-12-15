@@ -327,6 +327,40 @@ describe('dashboard lifecycle', () => {
 		expect(store.version).toBe(before);
 	});
 
+	it('disposes the just-created store when mount throws during onOpen', async () => {
+		const app = App.createConfigured__({ files: {} });
+		const reports = new EventTarget();
+		const broken = new DashboardStore({ reports, getLastReport: () => null });
+		// A store whose first template read throws, so Svelte mount fails; reads
+		// succeed again afterwards so a leaked subscription would visibly apply.
+		let mountFails = true;
+		let healthValue: DetectionReport['health'] | null = null;
+		Object.defineProperty(broken, 'health', {
+			configurable: true,
+			get(): DetectionReport['health'] | null {
+				if (mountFails) throw new Error('mount boom');
+				return healthValue;
+			},
+			set(value: DetectionReport['health'] | null): void {
+				healthValue = value;
+			},
+		});
+		const view = new DashboardView(new MockLeaf(app), {
+			createStore: () => broken,
+			onRepair: () => undefined,
+			onApplyAll: () => undefined,
+			onIgnore: () => undefined,
+		});
+		await expect(view.onOpen()).rejects.toThrow('mount boom');
+		mountFails = false;
+		const before = broken.version;
+		reports.dispatchEvent(
+			new CustomEvent(DETECTION_REPORT_EVENT, { detail: makeReport([makeFinding()]) }),
+		);
+		// Disposed on the failure path: the leaked subscription must not apply.
+		expect(broken.version).toBe(before);
+	});
+
 	it('the open command resolves to the same view-type string the factory registers', async () => {
 		const app = App.createConfigured__({ files: {} });
 		const plugin = new SemanticGraphHealerPlugin(app, createManifest());
