@@ -27,6 +27,7 @@ import {
 	type RepairStep,
 } from './repairPlan';
 import { planCreateMoc } from './mocPlanner';
+import { planReconnectOrphan } from './reconnectPlanner';
 import { planTripleRelink, type TripleRelinkDeps } from './tripleRelink';
 
 /** What a planner may need beyond the suggestion; every field is injected, nothing global. */
@@ -45,6 +46,14 @@ export interface PlannerDeps {
 	 * oracle is the fallback source and absent both the planner refuses typed.
 	 */
 	readonly notes?: ReadonlyMap<string, NoteFacts>;
+	/**
+	 * Community id per path, for reconnect-orphan same-community similarity.
+	 * Supplied with `notes`/`centrality` by the production planner snapshot
+	 * (fresh facts, communities/centrality as of the last detection run).
+	 */
+	readonly communities?: ReadonlyMap<string, number>;
+	/** Degree centrality per path, feeding reconnect-orphan's HTR centrality component. */
+	readonly centrality?: ReadonlyMap<string, number>;
 	/** Tag-propagation coverage threshold; default 0.8 (see DEFAULT_TAG_PROPAGATION). */
 	readonly tagThreshold?: number;
 	/**
@@ -386,6 +395,26 @@ const createMoc: Planner = {
 	},
 };
 
+/**
+ * reconnect-orphan: orphan -> top-1 context note append-link (REP-11). The
+ * planner gates on top-1 choice score/margin (never the detector's 1.0) and
+ * refuses typed when the notes/communities/centrality snapshot is absent;
+ * see reconnectPlanner.ts for the scoring contract.
+ */
+const reconnectOrphan: Planner = {
+	kind: 'reconnect-orphan',
+	plan(suggestion, deps) {
+		return planReconnectOrphan(suggestion, {
+			linktextForPath,
+			...(deps?.notes === undefined ? {} : { notes: deps.notes }),
+			...(deps?.communities === undefined ? {} : { communities: deps.communities }),
+			...(deps?.centrality === undefined ? {} : { centrality: deps.centrality }),
+			...(deps?.constants === undefined ? {} : { constants: deps.constants }),
+			...(deps?.ids === undefined ? {} : { ids: deps.ids }),
+		});
+	},
+};
+
 /** The frozen registration order; a later repair kind appends exactly one entry here. */
 export const REPAIR_PLANNERS: readonly Planner[] = Object.freeze([
 	addReciprocal,
@@ -393,6 +422,7 @@ export const REPAIR_PLANNERS: readonly Planner[] = Object.freeze([
 	resolveConflict,
 	propagateTags,
 	createMoc,
+	reconnectOrphan,
 ]);
 
 /** Kind -> planner. A duplicate kind would keep the first; a test pins uniqueness. */

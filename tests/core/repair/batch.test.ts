@@ -439,6 +439,10 @@ describe('REP-04 gate table (classification, confidence source, threshold)', () 
 		expect(BATCH_KIND_TABLE['split-moc'].confidenceSource).toBe('finding');
 		expect(BATCH_KIND_TABLE['propagate-tags'].confidenceSource).toBe('planner');
 		expect(BATCH_KIND_TABLE['propagate-tags'].destructive).toBe(false);
+		// reconnect-orphan choice quality is planner-computed (top-1 HTR score);
+		// the detector confidence 1.0 is never its batch confidence source.
+		expect(BATCH_KIND_TABLE['reconnect-orphan'].confidenceSource).toBe('planner');
+		expect(BATCH_KIND_TABLE['reconnect-orphan'].destructive).toBe(false);
 	});
 
 	it('effective confidence for add-reciprocal merges the derived source->target edge over the finding', () => {

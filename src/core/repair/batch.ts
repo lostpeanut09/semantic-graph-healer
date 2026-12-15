@@ -96,13 +96,15 @@ export const DEFAULT_BATCH_THRESHOLD = DEFAULT_REPAIR_CONSTANTS.conflict.autoSug
  * non-destructive at kind level; its `replace-direct` interpretation (and any
  * context carrying removal/rewrite steps) is destructive at plan level - see
  * {@link isDestructivePlan}. Later plans extend this table in the same wave
- * they add or re-source a kind (orphan reconnection pins its 'planner'
- * confidence source when it lands). `propagate-tags` is eligible and
- * non-destructive with planner-supplied coverage as its confidence source.
+ * they add or re-source a kind. `propagate-tags` is eligible and
+ * non-destructive with planner-supplied coverage as its confidence source;
+ * `reconnect-orphan` likewise sources its confidence from the planner (the
+ * top-1 choice score, gated inside the planner - see the planner branch of
+ * {@link unweightedEffectiveConfidence} for the pre-plan fallback).
  */
 export const BATCH_KIND_TABLE: Readonly<Record<SuggestionKind, BatchKindClassification>> =
 	Object.freeze({
-		'reconnect-orphan': { kind: 'reconnect-orphan', destructive: false, confidenceSource: 'finding', threshold: DEFAULT_BATCH_THRESHOLD },
+		'reconnect-orphan': { kind: 'reconnect-orphan', destructive: false, confidenceSource: 'planner', threshold: DEFAULT_BATCH_THRESHOLD },
 		'create-note': { kind: 'create-note', destructive: false, confidenceSource: 'finding', threshold: DEFAULT_BATCH_THRESHOLD },
 		'triple-relink': { kind: 'triple-relink', destructive: false, confidenceSource: 'edge', threshold: DEFAULT_BATCH_THRESHOLD },
 		'add-reciprocal': { kind: 'add-reciprocal', destructive: false, confidenceSource: 'edge', threshold: DEFAULT_BATCH_THRESHOLD },
@@ -260,6 +262,21 @@ function unweightedEffectiveConfidence(
 	const threshold = deps.thresholds?.[input.suggestion.kind] ?? classification.threshold;
 	const findingValue = finiteOrZero(input.finding?.confidence);
 	if (classification.confidenceSource === 'planner') {
+		// reconnect-orphan: its real confidence is the planner's top-1 choice
+		// score, which only exists once the planner ranks candidates - after
+		// this pre-plan gate. The gate therefore falls back to the finding
+		// value for eligibility only; the planner re-gates score/margin and
+		// its typed skip becomes the item's skipped reason, so a below-gate
+		// choice can never reach execution through the finding fallback.
+		if (input.suggestion.kind === 'reconnect-orphan') {
+			return {
+				value: findingValue,
+				source: 'planner (choice score computed at plan time; pre-plan finding)',
+				detail: `finding confidence ${formatConfidence(findingValue)} used before planning; reconnect-orphan gates the planner top-1 choice score/margin and skips below-gate choices`,
+				threshold,
+				destructive: classification.destructive,
+			};
+		}
 		// Planner-supplied confidence: the children-coverage ratio carried by
 		// the propagate-tags payload (1 - missing/total). A payload that does
 		// not carry usable counts fails closed to the finding value.
