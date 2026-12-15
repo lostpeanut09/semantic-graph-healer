@@ -173,6 +173,16 @@ describe('planTripleRelink', () => {
 		]);
 	});
 
+	it('mints a fresh batch id for two identical plans, so no journal record is overwritten', async () => {
+		const { deps } = harness();
+		const one = await planTripleRelink(SUGGESTION, deps);
+		const two = await planTripleRelink(SUGGESTION, deps);
+		expect(one.ok && two.ok).toBe(true);
+		if (!one.ok || !two.ok) return;
+		expect(one.value.batchId).not.toBe(two.value.batchId);
+		expect(one.value.id).not.toBe(two.value.id);
+	});
+
 	it('rejects a frontmatter chain whose target has no reciprocal backlink', async () => {
 		const { deps } = harness({
 			...CHAIN_FILES,

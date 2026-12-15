@@ -17,7 +17,6 @@
  */
 import * as z from 'zod/mini';
 import { type Result } from '../../model/errors';
-import { fnv1aHex } from '../../model/hash';
 import { cachedMetadataShapeSchema } from '../../model/schemas';
 import type { Suggestion } from '../detection/types';
 import {
@@ -32,6 +31,7 @@ import {
 	type Pos,
 } from './linkEdit';
 import {
+	nextRepairId,
 	repairPlanSchema,
 	type RepairError,
 	type RepairPlan,
@@ -90,9 +90,6 @@ interface ReferenceEntry {
 	readonly provenance: 'frontmatter' | 'body';
 	readonly key?: string;
 }
-
-/** How many plans this session has built directly, so fallback ids never collide. */
-let fallbackIdCounter = 0;
 
 /** The validated frontmatter position, or null when the cache has no usable one. */
 function positionOf(raw: { readonly frontmatterPosition?: unknown }): Pos | null {
@@ -220,18 +217,17 @@ function buildPlan(
 	interpretation: string,
 	deps: TripleRelinkDeps,
 ): Result<RepairPlan, RepairError> {
-	fallbackIdCounter += 1;
-	const discriminator = fnv1aHex(
-		`${interpretation}\u0000${steps.map((step) => `${step.kind}:${step.file}`).join('\u0000')}`,
-	);
-	const id = deps.ids?.id ?? `plan-triple-${discriminator}-${fallbackIdCounter.toString(36)}`;
-	const batchId = deps.ids?.batchId ?? `batch-triple-${discriminator}-${fallbackIdCounter.toString(36)}`;
+	// No shape-derived fallback: a deterministic id would repeat across sessions
+	// and a later plan would overwrite the earlier journal record (MD-01).
+	const id = deps.ids?.id ?? nextRepairId('plan');
+	const batchId = deps.ids?.batchId ?? nextRepairId('batch');
+	const destructive = interpretation === 'chain-rewrite' || interpretation === 'replace-direct';
 	return {
 		ok: true,
 		value: repairPlanSchema.parse({
 			id,
 			batchId,
-			reason: { suggestionKind: 'triple-relink', interpretation },
+			reason: { suggestionKind: 'triple-relink', interpretation, destructive },
 			steps,
 		}),
 	};

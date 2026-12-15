@@ -15,7 +15,6 @@
 import * as z from 'zod/mini';
 import type { EdgeKind, TypedEdge } from '../../model/graph';
 import { err, type Result } from '../../model/errors';
-import { fnv1aHex } from '../../model/hash';
 import { compareCodeUnits } from '../detection/id';
 import { DEFAULT_REPAIR_CONSTANTS, type RepairConstants } from './constants';
 import {
@@ -25,6 +24,7 @@ import {
 	repairErrorFromLinkEdit,
 } from './linkEdit';
 import {
+	nextRepairId,
 	repairPlanSchema,
 	type RepairError,
 	type RepairPlan,
@@ -286,9 +286,6 @@ export function candidatesFor(
 // A winner/loser choice -> one executable RepairPlan
 // ---------------------------------------------------------------------------
 
-/** How many conflict plans this session built, so fallback ids never collide. */
-let conflictPlanCounter = 0;
-
 /** Identity of a candidate for membership checks: every ranked field. */
 function sameCandidate(a: ConflictCandidate, b: ConflictCandidate): boolean {
 	return (
@@ -400,14 +397,10 @@ function buildConflictPlan(args: {
 	readonly deps: ConflictResolutionDeps;
 }): Result<RepairPlan, RepairError> {
 	const { conflict, steps, interpretation, winner, loser, deps } = args;
-	conflictPlanCounter += 1;
-	const discriminator = fnv1aHex(
-		`${conflict.note}\u0000${interpretation}\u0000${steps
-			.map((step) => `${step.kind}:${step.file}`)
-			.join('\u0000')}`,
-	);
-	const id = deps.ids?.id ?? `plan-conflict-${discriminator}-${conflictPlanCounter.toString(36)}`;
-	const batchId = deps.ids?.batchId ?? `batch-conflict-${discriminator}-${conflictPlanCounter.toString(36)}`;
+	// Runtime-unique fallback: a shape-derived id would repeat in a later session
+	// and overwrite the earlier journal record (MD-01).
+	const id = deps.ids?.id ?? nextRepairId('plan');
+	const batchId = deps.ids?.batchId ?? nextRepairId('batch');
 	const explanations = [winner.explanation, ...(loser === undefined ? [] : [loser.explanation])];
 	const parsed = repairPlanSchema.safeParse({
 		id,

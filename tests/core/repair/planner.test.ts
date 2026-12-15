@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { compareCodeUnits } from '../../../src/core/detection/id';
 import type { Suggestion, SuggestionKind } from '../../../src/core/detection/types';
 import {
@@ -6,7 +6,7 @@ import {
 	linktextForPath,
 	planForSuggestion,
 } from '../../../src/core/repair/planner';
-import { repairPlanSchema } from '../../../src/core/repair/repairPlan';
+import { nextRepairId, repairPlanSchema } from '../../../src/core/repair/repairPlan';
 
 /** One valid suggestion per registered kind; a later kind adds its sample here. */
 const SAMPLES: Partial<Record<SuggestionKind, Suggestion>> = {
@@ -87,6 +87,29 @@ describe('REPAIR_PLANNERS', () => {
 			expect(repairPlanSchema.safeParse(result.value).success).toBe(true);
 			const files = result.value.steps.map((step) => step.file);
 			expect(files).toEqual([...files].sort(compareCodeUnits));
+		}
+	});
+});
+
+describe('nextRepairId', () => {
+	it('stays unique across a simulated session restart, when the counter resets', async () => {
+		vi.useFakeTimers();
+		try {
+			vi.setSystemTime(1_000);
+			vi.resetModules();
+			const firstSession = await import('../../../src/core/repair/repairPlan');
+			const first = firstSession.nextRepairId('batch');
+
+			// A restart: fresh module state (counter back to zero), later wall clock.
+			vi.setSystemTime(2_000);
+			vi.resetModules();
+			const secondSession = await import('../../../src/core/repair/repairPlan');
+			const second = secondSession.nextRepairId('batch');
+
+			expect(first).not.toBe(second);
+			expect(nextRepairId('batch')).toBeTypeOf('string');
+		} finally {
+			vi.useRealTimers();
 		}
 	});
 });

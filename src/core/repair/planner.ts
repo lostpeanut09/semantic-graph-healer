@@ -16,7 +16,13 @@ import { compareCodeUnits } from '../detection/id';
 import type { Suggestion, SuggestionKind } from '../detection/types';
 import { candidatesFor, gateDecision, type EdgeProvider } from './conflict';
 import type { RepairConstants } from './constants';
-import { repairPlanSchema, type RepairError, type RepairPlan, type RepairStep } from './repairPlan';
+import {
+	nextRepairId,
+	repairPlanSchema,
+	type RepairError,
+	type RepairPlan,
+	type RepairStep,
+} from './repairPlan';
 import { planTripleRelink, type TripleRelinkDeps } from './tripleRelink';
 
 /** What a planner may need beyond the suggestion; every field is injected, nothing global. */
@@ -28,6 +34,8 @@ export interface PlannerDeps {
 	readonly removeDirect?: boolean;
 	readonly edges?: EdgeProvider;
 	readonly constants?: RepairConstants;
+	/** Ids forwarded from {@link planForSuggestion}; a planner without its own minting uses them. */
+	readonly ids?: PlanIds;
 }
 
 /** One planner: turns one suggestion kind into a validated plan or a typed rejection. */
@@ -48,14 +56,6 @@ export interface Planner {
 export function linktextForPath(path: string): string {
 	const normalized = path.replace(/^\.\//, '');
 	return normalized.endsWith('.md') ? normalized.slice(0, -'.md'.length) : normalized;
-}
-
-let idCounter = 0;
-
-/** Stable-shape unique id; injectable in tests through {@link PlanIds}. */
-export function nextRepairId(prefix: 'plan' | 'batch'): string {
-	idCounter += 1;
-	return `${prefix}-${Date.now().toString(36)}-${idCounter.toString(36)}`;
 }
 
 /** Injectable ids for deterministic tests; production callers omit them. */
@@ -120,6 +120,7 @@ const tripleRelink: Planner = {
 			metadata: deps.metadata,
 			...(deps.primitives === undefined ? {} : { primitives: deps.primitives }),
 			...(deps.removeDirect === undefined ? {} : { removeDirect: deps.removeDirect }),
+			...(deps.ids === undefined ? {} : { ids: deps.ids }),
 		});
 	},
 };
@@ -186,7 +187,7 @@ export async function planForSuggestion(
 	if (planner === undefined) {
 		return err({ kind: 'unknown_suggestion', suggestionKind: suggestion.kind });
 	}
-	const planned = await planner.plan(suggestion, deps);
+	const planned = await planner.plan(suggestion, { ...deps, ids: { ...deps.ids, ...ids } });
 	if (!planned.ok) return planned;
 	return {
 		ok: true,

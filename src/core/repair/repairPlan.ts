@@ -131,6 +131,19 @@ export const repairPlanSchema = z.object({
 /** A validated repair plan. */
 export type RepairPlan = z.infer<typeof repairPlanSchema>;
 
+let idCounter = 0;
+
+/**
+ * Stable-shape unique id for a plan or batch. The wall clock makes ids unique
+ * across sessions (a module counter alone resets on every load and would let a
+ * later plan overwrite an earlier journal record); the counter disambiguates
+ * two ids minted in the same millisecond.
+ */
+export function nextRepairId(prefix: 'plan' | 'batch'): string {
+	idCounter += 1;
+	return `${prefix}-${Date.now().toString(36)}-${idCounter.toString(36)}`;
+}
+
 // ---------------------------------------------------------------------------
 // Memento - the ONE canonical journal record, imported by every later store
 // ---------------------------------------------------------------------------
