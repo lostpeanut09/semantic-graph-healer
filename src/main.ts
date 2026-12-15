@@ -507,6 +507,9 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 				if (applied.ok) {
 					return `Repair ${applied.value.state}: ${applied.value.files.length} file(s)`;
 				}
+				if (applied.error.kind === 'journal') {
+					return 'Repair applied; history could not be recorded';
+				}
 				return `Repair failed (${applied.error.kind})`;
 			},
 		};

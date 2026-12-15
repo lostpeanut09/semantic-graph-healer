@@ -228,6 +228,8 @@ export class RepairService extends EventTarget {
 		try {
 			const undone = await this.deps.executor.undo(batchId);
 			if (undone.ok) this.publish(undone.value);
+			// A journal failure still carries the true vault outcome: publish it too.
+			else if ('report' in undone.error) this.publish(undone.error.report);
 			return undone;
 		} catch (cause) {
 			return { ok: false, error: this.vaultError(cause) };

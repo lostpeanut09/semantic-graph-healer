@@ -241,8 +241,23 @@ export async function undoBatch(
 		}
 	}
 
-	await deps.memento.markUndone(batchId);
 	const report: UndoReport = { batchId, state: 'undone', files: [...reports].reverse() };
+	try {
+		await deps.memento.markUndone(batchId);
+	} catch (cause) {
+		// The vault is restored: report that truth and the journal failure, never a false one.
+		const message = `the vault is restored but the journal could not record it: ${messageOf(cause)}`;
+		const failed: UndoReport = { ...report, message };
+		deps.history?.record({
+			batchId,
+			state: 'undone',
+			at: deps.now?.() ?? Date.now(),
+			reason: batch.reason,
+			files: report.files,
+			message,
+		});
+		return err({ kind: 'journal', batchId, report: failed, message });
+	}
 	deps.history?.record({
 		batchId,
 		state: 'undone',

@@ -63,6 +63,28 @@ class MemoryMemento implements MementoPort {
 	}
 }
 
+/** A journal whose one transition rejects, like an IndexedDB failure. */
+class FailingMemento extends MemoryMemento {
+	constructor(private readonly failing: 'markApplied' | 'markRolledBack' | 'markUndone') {
+		super();
+	}
+
+	override async markApplied(batchId: string): Promise<void> {
+		if (this.failing === 'markApplied') throw new Error('journal unavailable');
+		return super.markApplied(batchId);
+	}
+
+	override async markRolledBack(batchId: string, report: BatchReport): Promise<void> {
+		if (this.failing === 'markRolledBack') throw new Error('journal unavailable');
+		return super.markRolledBack(batchId, report);
+	}
+
+	override async markUndone(batchId: string): Promise<void> {
+		if (this.failing === 'markUndone') throw new Error('journal unavailable');
+		return super.markUndone(batchId);
+	}
+}
+
 /** Session history implementing the port. */
 class MemoryHistory implements HistoryPort {
 	readonly entries: HistoryEntry[] = [];
@@ -76,10 +98,10 @@ class MemoryHistory implements HistoryPort {
 	}
 }
 
-function createHarness(options: { guard?: WriteGuard } = {}) {
+function createHarness(options: { guard?: WriteGuard; memento?: MemoryMemento } = {}) {
 	const fixture = createRepairVault();
 	const queue = new SerialQueue();
-	const memento = new MemoryMemento();
+	const memento = options.memento ?? new MemoryMemento();
 	const history = new MemoryHistory();
 	const executor = new RepairExecutor({
 		queue,
@@ -525,6 +547,59 @@ describe('RepairExecutor', () => {
 			if (result.ok) return;
 			expect(result.error).toMatchObject({ kind: 'writer_busy' });
 			expect(fixture.content('A.md')).toBe(afterRepair);
+		});
+	});
+
+	describe('journal transition failures', () => {
+		it('returns a typed journal error carrying the true applied outcome', async () => {
+			const memento = new FailingMemento('markApplied');
+			const { fixture, executor, history } = createHarness({ memento });
+			const plan = appendPlan('A.md', 'B', 'batch-journal-applied');
+			const before = fixture.content('A.md');
+
+			const result = await executor.execute(plan);
+
+			expect(result.ok).toBe(false);
+			if (result.ok) return;
+			expect(result.error.kind).toBe('journal');
+			if (result.error.kind !== 'journal') return;
+			expect(result.error.report.state).toBe('applied');
+			// The vault write really happened and the history records it.
+			expect(fixture.content('A.md')).not.toBe(before);
+			expect(history.entries[0]).toMatchObject({ batchId: 'batch-journal-applied', state: 'applied' });
+		});
+
+		it('still returns the original typed error when the rollback transition fails', async () => {
+			const memento = new FailingMemento('markRolledBack');
+			const { fixture, executor, history } = createHarness({ memento });
+			const plan = appendPlan('A.md', 'B', 'batch-journal-rollback');
+			fixture.failWriteAt(1);
+
+			const result = await executor.execute(plan);
+
+			expect(result.ok).toBe(false);
+			if (result.ok) return;
+			// Not a journal error: the vault outcome (a failed write) is the primary truth.
+			expect(result.error.kind).toBe('vault');
+			expect(history.entries[0]?.state).toBe('rolled-back');
+		});
+
+		it('returns a typed journal error carrying the true undone outcome', async () => {
+			const memento = new FailingMemento('markUndone');
+			const { fixture, executor, history } = createHarness({ memento });
+			const plan = appendPlan('A.md', 'B', 'batch-journal-undone');
+			const before = fixture.content('A.md');
+			expect((await executor.execute(plan)).ok).toBe(true);
+
+			const undone = await executor.undo('batch-journal-undone');
+
+			expect(undone.ok).toBe(false);
+			if (undone.ok) return;
+			expect(undone.error.kind).toBe('journal');
+			if (undone.error.kind !== 'journal') return;
+			expect(undone.error.report.state).toBe('undone');
+			expect(fixture.content('A.md')).toBe(before);
+			expect(history.entries[history.entries.length - 1]).toMatchObject({ batchId: 'batch-journal-undone', state: 'undone' });
 		});
 	});
 });

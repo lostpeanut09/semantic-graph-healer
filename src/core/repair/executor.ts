@@ -259,12 +259,32 @@ export class RepairExecutor {
 			}
 		}
 
-		await this.deps.memento.markApplied(plan.batchId);
+		const writtenFiles = (): FileReport[] =>
+			entries.map((entry) => ({ path: entry.file.path, outcome: 'written' }));
+		try {
+			await this.deps.memento.markApplied(plan.batchId);
+		} catch (cause) {
+			// The vault is already repaired: the report says applied, never a false failure.
+			const report: BatchReport = {
+				batchId: plan.batchId,
+				planId: plan.id,
+				state: 'applied',
+				files: writtenFiles(),
+				message: `the vault is repaired but the journal could not record it: ${messageOf(cause)}`,
+			};
+			this.record(plan, report);
+			return err({
+				kind: 'journal',
+				batchId: plan.batchId,
+				report,
+				message: report.message ?? 'the journal could not record the applied batch',
+			});
+		}
 		const report: BatchReport = {
 			batchId: plan.batchId,
 			planId: plan.id,
 			state: 'applied',
-			files: entries.map((entry) => ({ path: entry.file.path, outcome: 'written' })),
+			files: writtenFiles(),
 		};
 		this.record(plan, report);
 		return { ok: true, value: report };
@@ -339,9 +359,16 @@ export class RepairExecutor {
 			files: fileReports,
 			message: messageOf(cause),
 		};
-		if (partial) await this.deps.memento.markPartial(plan.batchId, report);
-		else await this.deps.memento.markRolledBack(plan.batchId, report);
+		// History first: the vault outcome is true even when the journal write fails.
 		this.record(plan, report);
+		try {
+			if (partial) await this.deps.memento.markPartial(plan.batchId, report);
+			else await this.deps.memento.markRolledBack(plan.batchId, report);
+		} catch (cause) {
+			this.deps.log?.(
+				`repair ${plan.batchId}: could not persist the ${state} state: ${messageOf(cause)}`,
+			);
+		}
 		if (partial) {
 			return err({
 				kind: 'partial',

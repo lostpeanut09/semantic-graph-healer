@@ -244,6 +244,11 @@ export type RepairError =
 	| { kind: 'conflict'; batchId: string; report: BatchReport; message: string }
 	| { kind: 'not_applied'; batchId: string; message: string }
 	| { kind: 'partial'; batchId: string; report: BatchReport; message: string }
+	/**
+	 * The vault change succeeded but the journal could not record it. `report`
+	 * carries the true batch outcome, so a caller never reports a false failure.
+	 */
+	| { kind: 'journal'; batchId: string; report: BatchReport; message: string }
 	| { kind: 'writer_busy'; message: string }
 	| { kind: 'no_reciprocal_chain'; path: string; message: string }
 	| { kind: 'unparseable_frontmatter'; path: string; message: string }
