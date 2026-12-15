@@ -94,7 +94,7 @@ function innerLinktext(text: string): string {
 /** Renders one candidate's evidence; derived from candidate fields only, never note content. */
 export function explainCandidate(candidate: ConflictCandidate): string {
 	const key = candidate.provenanceKey === undefined ? '' : ` under key ${candidate.provenanceKey}`;
-	return `${candidate.kind} ${candidate.provenance} entry "${candidate.linktext}"${key} at confidence ${formatConfidence(candidate.confidence)}`;
+	return `${candidate.kind} ${candidate.provenance} "${candidate.linktext}"${key} @ ${formatConfidence(candidate.confidence)}`;
 }
 
 /**
@@ -137,26 +137,26 @@ export function gateDecision(
 	if (winner.confidence < autoSuggestMin) {
 		return {
 			preselect: null,
-			explanation: `no pre-selection: the highest confidence ${formatConfidence(winner.confidence)} (${winner.kind}) is below the ${formatConfidence(autoSuggestMin)} minimum; all candidates are shown`,
+			explanation: `no pre-selection: highest confidence ${formatConfidence(winner.confidence)} (${winner.kind}) < ${formatConfidence(autoSuggestMin)} minimum; all shown`,
 		};
 	}
 	if (margin !== null && margin < minMargin) {
 		return {
 			preselect: null,
-			explanation: `no pre-selection: the margin ${formatConfidence(margin)} between ${formatConfidence(winner.confidence)} and ${formatConfidence(runnerUp?.confidence ?? 0)} is below the ${formatConfidence(minMargin)} minimum; all candidates are shown`,
+			explanation: `no pre-selection: margin ${formatConfidence(margin)} (${formatConfidence(winner.confidence)} vs ${formatConfidence(runnerUp?.confidence ?? 0)}) < ${formatConfidence(minMargin)} minimum; all shown`,
 		};
 	}
 	if (aiNeverAuto && winner.kind === 'ai_generated' && hasExplicit) {
 		return {
 			preselect: null,
 			explanation:
-				'no pre-selection: ai_generated never wins over an explicit candidate; all candidates are shown',
+				'no pre-selection: ai_generated never wins over an explicit candidate',
 		};
 	}
 	const marginText = margin === null ? 'with no runner-up' : `with margin ${formatConfidence(margin)}`;
 	return {
 		preselect: winner,
-		explanation: `pre-selected ${winner.kind} "${winner.linktext}" at confidence ${formatConfidence(winner.confidence)} ${marginText}`,
+		explanation: `pre-selected ${winner.kind} "${winner.linktext}" @ ${formatConfidence(winner.confidence)} ${marginText}`,
 	};
 }
 
@@ -250,7 +250,7 @@ function candidateFrom(
 		};
 		return {
 			...base,
-			explanation: `${explainCandidate({ ...base, explanation: '' })} (authored value with no typed edge)`,
+			explanation: `${explainCandidate({ ...base, explanation: '' })} (no typed edge)`,
 		};
 	}
 	const base = {

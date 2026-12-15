@@ -145,7 +145,7 @@ export async function undoBatch(
 		return err({
 			kind: 'not_applied',
 			batchId,
-			message: `batch ${batchId} is ${batch.state}, not applied or partial - nothing to undo`,
+			message: `batch ${batchId} is ${batch.state}; nothing to undo`,
 		});
 	}
 
@@ -248,13 +248,13 @@ export async function undoBatch(
 					state: 'partial',
 					files: [...reports, ...compensated, ...untouched],
 					message:
-						'undo failed and the compensating re-apply could not restore every file; the batch is partial',
+						'undo failed: compensating re-apply incomplete; batch is partial',
 				};
 				try {
 					await deps.memento.markPartial(batchId, report);
 				} catch (persistCause) {
 					deps.log?.(
-						`repair ${batchId}: could not persist the partial undo state: ${messageOf(persistCause)}`,
+						`repair ${batchId}: persist partial state failed: ${messageOf(persistCause)}`,
 					);
 				}
 				deps.history?.record({
@@ -269,20 +269,20 @@ export async function undoBatch(
 					kind: 'partial',
 					batchId,
 					report,
-					message: `undo could not restore ${entry.file.path}: ${messageOf(cause)}`,
+					message: `undo failed at ${entry.file.path}: ${messageOf(cause)}`,
 				});
 			}
 			const report: UndoReport = {
 				batchId,
 				state: 'applied',
 				files: [...reports, ...compensated, ...untouched],
-				message: 'undo stopped after a failed restore; every restored file was re-applied',
+				message: 'undo stopped after a failed restore; restored files re-applied',
 			};
 			return err({
 				kind: 'partial',
 				batchId,
 				report,
-				message: `undo could not restore ${entry.file.path}: ${messageOf(cause)}`,
+				message: `undo failed at ${entry.file.path}: ${messageOf(cause)}`,
 			});
 		}
 	}
@@ -292,7 +292,7 @@ export async function undoBatch(
 		await deps.memento.markUndone(batchId);
 	} catch (cause) {
 		// The vault is restored: report that truth and the journal failure, never a false one.
-		const message = `the vault is restored but the journal could not record it: ${messageOf(cause)}`;
+		const message = `vault restored; journal could not record it: ${messageOf(cause)}`;
 		const failed: UndoReport = { ...report, message };
 		deps.history?.record({
 			batchId,

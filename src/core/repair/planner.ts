@@ -267,7 +267,7 @@ const propagateTags: Planner = {
 			err({ kind: 'unknown_suggestion', suggestionKind: suggestion.kind, message });
 		const payload = propagateTagsPayloadSchema.safeParse(suggestion.payload);
 		if (!payload.success) {
-			return refuse('the propagate-tags payload does not carry parent/tag/missingChildren/totalChildren');
+			return refuse('the propagate-tags payload lacks parent/tag/missingChildren/totalChildren');
 		}
 		const { parent, missingChildren, totalChildren } = payload.data;
 		const safeTag = assertSafeTagText(payload.data.tag);
@@ -275,7 +275,7 @@ const propagateTags: Planner = {
 		const tag = safeTag.value;
 
 		if (!Number.isInteger(totalChildren) || totalChildren < 2) {
-			return refuse(`propagate-tags needs at least 2 hierarchy children; got ${String(totalChildren)}`);
+			return refuse(`propagate-tags needs at least 2 children; got ${String(totalChildren)}`);
 		}
 		if (missingChildren.length > totalChildren) {
 			return refuse('the propagate-tags missingChildren exceed totalChildren');
@@ -311,7 +311,7 @@ const propagateTags: Planner = {
 				: frontmatterTagsOfRaw(metadata?.getFileCache(parent)?.frontmatter);
 		if (!parentFrontmatterTags.includes(tag)) {
 			return refuse(
-				`tag ${tag} is not a frontmatter tag of ${parent}; body hashtags never propagate`,
+				`tag ${tag} is not a frontmatter tag of ${parent}`,
 			);
 		}
 
@@ -388,7 +388,7 @@ const propagateTags: Planner = {
 		const coverage = 1 - gateMissing / gateTotal;
 		if (coverage < threshold) {
 			return refuse(
-				`coverage ${coverage.toFixed(2)} for tag ${tag} on ${parent} is below the ${threshold.toFixed(2)} propagation threshold`,
+				`coverage ${coverage.toFixed(2)} for tag ${tag} on ${parent} < ${threshold.toFixed(2)} threshold`,
 			);
 		}
 		if (effectiveMissing.length === 0) {
@@ -402,7 +402,7 @@ const propagateTags: Planner = {
 				reason: {
 					suggestionKind: suggestion.kind,
 					explanations: [
-						`coverage ${coverage.toFixed(2)} meets threshold ${threshold.toFixed(2)} for tag ${tag} from ${parent} (${totalChildren - effectiveMissing.length}/${totalChildren} children already carry it)`,
+						`coverage ${coverage.toFixed(2)} >= threshold ${threshold.toFixed(2)} for tag ${tag} from ${parent} (${totalChildren - effectiveMissing.length}/${totalChildren} carry it)`,
 					],
 				},
 				steps: effectiveMissing.map((file) => ({

@@ -278,7 +278,7 @@ function unweightedEffectiveConfidence(
 			return {
 				value: findingValue,
 				source: 'planner (choice score computed at plan time; pre-plan finding)',
-				detail: `finding confidence ${formatConfidence(findingValue)} used before planning; reconnect-orphan gates the planner top-1 choice score/margin and skips below-gate choices`,
+				detail: `finding confidence ${formatConfidence(findingValue)} pre-plan; planner gates choice score/margin`,
 				threshold,
 				destructive: classification.destructive,
 			};
@@ -298,7 +298,7 @@ function unweightedEffectiveConfidence(
 			return {
 				value: coverage,
 				source: 'planner (coverage)',
-				detail: `planner coverage ${formatConfidence(coverage)} (${total - missing.length}/${total} children carry the tag); finding ${formatConfidence(findingValue)} not used`,
+				detail: `planner coverage ${formatConfidence(coverage)} (${total - missing.length}/${total} carry tag); finding ${formatConfidence(findingValue)} unused`,
 				threshold,
 				destructive: classification.destructive,
 			};
@@ -306,7 +306,7 @@ function unweightedEffectiveConfidence(
 		return {
 			value: findingValue,
 			source: 'finding (planner payload invalid; fail-closed)',
-			detail: `finding confidence ${formatConfidence(findingValue)}; no usable coverage in the ${input.suggestion.kind} payload`,
+			detail: `finding confidence ${formatConfidence(findingValue)}; no usable coverage in ${input.suggestion.kind} payload`,
 			threshold,
 			destructive: classification.destructive,
 		};
@@ -367,8 +367,8 @@ function unweightedEffectiveConfidence(
 	const value = Math.max(findingValue, finiteOrZero(best.confidence));
 	return {
 		value,
-		source: `edge (${best.kind} ${best.source}->${best.target ?? best.linktext}) over finding`,
-		detail: `winning edge ${best.kind} ${best.source}->${best.target ?? best.linktext} at ${formatConfidence(best.confidence)}; finding ${formatConfidence(findingValue)}`,
+		source: `edge ${best.kind} ${best.source}->${best.target ?? best.linktext}`,
+		detail: `edge ${best.kind} ${best.source}->${best.target ?? best.linktext} at ${formatConfidence(best.confidence)}; finding ${formatConfidence(findingValue)}`,
 		threshold,
 		destructive: classification.destructive,
 	};
@@ -392,7 +392,7 @@ export function effectiveConfidence(
 	return {
 		...base,
 		value,
-		detail: `${base.detail}; learned weight ${factor} applied at ${formatConfidence(base.value)} -> ${formatConfidence(value)}`,
+		detail: `${base.detail}; learned weight ${factor}: ${formatConfidence(base.value)} -> ${formatConfidence(value)}`,
 	};
 }
 
@@ -419,13 +419,13 @@ export function evaluateBatchGate(
 ): BatchGateDecision {
 	const effective = effectiveConfidence(input, deps);
 	if (effective.value < effective.threshold) {
-		const reason = `below-threshold: effective confidence ${formatConfidence(effective.value)} (${effective.source}) is below the ${formatConfidence(effective.threshold)} threshold for ${input.suggestion.kind}`;
+		const reason = `below-threshold: effective confidence ${formatConfidence(effective.value)} (${effective.source}) < ${formatConfidence(effective.threshold)} threshold (${input.suggestion.kind})`;
 		return { eligible: false, destructive: effective.destructive, effective, reason, explanation: reason };
 	}
 	const confirmation = effective.destructive
-		? '; destructive classification requires confirmation (confirmation-required) before execution'
+		? '; destructive (confirmation-required)'
 		: '';
-	const explanation = `eligible: effective confidence ${formatConfidence(effective.value)} (${effective.source}) meets the ${formatConfidence(effective.threshold)} threshold for ${input.suggestion.kind}${confirmation}`;
+	const explanation = `eligible: effective confidence ${formatConfidence(effective.value)} (${effective.source}) >= ${formatConfidence(effective.threshold)} threshold (${input.suggestion.kind})${confirmation}`;
 	return { eligible: true, destructive: effective.destructive, effective, explanation };
 }
 
@@ -467,7 +467,7 @@ export function composeBatch(
 	const conflictedItems = new Map<number, string>();
 	for (const [file, kinds] of kindsByFile) {
 		if (kinds.size <= 1) continue;
-		const reason = `batch-file-conflict: ${file} carries mixed step kinds (${[...kinds].sort(compareCodeUnits).join(', ')}); one kind per file per batch`;
+		const reason = `batch-file-conflict: ${file} has mixed step kinds (${[...kinds].sort(compareCodeUnits).join(', ')})`;
 		for (const index of itemsByFile.get(file) ?? []) conflictedItems.set(index, reason);
 	}
 	// A second create-file for one path would silently discard the first

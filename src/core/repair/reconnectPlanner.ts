@@ -124,12 +124,12 @@ export function planReconnectOrphan(
 
 	if (top.score < threshold) {
 		return refuse(
-			`skipped: top candidate ${top.path} score ${formatScore(top.score)} below threshold ${formatScore(threshold)} (${factors}); no link forced`,
+			`skipped: top candidate ${top.path} score ${formatScore(top.score)} < threshold ${formatScore(threshold)} (${factors})`,
 		);
 	}
 	if (margin !== null && margin < minMargin) {
 		return refuse(
-			`skipped: top candidate ${top.path} score ${formatScore(top.score)} leads ${runner?.path ?? ''} by margin ${formatScore(margin)} below minimum ${formatScore(minMargin)} (${factors}); no link forced`,
+			`skipped: top candidate ${top.path} score ${formatScore(top.score)} leads ${runner?.path ?? ''} by margin ${formatScore(margin)} < minimum ${formatScore(minMargin)} (${factors})`,
 		);
 	}
 

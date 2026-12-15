@@ -563,7 +563,7 @@ export class RepairService extends EventTarget {
 		const refusal = this.checkAndConsumeToken(plan, token, requiresConfirmation, 'a batch');
 		if (refusal !== null) return { ok: false, error: refusal };
 		this.deps.log?.(
-			`repair ${plan.batchId}: applying batch of ${prepared.items.length} item(s), ${plan.steps.length} step(s)`,
+			`repair ${plan.batchId}: batch ${prepared.items.length} item(s), ${plan.steps.length} step(s)`,
 		);
 		this.publishProgress({ batchId: plan.batchId, planId: plan.id, phase: 'started' });
 		try {

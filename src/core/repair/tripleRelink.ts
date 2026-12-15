@@ -297,7 +297,7 @@ export async function planTripleRelink(
 				error: {
 					kind: 'no_reciprocal_chain',
 					path: target,
-					message: `${target} has no frontmatter backlink to ${source}; the frontmatter chain is bidirectional by definition`,
+					message: `${target} has no frontmatter backlink to ${source}`,
 				},
 			};
 		}

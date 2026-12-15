@@ -260,7 +260,7 @@ export function locateReference(
 				token: inner,
 				found: offsets.length,
 				expected: expectedOccurrences,
-				message: `[[${inner}]] occurs ${offsets.length} times but ${expectedOccurrences} reference(s) expected; refusing to guess`,
+				message: `[[${inner}]] occurs ${offsets.length} times, expected ${expectedOccurrences}; refusing to guess`,
 			},
 		};
 	}
@@ -890,7 +890,7 @@ function removeSoleToken(
 			error: {
 				kind: 'key_occupied',
 				key,
-				message: `the token ${fullToken} is not the sole value of its line; refusing to guess the removal span`,
+				message: `token ${fullToken} is not the sole line value; refusing to guess`,
 			},
 		};
 	}

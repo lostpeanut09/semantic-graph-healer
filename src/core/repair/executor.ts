@@ -121,7 +121,7 @@ export class RepairExecutor {
 		if (this.writeCallback.active) {
 			return err({
 				kind: 'writer_busy',
-				message: 'a repair write callback is running; a nested repair would deadlock the writer',
+				message: 'a repair write callback is running; a nested repair would deadlock',
 			});
 		}
 		return this.deps.queue.run(() => this.executeBatch(plan, hooks));
@@ -159,7 +159,7 @@ export class RepairExecutor {
 		if (this.writeCallback.active) {
 			return err({
 				kind: 'writer_busy',
-				message: 'a repair write callback is running; a nested recovery would deadlock the writer',
+				message: 'a repair write callback is running; a nested recovery would deadlock',
 			});
 		}
 		return this.deps.queue.run(() =>
@@ -206,7 +206,7 @@ export class RepairExecutor {
 					return err({
 						kind: 'vault',
 						path: file,
-						message: `create-file must be the first step for ${file}; a later create would discard earlier content`,
+						message: `create-file must be first for ${file}`,
 					});
 				}
 				const before = created ? '' : await this.deps.vault.read(file);
@@ -361,7 +361,7 @@ export class RepairExecutor {
 				planId: plan.id,
 				state: 'applied',
 				files: writtenFiles(),
-				message: `the vault is repaired but the journal could not record it: ${messageOf(cause)}`,
+				message: `vault repaired; journal could not record it: ${messageOf(cause)}`,
 			};
 			this.record(plan, report);
 			return err({
@@ -439,7 +439,7 @@ export class RepairExecutor {
 			hooks.onFileWritten(path);
 		} catch (cause) {
 			this.deps.log?.(
-				`repair ${plan.batchId}: progress hook failed for ${path}: ${messageOf(cause)}`,
+				`repair ${plan.batchId}: progress hook (${path}): ${messageOf(cause)}`,
 			);
 		}
 	}
@@ -454,7 +454,7 @@ export class RepairExecutor {
 			hooks.onFileRolledBack(path);
 		} catch (cause) {
 			this.deps.log?.(
-				`repair ${plan.batchId}: progress hook failed for ${path}: ${messageOf(cause)}`,
+				`repair ${plan.batchId}: progress hook (${path}): ${messageOf(cause)}`,
 			);
 		}
 	}
@@ -541,7 +541,7 @@ export class RepairExecutor {
 			else await this.deps.memento.markRolledBack(plan.batchId, report);
 		} catch (cause) {
 			this.deps.log?.(
-				`repair ${plan.batchId}: could not persist the ${state} state: ${messageOf(cause)}`,
+				`repair ${plan.batchId}: persist ${state} failed: ${messageOf(cause)}`,
 			);
 		}
 		if (partial) {
