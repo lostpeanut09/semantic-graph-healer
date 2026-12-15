@@ -605,8 +605,14 @@ export function applyFrontmatterTagInsert(
 			message: `tag ${normalized} is already present in frontmatter`,
 		},
 	});
+	// Tag presence is case-insensitive (Obsidian indexes tags caselessly);
+	// the inserted text keeps its authored casing.
+	const loweredNormalized = normalized.toLowerCase();
 	const present = (values: readonly string[]): boolean =>
-		values.some((v) => v === normalized || v.startsWith(`${normalized}/`));
+		values.some((v) => {
+			const lowered = v.toLowerCase();
+			return lowered === loweredNormalized || lowered.startsWith(`${loweredNormalized}/`);
+		});
 	if (keyMatches.length === 0) {
 		const closing = lines[lines.length - 1];
 		if (closing === undefined || !/^---[ \t]*\r?$/u.test(closing.text)) {

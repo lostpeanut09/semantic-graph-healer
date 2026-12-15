@@ -49,7 +49,11 @@ function childrenByParent(context: DetectionContext): ReadonlyMap<string, readon
 /** Whether a child's merged tags already carry the tag (a nested child tag counts). */
 function carriesTag(tags: readonly string[] | undefined, tag: string): boolean {
 	if (tags === undefined) return false;
-	return tags.some((value) => value === tag || value.startsWith(`${tag}/`));
+	const loweredTag = tag.toLowerCase();
+	return tags.some((value) => {
+		const lowered = value.toLowerCase();
+		return lowered === loweredTag || lowered.startsWith(`${loweredTag}/`);
+	});
 }
 
 /** The tag-propagation detector: one finding per (parent, missing tag) with at least 2 children. */

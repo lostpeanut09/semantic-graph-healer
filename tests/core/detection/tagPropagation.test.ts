@@ -88,6 +88,14 @@ describe('tag-propagation detector', () => {
 		expect(finding?.explanation).toContain('P.md');
 	});
 
+	it('counts a case-variant child tag as already carrying the parent tag', () => {
+		const findings = detect(
+			fixture({ 'C1.md': ['Chemistry'], 'C2.md': ['chemistry'] }),
+		);
+		expect(findings).toHaveLength(1);
+		expect(findings[0]?.notes).toEqual(['P.md', 'C3.md']);
+	});
+
 	it('emits nothing for a parent with fewer than 2 hierarchy children', () => {
 		const state = createAnalysisState();
 		applyDelta(state, {

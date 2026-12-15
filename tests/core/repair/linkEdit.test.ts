@@ -454,6 +454,13 @@ describe('applyFrontmatterTagInsert (shape table)', () => {
 		}
 	});
 
+	it('treats a case-variant existing tag as already present', () => {
+		const result = applyFrontmatterTagInsert('---\ntags: [Chemistry]\n---\n', {}, 'chemistry');
+		expect(result.ok).toBe(false);
+		if (result.ok) return;
+		expect(result.error.kind).toBe('already_present');
+	});
+
 	it('allows a nested tag when only its parent prefix is present', () => {
 		const result = applyFrontmatterTagInsert('---\ntags: [chemistry]\n---\n', {}, 'chemistry/organic');
 		expect(result.ok).toBe(true);

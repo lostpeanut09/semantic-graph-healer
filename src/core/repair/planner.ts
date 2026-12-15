@@ -323,7 +323,10 @@ const propagateTags: Planner = {
 			return normalizeTags([...body, ...frontmatterTagsOfRaw(cache.frontmatter)]);
 		};
 		const hasTag = (path: string): boolean =>
-			mergedTagsOf(path).some((value) => value === tag || value.startsWith(`${tag}/`));
+			mergedTagsOf(path).some((value) => {
+				const lowered = value.toLowerCase();
+				return lowered === loweredTag || lowered.startsWith(`${loweredTag}/`);
+			});
 
 		const isHierarchyChild = (child: string): boolean => {
 			const edges = deps?.edges;

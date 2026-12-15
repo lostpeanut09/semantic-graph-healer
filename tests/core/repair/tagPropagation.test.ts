@@ -253,6 +253,21 @@ describe('propagate-tags planner', () => {
 		expect(excluded.ok).toBe(false);
 	});
 
+	it('counts a case-variant child tag as already carrying the parent tag', async () => {
+		const deps = depsFor({
+			childMergedTags: { 'C1.md': ['Chemistry'] },
+			missing: ['C5.md'],
+		});
+		const result = await planForSuggestion(
+			suggestionFor({ parent: 'P.md', tag: 'chemistry', missingChildren: ['C5.md'], totalChildren: 5 }),
+			{},
+			deps,
+		);
+		expect(result.ok).toBe(true);
+		if (!result.ok) return;
+		expect(result.value.steps.map((step) => step.file)).toEqual(['C5.md']);
+	});
+
 	it('refuses an inflated payload total that disagrees with the real hierarchy children', async () => {
 		const deps = depsFor({ missing: ['C5.md'] });
 		const result = await planForSuggestion(
