@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DetectionReport, Finding } from '../../src/core/detection/types';
@@ -416,6 +417,18 @@ describe('focus survival and row activation', () => {
 			expect(document.activeElement).toBe(list);
 		});
 		expect(document.activeElement).not.toBe(document.body);
+	});
+
+	it('ships one border-box finding-row rule and 44px onboarding controls in styles.css', () => {
+		const css = readFileSync('styles.css', 'utf8');
+		const rowRules = css.match(/\.sgh-finding-row\s*\{[^}]*\}/g) ?? [];
+		// One merged rule: the later fixed-height rule must not shrink the
+		// content box under the 44px buttons or break the ROW_HEIGHT math.
+		expect(rowRules).toHaveLength(1);
+		expect(rowRules[0]).toContain('box-sizing: border-box');
+		expect(rowRules[0]).toContain('min-height: 44px');
+		expect(css).toContain('.sgh-onboarding button');
+		expect(css).toContain('.sgh-onboarding input');
 	});
 
 	it('exposes confidence as percent text and keeps the 44px row-height contract pinned', () => {

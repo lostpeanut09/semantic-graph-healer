@@ -30,8 +30,8 @@
 	display: flex;
 	align-items: center;
 	gap: 0.5em;
+	box-sizing: border-box;
 	min-height: 44px;
-	padding: 0.25em 0;
 }
 .sgh-finding-row button {
 	min-height: 44px;
@@ -83,10 +83,6 @@
 	 left: 0;
 	 right: 0;
 }
-.sgh-finding-row {
-	 height: 44px;
-	 box-sizing: border-box;
-}
 .sgh-finding-row > * {
 	 min-width: 0;
 }
@@ -113,6 +109,13 @@
 .sgh-finding-graph {
 	min-height: 44px;
 	min-width: 44px;
+}
+.sgh-onboarding button {
+	min-height: 44px;
+	min-width: 44px;
+}
+.sgh-onboarding input {
+	min-height: 44px;
 }
 .sgh-reasoning-shell {
 	padding: 0.5em 0;
