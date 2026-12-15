@@ -350,7 +350,37 @@ const propagateTags: Planner = {
 			}
 		}
 		const effectiveMissing = uniqueMissing.filter((child) => !hasTag(child));
-		const coverage = 1 - effectiveMissing.length / totalChildren;
+		// Re-derive the real child set instead of trusting payload counts:
+		// down-edges from the parent plus every note that is a hierarchy
+		// child. When note facts supply the universe, a payload total or
+		// missing set that disagrees with the re-derived sets is refused.
+		let gateTotal = totalChildren;
+		let gateMissing = effectiveMissing.length;
+		if (notes !== undefined) {
+			const realChildren = new Set<string>();
+			for (const edge of deps?.edges?.(parent) ?? []) {
+				if (edge.target !== null && (edge.provenanceKey === 'down' || edge.provenanceKey === 'child')) {
+					realChildren.add(edge.target);
+				}
+			}
+			for (const path of notes.keys()) {
+				if (path !== parent && isHierarchyChild(path)) realChildren.add(path);
+			}
+			const realMissing = [...realChildren].filter((child) => !hasTag(child));
+			const disagrees =
+				realChildren.size < 2 ||
+				totalChildren !== realChildren.size ||
+				effectiveMissing.length !== realMissing.length ||
+				effectiveMissing.some((child) => !realMissing.includes(child));
+			if (disagrees) {
+				return refuse(
+					`the propagate-tags payload disagrees with the re-derived hierarchy of ${parent}`,
+				);
+			}
+			gateTotal = realChildren.size;
+			gateMissing = realMissing.length;
+		}
+		const coverage = 1 - gateMissing / gateTotal;
 		if (coverage < threshold) {
 			return refuse(
 				`coverage ${coverage.toFixed(2)} for tag ${tag} on ${parent} is below the ${threshold.toFixed(2)} propagation threshold`,

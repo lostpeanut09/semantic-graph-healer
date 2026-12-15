@@ -56,6 +56,8 @@ interface FixtureOptions {
 	readonly parentMergedTags?: readonly string[];
 	readonly children?: readonly string[];
 	readonly childMergedTags?: Readonly<Record<string, readonly string[]>>;
+	/** Children modelled as NOT carrying the tag; every other child carries `chemistry`. */
+	readonly missing?: readonly string[];
 	readonly threshold?: number;
 	readonly exclusions?: readonly string[];
 }
@@ -70,7 +72,8 @@ function depsFor(options: FixtureOptions = {}): PlannerDeps {
 		facts(parent, options.parentMergedTags ?? options.parentFrontmatterTags ?? ['chemistry'], options.parentFrontmatterTags ?? ['chemistry']),
 	);
 	for (const child of children) {
-		const merged = options.childMergedTags?.[child] ?? [];
+		const merged =
+			options.childMergedTags?.[child] ?? (options.missing?.includes(child) ? [] : ['chemistry']);
 		notes.set(child, facts(child, merged, merged));
 	}
 	const childSet = new Set(children);
@@ -101,7 +104,7 @@ describe('propagate-tags planner', () => {
 	});
 
 	it('plans one tag-insert step per missing child at coverage 0.8 downward only', async () => {
-		const deps = depsFor();
+		const deps = depsFor({ missing: ['C5.md'] });
 		const result = await planForSuggestion(
 			suggestionFor({ parent: 'P.md', tag: 'chemistry', missingChildren: ['C5.md'], totalChildren: 5 }),
 			{},
@@ -119,7 +122,7 @@ describe('propagate-tags planner', () => {
 
 	it('refuses below the 0.8 coverage boundary and plans at it (0.79 refuses, 0.80 plans)', async () => {
 		const children = Array.from({ length: 100 }, (_, i) => `C${String(i).padStart(3, '0')}.md`);
-		const deps = depsFor({ children });
+		const deps = depsFor({ children, missing: children.slice(79) });
 		const below = await planForSuggestion(
 			suggestionFor({
 				parent: 'P.md',
@@ -141,7 +144,7 @@ describe('propagate-tags planner', () => {
 				totalChildren: 100,
 			}),
 			{},
-			deps,
+			depsFor({ children, missing: children.slice(80) }),
 		);
 		expect(at.ok).toBe(true);
 		if (at.ok) expect(at.value.steps).toHaveLength(20);
@@ -160,7 +163,7 @@ describe('propagate-tags planner', () => {
 	});
 
 	it('gives no step to a child already carrying the tag (merged facts) and re-derives coverage', async () => {
-		const deps = depsFor({ childMergedTags: { 'C1.md': ['chemistry'] } });
+		const deps = depsFor({ childMergedTags: { 'C1.md': ['chemistry'] }, missing: ['C5.md'] });
 		const result = await planForSuggestion(
 			suggestionFor({
 				parent: 'P.md',
@@ -179,7 +182,7 @@ describe('propagate-tags planner', () => {
 	});
 
 	it('counts a nested child tag as already carrying the parent tag', async () => {
-		const deps = depsFor({ childMergedTags: { 'C5.md': ['chemistry/organic'] } });
+		const deps = depsFor({ childMergedTags: { 'C5.md': ['chemistry/organic'] }, missing: ['C4.md'] });
 		const result = await planForSuggestion(
 			suggestionFor({
 				parent: 'P.md',
@@ -196,7 +199,7 @@ describe('propagate-tags planner', () => {
 	});
 
 	it('matches exclusions against TAG VALUES by substring — [moc, chemistry] propagates chemistry, never moc', async () => {
-		const deps = depsFor({ parentFrontmatterTags: ['moc', 'chemistry'], parentMergedTags: ['moc', 'chemistry'] });
+		const deps = depsFor({ parentFrontmatterTags: ['moc', 'chemistry'], parentMergedTags: ['moc', 'chemistry'], missing: ['C5.md'] });
 
 		const chemistry = await planForSuggestion(
 			suggestionFor({ parent: 'P.md', tag: 'chemistry', missingChildren: ['C5.md'], totalChildren: 5 }),
@@ -215,7 +218,7 @@ describe('propagate-tags planner', () => {
 	});
 
 	it('ignores a MOC in the parent path/name — exclusions never consult it', async () => {
-		const deps = depsFor({ parent: 'MOC - chemistry.md' });
+		const deps = depsFor({ parent: 'MOC - chemistry.md', missing: ['C5.md'] });
 		const result = await planForSuggestion(
 			suggestionFor({
 				parent: 'MOC - chemistry.md',
@@ -234,7 +237,7 @@ describe('propagate-tags planner', () => {
 	});
 
 	it('honours injected threshold and exclusions from planner deps', async () => {
-		const deps = depsFor({ threshold: 0.6, exclusions: ['draft'] });
+		const deps = depsFor({ threshold: 0.6, exclusions: ['draft'], missing: ['C4.md', 'C5.md'] });
 		const planned = await planForSuggestion(
 			suggestionFor({ parent: 'P.md', tag: 'chemistry', missingChildren: ['C4.md', 'C5.md'], totalChildren: 5 }),
 			{},
@@ -248,6 +251,30 @@ describe('propagate-tags planner', () => {
 			depsFor({ threshold: 0.6, exclusions: ['chem'] }),
 		);
 		expect(excluded.ok).toBe(false);
+	});
+
+	it('refuses an inflated payload total that disagrees with the real hierarchy children', async () => {
+		const deps = depsFor({ missing: ['C5.md'] });
+		const result = await planForSuggestion(
+			suggestionFor({ parent: 'P.md', tag: 'chemistry', missingChildren: ['C5.md'], totalChildren: 100 }),
+			{},
+			deps,
+		);
+		expect(result.ok).toBe(false);
+		if (result.ok) return;
+		expect(result.error.message).toContain('disagrees');
+	});
+
+	it('refuses an under-listed missing set that hides real missing children', async () => {
+		const deps = depsFor({ missing: ['C4.md', 'C5.md'] });
+		const result = await planForSuggestion(
+			suggestionFor({ parent: 'P.md', tag: 'chemistry', missingChildren: ['C5.md'], totalChildren: 5 }),
+			{},
+			deps,
+		);
+		expect(result.ok).toBe(false);
+		if (result.ok) return;
+		expect(result.error.message).toContain('disagrees');
 	});
 
 	it('refuses a missing child that is not a real hierarchy child', async () => {
@@ -281,7 +308,7 @@ describe('propagate-tags planner', () => {
 		const result = await planForSuggestion(
 			suggestionFor({ parent: 'P.md', tag: '#chemistry', missingChildren: ['C5.md'], totalChildren: 5 }),
 			{},
-			depsFor(),
+			depsFor({ missing: ['C5.md'] }),
 		);
 		expect(result.ok).toBe(true);
 		if (!result.ok) return;
@@ -348,7 +375,7 @@ describe('emitted suggestion consumer proof (B-04-1)', () => {
 		const emitted = findings[0]?.suggestion;
 		expect(emitted?.kind).toBe('propagate-tags');
 		if (emitted === undefined) return;
-		const planned = await planForSuggestion(emitted, {}, depsFor());
+		const planned = await planForSuggestion(emitted, {}, depsFor({ missing: ['C5.md'] }));
 		expect(planned.ok).toBe(true);
 		if (!planned.ok) return;
 		expect(planned.value.steps).toEqual([
