@@ -10,6 +10,7 @@ import {
 	PluginSettings,
 	DEFAULT_SETTINGS,
 	AI_PROVIDERS,
+	PROFILE_IDS,
 	parseJsonSafe,
 	settingsSchema,
 } from './types';
@@ -19,7 +20,8 @@ export { DEFAULT_SETTINGS };
 /**
  * Declarative settings tab (API 1.13+): the controls read and write plugin settings through
  * getControlValue/setControlValue, and each save merges into the raw data.json so unknown
- * top-level keys survive.
+ * top-level keys survive. Controls are grouped into sub-pages (VIW-06); every control key is
+ * unchanged from the pre-re-scope flat layout, so stored locations round-trip exactly.
  */
 export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 	declare plugin: Plugin;
@@ -36,152 +38,225 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 	override getSettingDefinitions(): SettingDefinitionItem[] {
 		return [
 			{
-				name: 'Enable AI diagnostics',
-				desc: 'Use local or remote AI to analyze semantic relationships',
-				control: {
-					type: 'toggle',
-					key: 'ai-enabled',
-				},
-			},
-			{
-				name: 'AI Provider',
-				desc: 'Choose how to connect to an AI model',
-				control: {
-					type: 'dropdown',
-					key: 'ai-provider',
-					options: {
-						disabled: 'Disabled',
-						ollama: 'Ollama',
-						openai: 'OpenAI-compatible',
+				type: 'page',
+				name: 'Profile',
+				desc: 'Choose a preset bundle. Manual edits are recorded as overrides on a custom profile.',
+				displayValue: () =>
+					(this.plugin.settings as PluginSettings | undefined)?.profile?.active ?? 'balanced',
+				items: [
+					{
+						name: 'Active profile',
+						desc: 'Named preset bundle applied atomically to the profiled controls. Choosing a preset applies it immediately.',
+						control: {
+							type: 'dropdown',
+							key: 'profile-active',
+							options: {
+								balanced: 'Balanced',
+								privacy: 'Privacy',
+								performance: 'Performance',
+								custom: 'Custom',
+							},
+						},
 					},
-				},
+				],
 			},
 			{
-				name: 'AI Endpoint',
-				desc: 'Server URL for AI API (e.g. http://localhost:11434)',
-				control: {
-					type: 'text',
-					key: 'ai-endpoint',
-				},
+				type: 'page',
+				name: 'Analysis',
+				desc: 'Detection and scoring defaults.',
+				items: [
+					{
+						// Diagnostics leaves stay schema-only with no live consumer this phase (pinned
+						// decision): a text row states that honestly instead of surfacing dead toggles.
+						name: 'Automatic diagnostics',
+						desc: 'Detection runs automatically when the dashboard opens, using the default score threshold. These values are managed automatically and have no separate controls.',
+					},
+				],
 			},
 			{
-				name: 'AI Model',
-				desc: 'Model identifier for the selected provider',
-				control: {
-					type: 'text',
-					key: 'ai-model',
-				},
+				type: 'page',
+				name: 'Repair',
+				desc: 'Repair suggestions, ignored pairs, learned weights, and tag propagation.',
+				items: [
+					{
+						// REP-07: the permanent ignore list is synced settings, so the row only
+						// reports its size and clears it through the same merge-on-write path.
+						name: 'Ignored note pairs',
+						desc: 'Note pairs excluded from repair suggestions. Stored in data.json and synced across devices.',
+						render: (setting) => {
+							const pairs = (this.plugin.settings as PluginSettings | undefined)?.repair.ignoredPairs ?? [];
+							setting.setDesc(
+								`${pairs.length} of ${IGNORE_MAX_PAIRS} ignored. Note pairs excluded from repair suggestions; stored in data.json and synced.`,
+							);
+							setting.addButton((button) =>
+								button
+									.setButtonText('Clear')
+									.setDisabled(pairs.length === 0)
+									.onClick(() => {
+										void this.setControlValue('repair-ignored-pairs', []);
+									}),
+							);
+						},
+					},
+					{
+						// REP-12: learned weights are synced settings, so the row only
+						// reports its size and resets through the same merge-on-write path.
+						name: 'Learned suggestion weights',
+						desc: 'Weights learned from accepted and ignored suggestions. Stored in data.json and synced across devices.',
+						render: (setting) => {
+							const weights = (this.plugin.settings as PluginSettings | undefined)?.repair.learnedWeights ?? {};
+							const count = Object.keys(weights).length;
+							setting.setDesc(
+								`${count} learned weight${count === 1 ? '' : 's'} adjust suggestion ordering and the batch gate. Stored in data.json and synced.`,
+							);
+							setting.addButton((button) =>
+								button
+									.setButtonText('Reset')
+									.setDisabled(count === 0)
+									.onClick(() => {
+										void this.resetLearnedWeights();
+									}),
+							);
+						},
+					},
+					{
+						// REP-09: the coverage threshold gates downward tag propagation at
+						// plan time; persisted through the merge-on-write patch path.
+						name: 'Tag propagation coverage threshold',
+						desc: 'Minimum share of a parent note’s children already carrying a tag before it propagates to the rest (0.8 default).',
+						control: {
+							type: 'number',
+							key: 'repair-tag-threshold',
+						},
+					},
+					{
+						// REP-09: exclusions match TAG VALUES by substring (never the
+						// parent path/name); comma-separated, persisted the same way.
+						name: 'Tag propagation exclusions',
+						desc: 'Comma-separated tag substrings never propagated to children (moc, index, dashboard by default).',
+						control: {
+							type: 'text',
+							key: 'repair-tag-exclusions',
+						},
+					},
+				],
 			},
 			{
-				// D-12: text-only disclosure (SettingDefinitionEmpty). No control key means no
-				// settings key is written, so nothing can be stripped from data.json on load and
-				// the row always renders. The live "Install X to enable Y" wording is the
-				// CapabilityMatrix.gate() Notice; the full disclosure section ships in Phase 9.
-				name: 'Optional dependencies',
-				desc: 'Datacore, Breadcrumbs, Smart Connections and ExcaliBrain extend diagnostics when installed. Missing dependencies never disable core features.',
+				type: 'page',
+				name: 'AI & privacy',
+				desc: 'AI provider connection and key storage.',
+				items: [
+					{
+						name: 'Enable AI diagnostics',
+						desc: 'Use local or remote AI to analyze semantic relationships',
+						control: {
+							type: 'toggle',
+							key: 'ai-enabled',
+						},
+					},
+					{
+						name: 'AI Provider',
+						desc: 'Choose how to connect to an AI model',
+						control: {
+							type: 'dropdown',
+							key: 'ai-provider',
+							options: {
+								disabled: 'Disabled',
+								ollama: 'Ollama',
+								openai: 'OpenAI-compatible',
+							},
+						},
+					},
+					{
+						name: 'AI Endpoint',
+						desc: 'Server URL for AI API (e.g. http://localhost:11434)',
+						control: {
+							type: 'text',
+							key: 'ai-endpoint',
+						},
+					},
+					{
+						name: 'AI Model',
+						desc: 'Model identifier for the selected provider',
+						control: {
+							type: 'text',
+							key: 'ai-model',
+						},
+					},
+					{
+						// D-12: text-only disclosure (SettingDefinitionEmpty) on the AI & privacy
+						// page. No control key means no settings key is written, so nothing can be
+						// stripped from data.json on load and the row always renders. The live
+						// "Install X to enable Y" wording is the CapabilityMatrix.gate() Notice.
+						name: 'Optional dependencies',
+						desc: 'Datacore, Breadcrumbs, Smart Connections and ExcaliBrain extend diagnostics when installed. Missing dependencies never disable core features.',
+					},
+					{
+						// D-09 / 1.13.2: the declarative secret control renders no input in Obsidian 1.15.1,
+						// so the row mounts a masked SecretComponent instead. onChange yields the secret
+						// NAME (never the value): settings persist that name and SecretStorage owns the
+						// value. SettingDefinitionRender.render is @since 1.13.0.
+						name: 'AI provider key',
+						desc: 'Stored in your device keychain. The key name is saved in settings; the value never is.',
+						render: (setting) => {
+							const secret = new SecretComponent(this.app, setting.controlEl);
+							secret
+								.setValue(((this.plugin.settings as PluginSettings | undefined)?.ai.apiKeySecretId) ?? '')
+								.onChange((value) => {
+									void this.setControlValue('ai-secret', value ?? '');
+								});
+						},
+					},
+				],
 			},
 			{
-				// D-09 / 1.13.2: the declarative secret control renders no input in Obsidian 1.15.1,
-				// so the row mounts a masked SecretComponent instead. onChange yields the secret
-				// NAME (never the value): settings persist that name and SecretStorage owns the
-				// value. SettingDefinitionRender.render is @since 1.13.0.
-				name: 'AI provider key',
-				desc: 'Stored in your device keychain. The key name is saved in settings; the value never is.',
-				render: (setting) => {
-					const secret = new SecretComponent(this.app, setting.controlEl);
-					secret
-						.setValue(((this.plugin.settings as PluginSettings | undefined)?.ai.apiKeySecretId) ?? '')
-						.onChange((value) => {
-							void this.setControlValue('ai-secret', value ?? '');
-						});
-				},
+				type: 'page',
+				name: 'Performance',
+				desc: 'Worker routing and batching.',
+				items: [
+					{
+						// INF-11: the adaptive routing thresholds are user-tunable; 2000 / 500 / true are
+						// the locked defaults (04-CONTEXT.md) and the routing module reads the same values.
+						name: 'Worker threshold',
+						desc: 'Note count at or above which analysis runs in the worker',
+						control: {
+							type: 'number',
+							key: 'worker-threshold',
+						},
+					},
+					{
+						name: 'Max batch size',
+						desc: 'Maximum notes per worker message during a pass',
+						control: {
+							type: 'number',
+							key: 'max-batch-size',
+						},
+					},
+					{
+						name: 'Persist index',
+						desc: 'Keep the analysis index in this device’s IndexedDB across reloads',
+						control: {
+							type: 'toggle',
+							key: 'persist-index',
+						},
+					},
+				],
 			},
 			{
-				// INF-11: the adaptive routing thresholds are user-tunable; 2000 / 500 / true are
-				// the locked defaults (04-CONTEXT.md) and the routing module reads the same values.
-				name: 'Worker threshold',
-				desc: 'Note count at or above which analysis runs in the worker',
-				control: {
-					type: 'number',
-					key: 'worker-threshold',
-				},
-			},
-			{
-				name: 'Max batch size',
-				desc: 'Maximum notes per worker message during a pass',
-				control: {
-					type: 'number',
-					key: 'max-batch-size',
-				},
-			},
-			{
-				name: 'Persist index',
-				desc: 'Keep the analysis index in this device\u2019s IndexedDB across reloads',
-				control: {
-					type: 'toggle',
-					key: 'persist-index',
-				},
-			},
-			{
-				// REP-07: the permanent ignore list is synced settings, so the row only
-				// reports its size and clears it through the same merge-on-write path.
-				name: 'Ignored note pairs',
-				desc: 'Note pairs excluded from repair suggestions. Stored in data.json and synced across devices.',
-				render: (setting) => {
-					const pairs = (this.plugin.settings as PluginSettings | undefined)?.repair.ignoredPairs ?? [];
-					setting.setDesc(
-						`${pairs.length} of ${IGNORE_MAX_PAIRS} ignored. Note pairs excluded from repair suggestions; stored in data.json and synced.`,
-					);
-					setting.addButton((button) =>
-						button
-							.setButtonText('Clear')
-							.setDisabled(pairs.length === 0)
-							.onClick(() => {
-								void this.setControlValue('repair-ignored-pairs', []);
-							}),
-					);
-				},
-			},
-			{
-				// REP-12: learned weights are synced settings, so the row only
-				// reports its size and resets through the same merge-on-write path.
-				name: 'Learned suggestion weights',
-				desc: 'Weights learned from accepted and ignored suggestions. Stored in data.json and synced across devices.',
-				render: (setting) => {
-					const weights = (this.plugin.settings as PluginSettings | undefined)?.repair.learnedWeights ?? {};
-					const count = Object.keys(weights).length;
-					setting.setDesc(
-						`${count} learned weight${count === 1 ? '' : 's'} adjust suggestion ordering and the batch gate. Stored in data.json and synced.`,
-					);
-					setting.addButton((button) =>
-						button
-							.setButtonText('Reset')
-							.setDisabled(count === 0)
-							.onClick(() => {
-								void this.resetLearnedWeights();
-							}),
-					);
-				},
-			},
-			{
-				// REP-09: the coverage threshold gates downward tag propagation at
-				// plan time; persisted through the merge-on-write patch path.
-				name: 'Tag propagation coverage threshold',
-				desc: 'Minimum share of a parent note\u2019s children already carrying a tag before it propagates to the rest (0.8 default).',
-				control: {
-					type: 'number',
-					key: 'repair-tag-threshold',
-				},
-			},
-			{
-				// REP-09: exclusions match TAG VALUES by substring (never the
-				// parent path/name); comma-separated, persisted the same way.
-				name: 'Tag propagation exclusions',
-				desc: 'Comma-separated tag substrings never propagated to children (moc, index, dashboard by default).',
-				control: {
-					type: 'text',
-					key: 'repair-tag-exclusions',
-				},
+				type: 'page',
+				name: 'Data & export',
+				desc: 'Where exports are written.',
+				items: [
+					{
+						name: 'Export folder',
+						desc: 'Folder exports are written to. Leave empty for the default plugin folder.',
+						control: {
+							type: 'folder',
+							key: 'export-folder',
+							placeholder: 'Semantic Graph Healer/exports',
+						},
+					},
+				],
 			},
 		];
 	}
@@ -228,6 +303,10 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 				return s.repair.tagPropagation?.threshold ?? 0.8;
 			case 'repair-tag-exclusions':
 				return (s.repair.tagPropagation?.exclusions ?? DEFAULT_TAG_EXCLUSIONS).join(', ');
+			case 'profile-active':
+				return s.profile?.active ?? 'balanced';
+			case 'export-folder':
+				return s.profile?.exportFolder ?? '';
 			default:
 				return undefined;
 		}
@@ -239,9 +318,11 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 		// Copy before editing: `current` may alias `DEFAULT_SETTINGS`, which is shared and must
 		// never be mutated in place.
 		const next: PluginSettings = structuredClone(current);
+		// A settings object parsed before the profile section existed still gets profile leaves.
+		next.profile = next.profile ?? structuredClone(DEFAULT_SETTINGS.profile);
 		// The one field this control changes: only it is merged into the raw data.json, so
 		// a concurrent Sync change to the same section (or any other) is never clobbered.
-		let patch: { section: 'ai' | 'diagnostics' | 'thresholds' | 'repair'; values: Record<string, unknown> } | null =
+		let patch: { section: 'ai' | 'diagnostics' | 'thresholds' | 'repair' | 'profile'; values: Record<string, unknown> } | null =
 			null;
 		switch (key) {
 			case 'ai-enabled':
@@ -354,6 +435,19 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 				patch = { section: 'repair', values: { tagPropagation: next.repair.tagPropagation } };
 				break;
 			}
+			case 'profile-active': {
+				if (typeof value !== 'string') return;
+				const profileId = PROFILE_IDS.find((p) => p === value);
+				if (!profileId) return;
+				next.profile.active = profileId;
+				patch = { section: 'profile', values: { active: profileId } };
+				break;
+			}
+			case 'export-folder':
+				if (typeof value !== 'string') return;
+				next.profile.exportFolder = value;
+				patch = { section: 'profile', values: { exportFolder: value } };
+				break;
 			default:
 				// An unhandled key must not rewrite data.json.
 				return;

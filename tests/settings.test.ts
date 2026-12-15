@@ -1,6 +1,13 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { Plugin, Notice, SecretComponent, Setting, type SettingGroup } from 'obsidian';
+import {
+	Plugin,
+	Notice,
+	SecretComponent,
+	Setting,
+	type SettingDefinitionItem,
+	type SettingGroup,
+} from 'obsidian';
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import { SemanticGraphHealerSettingTab } from '../src/settings';
 import { MAX_BATCH_SIZE, SMALL_VAULT_CUTOFF } from '../src/core/index/thresholds';
@@ -216,6 +223,21 @@ class TestPlugin extends Plugin {}
 afterEach(() => vi.restoreAllMocks());
 
 const definitions = () => makeTab({ ai: {}, diagnostics: {}, thresholds: {} }).tab.getSettingDefinitions();
+
+/** Sub-paged definitions nest rows under pages: flatten depth-first so lookups find rows at any depth. */
+const flattenDefinitions = (items: SettingDefinitionItem[]): SettingDefinitionItem[] =>
+	items.flatMap((item) => [
+		item,
+		...flattenDefinitions((item as { items?: SettingDefinitionItem[] }).items ?? []),
+	]);
+
+const findDefinition = (tab: SemanticGraphHealerSettingTab, name: string) =>
+	flattenDefinitions(tab.getSettingDefinitions()).find((item) => 'name' in item && item.name === name);
+
+const collectControls = (items: SettingDefinitionItem[]) =>
+	flattenDefinitions(items).flatMap((item) =>
+		'control' in item && item.control ? [{ key: item.control.key, type: item.control.type }] : [],
+	);
 
 /** `data__` is mock-only, so it is absent from the real `obsidian` Plugin typings. */
 type DataPlugin = Plugin & { data__: unknown };
@@ -441,7 +463,7 @@ describe('repair ignore-list persistence (REP-07)', () => {
 			thresholds: {},
 			repair: { ignoredPairs: [{ pair: 'a.md|b.md', addedAt: 1 }] },
 		});
-		const row = tab.getSettingDefinitions().find((item) => 'name' in item && item.name === 'Ignored note pairs');
+		const row = findDefinition(tab, 'Ignored note pairs');
 		expect(row).toBeDefined();
 		const render = row && 'render' in row ? row.render : undefined;
 		expect(render).toBeTypeOf('function');
@@ -540,9 +562,7 @@ describe('repair learned-weights persistence (REP-12)', () => {
 			thresholds: {},
 			repair: { learnedWeights: { 'add-reciprocal': 1.1, 'create-moc': 0.9 } },
 		});
-		const row = tab
-			.getSettingDefinitions()
-			.find((item) => 'name' in item && item.name === 'Learned suggestion weights');
+		const row = findDefinition(tab, 'Learned suggestion weights');
 		expect(row).toBeDefined();
 		const render = row && 'render' in row ? row.render : undefined;
 		expect(render).toBeTypeOf('function');
@@ -557,9 +577,7 @@ describe('repair learned-weights persistence (REP-12)', () => {
 
 	it('disables reset when no weights are learned', () => {
 		const { tab } = makeTab({ ai: {}, diagnostics: {}, thresholds: {} });
-		const row = tab
-			.getSettingDefinitions()
-			.find((item) => 'name' in item && item.name === 'Learned suggestion weights');
+		const row = findDefinition(tab, 'Learned suggestion weights');
 		const render = row && 'render' in row ? row.render : undefined;
 		expect(render).toBeTypeOf('function');
 		if (!render) return;
@@ -580,9 +598,7 @@ describe('repair learned-weights persistence (REP-12)', () => {
 		});
 		const noteLearningReset = vi.fn((_at: number) => undefined);
 		(plugin as unknown as { repairService?: unknown }).repairService = { noteLearningReset };
-		const row = tab
-			.getSettingDefinitions()
-			.find((item) => 'name' in item && item.name === 'Learned suggestion weights');
+		const row = findDefinition(tab, 'Learned suggestion weights');
 		const render = row && 'render' in row ? row.render : undefined;
 		expect(render).toBeTypeOf('function');
 		if (!render) return;
@@ -610,9 +626,7 @@ describe('repair learned-weights persistence (REP-12)', () => {
 		// The real plugin class declares the field (present, undefined until the
 		// pipeline is built); the mock throws on undeclared access, so declare it.
 		(plugin as unknown as { repairService?: unknown }).repairService = undefined;
-		const row = tab
-			.getSettingDefinitions()
-			.find((item) => 'name' in item && item.name === 'Learned suggestion weights');
+		const row = findDefinition(tab, 'Learned suggestion weights');
 		const render = row && 'render' in row ? row.render : undefined;
 		expect(render).toBeTypeOf('function');
 		if (!render) return;
@@ -629,7 +643,7 @@ describe('repair learned-weights persistence (REP-12)', () => {
 
 describe('declarative settings disclosure', () => {
 	it('declares the AI provider key row as a render row, not a secret control', () => {
-		const rows = definitions();
+		const rows = flattenDefinitions(definitions());
 		const secret = rows.find((row) => 'name' in row && row.name === 'AI provider key');
 		expect(secret).toBeDefined();
 		expect(secret && 'control' in secret).toBe(false);
@@ -637,7 +651,9 @@ describe('declarative settings disclosure', () => {
 	});
 
 	it('keeps the Optional dependencies row text-only so no key can be stripped on load', () => {
-		const row = definitions().find((item) => 'name' in item && item.name === 'Optional dependencies');
+		const row = flattenDefinitions(definitions()).find(
+			(item) => 'name' in item && item.name === 'Optional dependencies',
+		);
 		expect(row).toBeDefined();
 		expect(row && 'control' in row).toBe(false);
 	});
@@ -715,7 +731,7 @@ describe('AI provider key control (G-01)', () => {
 
 	it('mounts a masked SecretComponent that displays the reference and forwards the selected name', () => {
 		const { tab } = makeTab({ ai: { apiKeySecretId: 'stored-key' }, diagnostics: {}, thresholds: {} });
-		const row = tab.getSettingDefinitions().find((item) => 'name' in item && item.name === 'AI provider key');
+		const row = findDefinition(tab, 'AI provider key');
 		const render = row && 'render' in row ? row.render : undefined;
 		expect(render).toBeTypeOf('function');
 		if (!render) return;
@@ -737,11 +753,7 @@ describe('AI provider key control (G-01)', () => {
 describe('declared control surface', () => {
 	it('drives every declared control key and uses only supported control types', async () => {
 		const { tab } = makeTab({ ai: {}, diagnostics: {}, thresholds: {} });
-		const controls = tab
-			.getSettingDefinitions()
-			.flatMap((item) =>
-				'control' in item && item.control ? [{ key: item.control.key, type: item.control.type }] : [],
-			);
+		const controls = collectControls(tab.getSettingDefinitions());
 		// A sample per declared control: a newly added control fails until one is added here.
 		const samples: Record<string, { input: unknown; expected: unknown }> = {
 			'ai-enabled': { input: true, expected: true },
@@ -753,6 +765,8 @@ describe('declared control surface', () => {
 			'persist-index': { input: false, expected: false },
 			'repair-tag-threshold': { input: 0.7, expected: 0.7 },
 			'repair-tag-exclusions': { input: 'moc, index', expected: 'moc, index' },
+			'profile-active': { input: 'custom', expected: 'custom' },
+			'export-folder': { input: 'Reports/exports', expected: 'Reports/exports' },
 		};
 		expect(controls.map((control) => control.key).filter((key) => !(key in samples))).toEqual([]);
 		const supported = new Set(['toggle', 'dropdown', 'text', 'textarea', 'number', 'file', 'folder', 'slider', 'color']);
@@ -825,6 +839,116 @@ describe('repair tag propagation settings (REP-09)', () => {
 		await tab.setControlValue('repair-tag-exclusions', 42);
 		await tab.setControlValue('repair-tag-exclusions', ['draft']);
 		 expect(save).not.toHaveBeenCalled();
+	});
+});
+
+describe('declarative settings sub-pages', () => {
+	const pagesOf = (tab: SemanticGraphHealerSettingTab) =>
+		tab.getSettingDefinitions().filter((item) => 'type' in item && item.type === 'page');
+	const pageItems = (tab: SemanticGraphHealerSettingTab, pageName: string) => {
+		const page = pagesOf(tab).find((item) => 'name' in item && item.name === pageName);
+		return (page as { items?: SettingDefinitionItem[] } | undefined)?.items ?? [];
+	};
+	const namesOf = (items: SettingDefinitionItem[]) =>
+		items.map((item) => ('name' in item ? item.name : undefined));
+
+	it('groups every control under the named sub-pages with render rows inside their pages', () => {
+		const { tab } = makeTab({ ai: {}, diagnostics: {}, thresholds: {} });
+		const pages = pagesOf(tab);
+		expect(pages).toHaveLength(6);
+		expect(pages.map((page) => ('name' in page ? page.name : undefined))).toEqual([
+			'Profile',
+			'Analysis',
+			'Repair',
+			'AI & privacy',
+			'Performance',
+			'Data & export',
+		]);
+		const aiPage = pageItems(tab, 'AI & privacy');
+		const secret = aiPage.find((item) => 'name' in item && item.name === 'AI provider key');
+		expect(secret && 'render' in secret && typeof secret.render).toBe('function');
+		expect(namesOf(aiPage)).toContain('Optional dependencies');
+		const repairPage = pageItems(tab, 'Repair');
+		expect(namesOf(repairPage)).toContain('Ignored note pairs');
+		expect(namesOf(repairPage)).toContain('Learned suggestion weights');
+		// No control lives at the top level any more: pages carry everything.
+		expect(collectControls(tab.getSettingDefinitions()).length).toBeGreaterThan(0);
+		expect(pages.some((page) => 'control' in page && Boolean(page.control))).toBe(false);
+	});
+
+	it('offers the active profile dropdown on the Profile page', async () => {
+		const { plugin, tab } = makeTab({ ai: {}, diagnostics: {}, thresholds: {} });
+		const profilePage = pageItems(tab, 'Profile');
+		const dropdown = profilePage.find(
+			(item) => 'control' in item && item.control?.key === 'profile-active',
+		);
+		expect(dropdown && 'control' in dropdown && dropdown.control?.type).toBe('dropdown');
+		await tab.setControlValue('profile-active', 'custom');
+		expect(tab.getControlValue('profile-active')).toBe('custom');
+		expect((plugin.data__ as { profile?: { active?: string } }).profile?.active).toBe('custom');
+	});
+
+	it('round-trips every pre-existing control key from its pre-re-scope stored location', async () => {
+		const { plugin, tab } = makeTab({ ai: {}, diagnostics: {}, thresholds: {} });
+		await tab.setControlValue('ai-enabled', true);
+		await tab.setControlValue('ai-provider', 'openai');
+		await tab.setControlValue('ai-endpoint', 'http://b:2');
+		await tab.setControlValue('ai-model', 'm2');
+		await tab.setControlValue('ai-secret', 'openai-key');
+		await tab.setControlValue('worker-threshold', 2500);
+		await tab.setControlValue('max-batch-size', 750);
+		await tab.setControlValue('persist-index', false);
+		await tab.setControlValue('repair-tag-threshold', 0.6);
+		await tab.setControlValue('repair-tag-exclusions', 'Draft, moc');
+		const persisted = plugin.data__ as PluginSettings & {
+			repair: PluginSettings['repair'] & { tagPropagation?: { threshold: number; exclusions: string[] } };
+		};
+		expect(persisted.ai.enabled).toBe(true);
+		expect(persisted.ai.provider).toBe('openai');
+		expect(persisted.ai.endpoint).toBe('http://b:2');
+		expect(persisted.ai.model).toBe('m2');
+		expect(persisted.ai.apiKeySecretId).toBe('openai-key');
+		expect(persisted.thresholds.workerThreshold).toBe(2500);
+		expect(persisted.thresholds.maxBatchSize).toBe(750);
+		expect(persisted.thresholds.persistIndex).toBe(false);
+		expect(persisted.repair.tagPropagation).toEqual({ threshold: 0.6, exclusions: ['draft', 'moc'] });
+		expect(tab.getControlValue('ai-enabled')).toBe(true);
+		expect(tab.getControlValue('repair-tag-threshold')).toBe(0.6);
+	});
+
+	it('declares no diagnostics controls while schema defaults remain parseable', () => {
+		const { tab } = makeTab({ ai: {}, diagnostics: {}, thresholds: {} });
+		const keys = collectControls(tab.getSettingDefinitions()).map((control) => control.key);
+		expect(keys.filter((key) => /diagnostics|autoRun|minScore/i.test(key))).toEqual([]);
+		expect(flattenDefinitions(tab.getSettingDefinitions()).some(
+			(item) => 'name' in item && /auto-run|minimum score/i.test(item.name),
+		)).toBe(false);
+		expect(parse({ diagnostics: {} }).diagnostics).toEqual(DEFAULT_SETTINGS.diagnostics);
+		expect(parse({ diagnostics: { autoRunOnOpen: false, minScoreThreshold: 0.7 } }).diagnostics).toEqual({
+			autoRunOnOpen: false,
+			minScoreThreshold: 0.7,
+		});
+	});
+
+	it('wires the export-folder folder control under Data & export to the profile leaf', async () => {
+		const { plugin, tab } = makeTab({ ai: {}, diagnostics: {}, thresholds: {} });
+		const dataPage = pageItems(tab, 'Data & export');
+		const folder = dataPage.find((item) => 'control' in item && item.control?.key === 'export-folder');
+		expect(folder && 'control' in folder && folder.control?.type).toBe('folder');
+		await tab.setControlValue('export-folder', 'Reports/exports');
+		expect(tab.getControlValue('export-folder')).toBe('Reports/exports');
+		expect((plugin.data__ as { profile?: { exportFolder?: string } }).profile?.exportFolder).toBe(
+			'Reports/exports',
+		);
+		expect((plugin.settings as PluginSettings).profile.exportFolder).toBe('Reports/exports');
+	});
+
+	it('keeps the secret empty-string early return after the re-scope', async () => {
+		const { plugin, tab } = makeTab({ ai: {}, diagnostics: {}, thresholds: {} });
+		const save = vi.spyOn(plugin, 'saveData');
+		await tab.setControlValue('ai-secret', '');
+		await tab.setControlValue('ai-secret', '   ');
+		expect(save).not.toHaveBeenCalled();
 	});
 });
 
