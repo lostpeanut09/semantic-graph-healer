@@ -23,6 +23,7 @@ import {
 	type LinkEditError,
 } from './linkEdit';
 import {
+	PostWriteMismatch,
 	PreStateMismatch,
 	SemanticConflict,
 	WriteGuard,
@@ -215,6 +216,15 @@ export class RepairExecutor {
 					(data) => semanticCheckFails(entry.step, data),
 				);
 			} catch (cause) {
+				// The write may have landed even though it failed its post-check: count it
+				// as written so the rollback covers it instead of leaving it in place.
+				if (cause instanceof PostWriteMismatch) {
+					written.push({
+						path: entry.step.file,
+						before: entry.file.before,
+						after: entry.file.after,
+					});
+				}
 				return this.abortBatch(plan, batch.files, written, cause);
 			}
 			written.push({ path: entry.step.file, before: entry.file.before, after: entry.file.after });
@@ -339,7 +349,10 @@ export class RepairExecutor {
 		const rollbackReports = await this.rollback(written);
 		const byPath = new Map(rollbackReports.map((report) => [report.path, report]));
 		const failedPath =
-			cause instanceof PreStateMismatch || cause instanceof SemanticConflict || cause instanceof FileNotFound
+			cause instanceof PreStateMismatch ||
+			cause instanceof PostWriteMismatch ||
+			cause instanceof SemanticConflict ||
+			cause instanceof FileNotFound
 				? cause.path
 				: undefined;
 		const fileReports = files.map((file): FileReport => {
@@ -477,6 +490,7 @@ function semanticCheckFails(step: RepairStep, data: string): boolean {
 }
 
 function outcomeFor(cause: unknown): FileReport['outcome'] {
+	if (cause instanceof PostWriteMismatch) return 'conflict';
 	if (cause instanceof PreStateMismatch) return 'pre-state-mismatch';
 	if (cause instanceof FileNotFound) return 'not-found';
 	if (cause instanceof SemanticConflict) return 'conflict';

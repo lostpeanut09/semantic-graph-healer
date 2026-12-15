@@ -18,6 +18,7 @@ import {
 	type MementoBatch,
 	type MementoPort,
 	type RepairPlan,
+	type RepairVault,
 } from '../../../src/core/repair/repairPlan';
 import { createRepairVault, type RepairVaultFixture } from '../../fixtures/repairVault';
 
@@ -438,6 +439,38 @@ describe('RepairExecutor', () => {
 			expect(report?.files.map((file) => file.path).sort()).toEqual(['A.md', 'B.md', 'C.md']);
 			if (report === undefined) return;
 			assertBatchInvariant({ fixture, report, before, after });
+		});
+
+		it('rolls back a file whose write landed but whose post-check disagreed', async () => {
+			const fixture = createRepairVault();
+			const plan = appendPlan('A.md', 'B', 'batch-post-write');
+			const before = fixture.content('A.md');
+			let calls = 0;
+			// A vault adapter that reports content other than what its callback produced:
+			// the write landed, so the step must still be rolled back, not called unwritten.
+			const lyingVault: RepairVault = {
+				getFile: (path) => fixture.vault.getFile(path),
+				read: (path) => fixture.vault.read(path),
+				process: async (path, fn) => {
+					calls += 1;
+					const result = await fixture.vault.process(path, fn);
+					return calls === 1 ? `${result}extra` : result;
+				},
+			};
+			const memento = new MemoryMemento();
+			const executor = new RepairExecutor({
+				queue: new SerialQueue(),
+				memento,
+				history: new MemoryHistory(),
+				vault: lyingVault,
+				now: () => 42,
+			});
+
+			const result = await executor.execute(plan);
+
+			expect(result.ok).toBe(false);
+			expect(fixture.content('A.md')).toBe(before);
+			expect(await memento.load('batch-post-write')).toMatchObject({ state: 'rolled-back' });
 		});
 	});
 

@@ -43,6 +43,18 @@ export class SemanticConflict extends Error {
 }
 
 /**
+ * Thrown after a write when the vault reports content other than what the
+ * callback produced: the write landed, but the file is not the expected image,
+ * so the step must be rolled back like any other written step.
+ */
+export class PostWriteMismatch extends Error {
+	constructor(readonly path: string) {
+		super(`${path} does not hold the content that was written`);
+		this.name = 'PostWriteMismatch';
+	}
+}
+
+/**
  * Scopes the re-entrancy guard to the synchronous `vault.process` callback: a
  * repair started from inside that window would await the queue it already holds
  * and deadlock, so it is refused. A caller outside the window simply queues.
@@ -87,7 +99,7 @@ export async function writeGuarded(
 		};
 		return guard === undefined ? run() : guard.run(run);
 	});
-	if (written !== next) throw new PreStateMismatch(path);
+	if (written !== next) throw new PostWriteMismatch(path);
 }
 
 /** A human-readable message for any thrown value without leaking an exception shape. */
