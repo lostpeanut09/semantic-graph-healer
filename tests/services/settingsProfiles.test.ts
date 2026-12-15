@@ -300,3 +300,25 @@ describe('profile override tracking through the settings tab', () => {
 		expect(settings.ai.enabled).toBe(true);
 	});
 });
+
+describe('concurrent settings saves', () => {
+	it('serializes overlapping load-merge-save cycles so neither update is lost', async () => {
+		const deps = makeDeps(richRaw());
+		// Each load snapshots the raw store at call time, then yields: without
+		// serialization both cycles merge over the same stale snapshot and the
+		// second save silently resurrects the first edit.
+		deps.loadData = async () => {
+			const snapshot = structuredClone(deps.raw);
+			await new Promise((resolve) => setTimeout(resolve, 10));
+			return snapshot;
+		};
+		const folderSave = setProfileExportFolder(deps, 'Reports/concurrent');
+		const doneSave = markOnboardingCompleted(deps, false);
+		await Promise.all([folderSave, doneSave]);
+		const raw = deps.raw as RawSettings;
+		expect(raw.profile.exportFolder).toBe('Reports/concurrent');
+		expect(raw.profile.onboardingCompleted).toBe(false);
+		expect(deps.settings.profile.exportFolder).toBe('Reports/concurrent');
+		expect(deps.settings.profile.onboardingCompleted).toBe(false);
+	});
+});

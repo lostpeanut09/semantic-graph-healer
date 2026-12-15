@@ -52,30 +52,48 @@ const PROFILED_CONTROL_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * Per-deps save tails: overlapping persist cycles are serialized so a second
+ * cycle never merges over a snapshot taken before the first cycle saved
+ * (which would silently resurrect the first edit). Keyed weakly by the deps
+ * object, mirroring the learned-weight write chain in main.
+ */
+const persistTails = new WeakMap<object, Promise<void>>();
+
+function enqueuePersist(deps: SettingsProfileDeps, run: () => Promise<void>): Promise<void> {
+	const tail = persistTails.get(deps) ?? Promise.resolve();
+	const next = tail.then(run, run);
+	persistTails.set(deps, next.catch(() => undefined));
+	return next;
+}
+
+/**
  * The one merge-on-write cycle every settings save goes through: re-read the raw data.json,
  * merge each section patch over its raw section, save ONCE, then re-parse so the in-memory
  * settings follow what was actually persisted (a concurrent Sync change to any other field
  * stays visible instead of being overwritten by the next save). Multi-section patches land
  * atomically in this single cycle — a save can never interleave half a profile apply.
+ * Cycles for the same deps run strictly one at a time (see {@link enqueuePersist}).
  */
-async function persistSectionPatches(
+function persistSectionPatches(
 	deps: SettingsProfileDeps,
 	patches: SectionPatch[],
 	fallback: PluginSettings,
 ): Promise<void> {
-	const raw: unknown = await deps.loadData();
-	const base = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
-	const merged: Record<string, unknown> = { ...base };
-	for (const patch of patches) {
-		const rawSection = base[patch.section];
-		const baseSection =
-			rawSection && typeof rawSection === 'object' && !Array.isArray(rawSection)
-				? (rawSection as Record<string, unknown>)
-				: {};
-		merged[patch.section] = { ...baseSection, ...patch.values };
-	}
-	await deps.saveData(merged);
-	deps.settings = parseJsonSafe(merged, settingsSchema, fallback);
+	return enqueuePersist(deps, async () => {
+		const raw: unknown = await deps.loadData();
+		const base = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+		const merged: Record<string, unknown> = { ...base };
+		for (const patch of patches) {
+			const rawSection = base[patch.section];
+			const baseSection =
+				rawSection && typeof rawSection === 'object' && !Array.isArray(rawSection)
+					? (rawSection as Record<string, unknown>)
+					: {};
+			merged[patch.section] = { ...baseSection, ...patch.values };
+		}
+		await deps.saveData(merged);
+		deps.settings = parseJsonSafe(merged, settingsSchema, fallback);
+	});
 }
 
 /** The parse fallback with the patches applied, for the (near-impossible) parse-failure path. */
