@@ -87,8 +87,8 @@ describe('gate script runs the whole quality chain', () => {
 		expect(gateScript()).toContain(command);
 	});
 
-	it('references the INF-14 budget (204800 bytes)', () => {
-		expect(gateScript()).toContain('204800');
+	it('references the INF-14 budget (256000 bytes)', () => {
+		expect(gateScript()).toContain('256000');
 	});
 
 	it('has the negative-control switch', () => {

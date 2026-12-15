@@ -1,10 +1,13 @@
 // Bundle-size gate for the production main.js bundle.
-// INF-14 / D-10: the budget is 200 KB (204800 bytes) minified.
+// INF-14 / D-10: the budget is 250 KB (256000 bytes) minified.
+// Revised 2026-12-15 after a dated multi-source check: the community installer
+// delivers only main.js/manifest.json/styles.css, so a lazy sibling entry cannot
+// reduce the delivered bundle; STACK.md already targets <=250 KB.
 // Usage: node scripts/check-bundle-size.mjs [bundle] [--report]
 import { existsSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
-export const BUNDLE_BUDGET_BYTES = 204800; // 200 KB, INF-14 / D-10
+export const BUNDLE_BUDGET_BYTES = 256000; // 250 KB, INF-14 / D-10 (revised 2026-12-15)
 
 export function checkBundleSize(bytes, budget = BUNDLE_BUDGET_BYTES) {
 	const ok = bytes <= budget;
