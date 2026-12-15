@@ -1,11 +1,11 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
+	import { onDestroy, tick } from 'svelte';
 	import type { FileOutcome } from '../core/repair/repairPlan';
 	import type { Finding } from '../core/detection/types';
 	import type { DashboardStore } from './dashboardStore.svelte';
 	import { DETECTOR_FILTER_OPTIONS, type DashboardFilters } from './filters';
 	import FindingRow from './FindingRow.svelte';
-	import { computeWindow, sliceWindow } from './virtualList';
+	import { ROW_HEIGHT, computeWindow, sliceWindow } from './virtualList';
 
 	interface Props {
 		store: DashboardStore;
@@ -105,6 +105,133 @@
 		scrollTopState = 0;
 		if (scrollEl !== null) scrollEl.scrollTop = 0;
 	});
+
+	// --- Roving tabindex and keyboard travel -------------------------------------------
+	// Exactly one row is a tab stop at a time; its buttons follow. Arrow/Home/End
+	// moves adjust scrollTop first, then focus the row element through the
+	// bind:this registry after the tick, so focus never lands on an unmounted
+	// node. When the focused finding disappears, focus moves to the next
+	// surviving row (else the previous, else the list container) - never body.
+	let focusedId = $state<string | null>(null);
+	let focusInside = $state(false);
+	let lastFocusedIndex = 0;
+	const rowEls = new Map<string, HTMLElement>();
+
+	function registerRow(id: string, el: HTMLElement | null): void {
+		if (el !== null) rowEls.set(id, el);
+		else rowEls.delete(id);
+	}
+
+	const effectiveFocusedId = $derived.by(() => {
+		if (focusedId !== null && filtered.some((finding) => finding.id === focusedId)) {
+			return focusedId;
+		}
+		return filtered[0]?.id ?? null;
+	});
+
+	function ensureFocusedVisible(index: number): void {
+		const top = index * ROW_HEIGHT;
+		const viewport = effectiveViewport();
+		if (top < scrollTopState) scrollTopState = top;
+		else if (top + ROW_HEIGHT > scrollTopState + viewport) {
+			scrollTopState = top + ROW_HEIGHT - viewport;
+		}
+		if (scrollEl !== null) scrollEl.scrollTop = scrollTopState;
+	}
+
+	async function focusRowAt(index: number): Promise<void> {
+		ensureFocusedVisible(index);
+		await tick();
+		const finding = filtered[index];
+		if (finding !== undefined) rowEls.get(finding.id)?.focus({ preventScroll: true });
+	}
+
+	function moveFocusTo(index: number): void {
+		const finding = filtered[index];
+		if (finding === undefined) return;
+		focusedId = finding.id;
+		lastFocusedIndex = index;
+		void focusRowAt(index);
+	}
+
+	function onListKeydown(event: KeyboardEvent): void {
+		if (filtered.length === 0) return;
+		const current = effectiveFocusedId;
+		let index = current === null ? 0 : filtered.findIndex((finding) => finding.id === current);
+		if (index < 0) index = 0;
+		const lastIndex = filtered.length - 1;
+		switch (event.key) {
+			case 'ArrowDown':
+				event.preventDefault();
+				moveFocusTo(Math.min(index + 1, lastIndex));
+				break;
+			case 'ArrowUp':
+				event.preventDefault();
+				moveFocusTo(Math.max(index - 1, 0));
+				break;
+			case 'Home':
+				event.preventDefault();
+				moveFocusTo(0);
+				break;
+			case 'End':
+				event.preventDefault();
+				moveFocusTo(lastIndex);
+				break;
+			case 'Enter': {
+				event.preventDefault();
+				const finding = filtered[index];
+				if (finding !== undefined) onRepair(finding);
+				break;
+			}
+			case ' ':
+			case 'Spacebar': {
+				event.preventDefault();
+				const finding = filtered[index];
+				if (finding !== undefined) store.toggleSelection(finding.id);
+				break;
+			}
+			default:
+				break;
+		}
+	}
+
+	function onListFocusOut(event: FocusEvent): void {
+		// A removal-induced blur reports no related target; keep focusInside so
+		// the survivor rule below can still land focus deterministically.
+		const next = event.relatedTarget;
+		if (next instanceof Node && scrollEl !== null && !scrollEl.contains(next)) {
+			focusInside = false;
+		}
+	}
+
+	$effect(() => {
+		const list = filtered;
+		const currentId = focusedId;
+		if (list.length === 0) {
+			if (focusInside) {
+				void tick().then(() => {
+					scrollEl?.focus({ preventScroll: true });
+				});
+			}
+			return;
+		}
+		const index = currentId === null ? -1 : list.findIndex((finding) => finding.id === currentId);
+		if (index >= 0) {
+			lastFocusedIndex = index;
+			return;
+		}
+		const survivorIndex = Math.min(lastFocusedIndex, list.length - 1);
+		const survivor = list[survivorIndex];
+		if (survivor === undefined) return;
+		const hadFocused = currentId !== null;
+		focusedId = survivor.id;
+		if (hadFocused && focusInside) {
+			ensureFocusedVisible(survivorIndex);
+			void tick().then(() => {
+				rowEls.get(survivor.id)?.focus({ preventScroll: true });
+			});
+		}
+	});
 </script>
 
 <div class="sgh-dashboard">
@@ -165,13 +292,32 @@
 			Batch {store.batchProgress.phase}{store.batchProgress.state ? ` (${store.batchProgress.state})` : ''}
 		</div>
 	{/if}
-	<div class="sgh-dashboard-findings" bind:this={scrollEl} onscroll={onListScroll}>
+	<div
+		class="sgh-dashboard-findings"
+		role="list"
+		tabindex="-1"
+		aria-label="Findings"
+		bind:this={scrollEl}
+		onscroll={onListScroll}
+		onkeydown={onListKeydown}
+		onfocusin={() => {
+			focusInside = true;
+		}}
+		onfocusout={onListFocusOut}
+	>
 		<div class="sgh-dashboard-list-spacer" style="height: {win.spacerHeight}px">
 			<div class="sgh-dashboard-list-window" style="transform: translateY({win.offsetY}px)">
 				{#each visibleFindings as finding (finding.id)}
 					<FindingRow
 						{finding}
 						selected={store.selectedIds.has(finding.id)}
+						focused={effectiveFocusedId === finding.id}
+						{registerRow}
+						onFocus={(id) => {
+							focusedId = id;
+							const index = filtered.findIndex((finding) => finding.id === id);
+							if (index >= 0) lastFocusedIndex = index;
+						}}
 						{onRepair}
 						{onIgnore}
 						onToggleSelect={(id) => store.toggleSelection(id)}

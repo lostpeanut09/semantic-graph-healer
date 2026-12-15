@@ -134,7 +134,7 @@ interface Harness {
 const harnesses: Harness[] = [];
 
 function createHarness(findings: readonly Finding[]): Harness {
-	const container = document.createElement('div');
+	const container = createDiv();
 	document.body.appendChild(container);
 	const reports = new EventTarget();
 	const store = new DashboardStore({ reports, getLastReport: () => makeReport(findings) });
