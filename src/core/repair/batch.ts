@@ -463,6 +463,24 @@ export function composeBatch(
 		const reason = `batch-file-conflict: ${file} carries mixed step kinds (${[...kinds].sort(compareCodeUnits).join(', ')}); one kind per file per batch`;
 		for (const index of itemsByFile.get(file) ?? []) conflictedItems.set(index, reason);
 	}
+	// A second create-file for one path would silently discard the first
+	// creation in the executor fold: keep the first, skip later duplicates.
+	const createOwner = new Map<string, number>();
+	planned.forEach((item, index) => {
+		const seen = new Set<string>();
+		for (const step of item.plan.steps) {
+			if (step.kind !== 'create-file') continue;
+			const owner = createOwner.get(step.file);
+			if (owner === undefined && !seen.has(step.file)) createOwner.set(step.file, index);
+			else if (!conflictedItems.has(index)) {
+				conflictedItems.set(
+					index,
+					`batch-file-conflict: ${step.file} is created more than once in this batch`,
+				);
+			}
+			seen.add(step.file);
+		}
+	});
 
 	const steps: RepairStep[] = [];
 	const items: BatchItemResult[] = [];

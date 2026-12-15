@@ -211,7 +211,18 @@ export class RepairExecutor {
 				}
 				const before = created ? '' : await this.deps.vault.read(file);
 				let current = before;
+				let seenCreate = false;
 				for (const step of steps) {
+					if (step.kind === 'create-file') {
+						if (seenCreate) {
+							return err({
+								kind: 'vault',
+								path: file,
+								message: `duplicate create-file steps for ${file}`,
+							});
+						}
+						seenCreate = true;
+					}
 					const after = afterForStep(step, current);
 					if (!after.ok) return after;
 					current = after.value;

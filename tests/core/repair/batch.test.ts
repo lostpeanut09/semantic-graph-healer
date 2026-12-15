@@ -352,6 +352,44 @@ describe('batch tracer: prepare -> execute (one plan, one memento) -> undoBatch'
 		]);
 	});
 
+	it('skips a duplicate create-file for one path and keeps the first creation intact', async () => {
+		const harness = createHarness();
+		const moc = (members: string[]): Suggestion => ({
+			kind: 'create-moc',
+			payload: { community: 1, title: 'MOC - Notes', members },
+		});
+		const prepared = await harness.service.prepareBatch([
+			inputFor(moc(['A.md'])),
+			inputFor(moc(['B.md'])),
+		]);
+		expect(prepared.items.map((item) => item.state)).toEqual(['pending', 'skipped']);
+		expect(prepared.items[1]?.reason).toContain('batch-file-conflict');
+		expect(prepared.plan.steps).toHaveLength(1);
+		const result = await harness.service.executeBatch(prepared);
+		expect(result.ok).toBe(true);
+		if (!result.ok) return;
+		expect(result.value.items.map((item) => item.state)).toEqual(['applied', 'skipped']);
+		expect(harness.fixture.content('MOC - Notes.md')).toContain('[[A]]');
+		expect(harness.fixture.content('MOC - Notes.md')).not.toContain('[[B]]');
+	});
+
+	it('executor refuses a hand-built plan carrying two create-file steps for one path', async () => {
+		const harness = createHarness();
+		const plan: RepairPlan = {
+			id: 'plan-dup',
+			batchId: 'batch-dup',
+			reason: { suggestionKind: 'create-moc' },
+			steps: [
+				{ kind: 'create-file', file: 'MOC - Notes.md', content: 'first\n' },
+				{ kind: 'create-file', file: 'MOC - Notes.md', content: 'second\n' },
+			],
+		};
+		const result = await harness.executor.execute(plan);
+		expect(result.ok).toBe(false);
+		expect(harness.fixture.app.vault.getFileByPath('MOC - Notes.md')).toBeNull();
+		expect(harness.fixture.createCalls()).toBe(0);
+	});
+
 	it('publishes the batch report through the existing repair-report event', async () => {
 		const harness = createHarness();
 		const reports: unknown[] = [];
