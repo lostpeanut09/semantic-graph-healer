@@ -331,6 +331,43 @@ function assertSpliceSafe(replacement: string): Result<void, LinkEditError> {
 	return { ok: true, value: undefined };
 }
 
+/**
+ * The replacement must not change the YAML shape of the scalar it lands in.
+ * The line around the token decides the context: an odd quote count before it
+ * means it is inside that quoted scalar, where only the matching quote (or a
+ * backslash, for double quotes) could close it early; outside quotes a ` #`
+ * comment, a `: ` mapping or a quote that would open a scalar is refused.
+ */
+function assertYamlSpliceSafe(
+	prefix: string,
+	suffix: string,
+	replacement: string,
+): Result<void, LinkEditError> {
+	const unsafe = (message: string): Result<void, LinkEditError> => ({
+		ok: false,
+		error: { kind: 'unsafe_link_text', text: replacement, message },
+	});
+	const opensDouble = ((prefix.match(/"/gu)?.length ?? 0) % 2 === 1) && !suffix.startsWith('"');
+	const opensSingle = ((prefix.match(/'/gu)?.length ?? 0) % 2 === 1) && !suffix.startsWith("'");
+	if (opensDouble) {
+		if (replacement.includes('"') || replacement.includes('\\')) {
+			return unsafe('the replacement would close the quoted YAML scalar');
+		}
+		return { ok: true, value: undefined };
+	}
+	if (opensSingle) {
+		if (replacement.includes("'")) {
+			return unsafe('the replacement would close the quoted YAML scalar');
+		}
+		return { ok: true, value: undefined };
+	}
+	if (/["']/u.test(replacement)) return unsafe('the replacement would open a quoted YAML scalar');
+	if (/(:\s|\s#)/u.test(replacement)) {
+		return unsafe('the replacement would change the YAML shape of the value');
+	}
+	return { ok: true, value: undefined };
+}
+
 /** Applies a frontmatter link edit by minimal splice: locate inside the block, replace the token. */
 export function applyFrontmatterLinkEdit(
 	content: string,
@@ -351,6 +388,16 @@ export function applyFrontmatterLinkEdit(
 	}
 	const located = locateReference(content, { link: from, original: from }, { frontmatter: range });
 	if (!located.ok) return located;
+	// The line around the token decides the YAML context the splice must not break.
+	const lineStart = content.lastIndexOf('\n', located.value.start - 1) + 1;
+	const lineEndIndex = content.indexOf('\n', located.value.end);
+	const lineEnd = lineEndIndex === -1 ? content.length : lineEndIndex;
+	const yamlSafe = assertYamlSpliceSafe(
+		content.slice(lineStart, located.value.start),
+		content.slice(located.value.end, lineEnd),
+		to,
+	);
+	if (!yamlSafe.ok) return yamlSafe;
 	return { ok: true, value: spliceToken(content, located.value, to) };
 }
 

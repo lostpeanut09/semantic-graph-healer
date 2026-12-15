@@ -243,6 +243,35 @@ describe('applyFrontmatterLinkEdit', () => {
 		if (result.ok) return;
 		expect(result.error.kind).toBe('not_found');
 	});
+
+	it('rejects a replacement that would start a YAML comment in an unquoted scalar', () => {
+		const content = '---\nup: [[A]]\n---\n';
+		const result = applyFrontmatterLinkEdit(content, {}, 'A', 'B #x');
+		expect(result.ok).toBe(false);
+		if (result.ok) return;
+		expect(result.error.kind).toBe('unsafe_link_text');
+	});
+
+	it('rejects a replacement that would introduce a mapping in an unquoted scalar', () => {
+		const result = applyFrontmatterLinkEdit('---\nup: [[A]]\n---\n', {}, 'A', 'B: x');
+		expect(result.ok).toBe(false);
+		if (result.ok) return;
+		expect(result.error.kind).toBe('unsafe_link_text');
+	});
+
+	it('rejects a quote that would close the quoted scalar it is spliced into', () => {
+		const result = applyFrontmatterLinkEdit('---\nup: "[[A]]"\n---\n', {}, 'A', 'B"x');
+		expect(result.ok).toBe(false);
+		if (result.ok) return;
+		expect(result.error.kind).toBe('unsafe_link_text');
+	});
+
+	it('accepts a hash inside a quoted scalar, where YAML cannot read it as a comment', () => {
+		const result = applyFrontmatterLinkEdit('---\nup: "[[A]]"\n---\n', {}, 'A', 'B#x');
+		expect(result.ok).toBe(true);
+		if (!result.ok) return;
+		expect(result.value).toBe('---\nup: "[[B#x]]"\n---\n');
+	});
 });
 
 describe('applyFrontmatterLinkInsert', () => {
