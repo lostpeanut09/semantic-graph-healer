@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+	IN_PLUGIN_CDN_SHA256,
 	IN_PLUGIN_CDN_SPECIFIER,
 	InPluginEmbeddingsAdapter,
+	assertCdnBytesVerified,
+	verifySha256Hex,
 	type InPluginEmbeddingsDeps,
 } from '../../src/ai/inPluginEmbeddings';
 import { DisabledAiPort } from '../../src/ai/port';
@@ -232,6 +235,24 @@ describe('InPluginEmbeddingsAdapter hung loader (embed budget)', () => {
 		} finally {
 			vi.useRealTimers();
 		}
+	});
+});
+
+describe('CDN integrity (production loader)', () => {
+	it('verifies SHA-256 hex against the pinned digest', async () => {
+		const bytes = new TextEncoder().encode('abc').buffer;
+		await expect(
+			verifySha256Hex(bytes, 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'),
+		).resolves.toBe(true);
+		await expect(verifySha256Hex(bytes, IN_PLUGIN_CDN_SHA256)).resolves.toBe(false);
+		expect(IN_PLUGIN_CDN_SHA256).toMatch(/^[0-9a-f]{64}$/);
+	});
+
+	it('rejects CDN bytes whose digest does not match the pin, before any import', async () => {
+		// The gate productionLoader runs on fetched CDN bytes before import:
+		// substituted bytes never reach the dynamic import.
+		const substituted = new TextEncoder().encode('substituted module').buffer;
+		await expect(assertCdnBytesVerified(substituted)).rejects.toThrow(/integrity/);
 	});
 });
 

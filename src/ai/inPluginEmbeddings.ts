@@ -7,6 +7,7 @@
  * zero import attempts. Any failure degrades to a typed unavailable result
  * with no retry (the loader runs at most once per adapter instance).
  */
+import { requestUrl } from 'obsidian';
 import * as z from 'zod/mini';
 import type { Result } from '../model/errors';
 import {
@@ -27,16 +28,62 @@ import {
 export const IN_PLUGIN_CDN_SPECIFIER =
 	'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.web.js';
 
+/**
+ * SHA-256 (hex) of the pinned CDN module at {@link IN_PLUGIN_CDN_SPECIFIER},
+ * recorded at pin time and quoted in the disclosure copy. The production
+ * loader refuses to execute bytes that do not match it: a compromised,
+ * yanked-and-republished, or substituted build must never run in the
+ * privileged renderer just because the version pin still reads 4.3.2.
+ */
+export const IN_PLUGIN_CDN_SHA256 =
+	'cd7d3236182f456b0b7833015f956df0c71ad63c0ef8bb4d9857d2a787c076e7';
+
 /** Default in-plugin model id (quantized q8 preference at pipeline creation). */
 export const DEFAULT_IN_PLUGIN_MODEL_ID = 'Xenova/all-MiniLM-L6-v2';
 
 /** Injected module loader: specifier in, loaded module (unknown shape) out. */
 export type InPluginLoader = (specifier: string) => Promise<unknown>;
 
-/** Production loader: dynamic import of the resolved specifier, first use only. */
-export const productionLoader: InPluginLoader = async (specifier) =>
-	// eslint-disable-next-line no-unsanitized/method -- specifier is the user-configured folder or the pinned CDN constant, loaded only after explicit opt-in
-	import(specifier);
+/** Whether `bytes` digest to `expectedHex` under SHA-256 (hex, case-insensitive). */
+export async function verifySha256Hex(bytes: ArrayBuffer, expectedHex: string): Promise<boolean> {
+	const digest = await crypto.subtle.digest('SHA-256', bytes);
+	const actual = Array.from(new Uint8Array(digest))
+		.map((byte) => byte.toString(16).padStart(2, '0'))
+		.join('');
+	return actual === expectedHex.trim().toLowerCase();
+}
+
+/** Throws when `bytes` do not digest to the pinned CDN SHA-256. */
+export async function assertCdnBytesVerified(bytes: ArrayBuffer): Promise<void> {
+	if (!(await verifySha256Hex(bytes, IN_PLUGIN_CDN_SHA256))) {
+		throw new Error('cdn module integrity check failed');
+	}
+}
+
+/**
+ * Production loader, first use only. The CDN specifier is fetched as bytes
+ * and executed only when its SHA-256 matches {@link IN_PLUGIN_CDN_SHA256}
+ * (imported from a blob URL, revoked right after evaluation); the
+ * user-folder path route imports the user's own file directly - integrity
+ * there is the folder owner's, not a remote party's.
+ */
+export const productionLoader: InPluginLoader = async (specifier) => {
+	if (specifier !== IN_PLUGIN_CDN_SPECIFIER) {
+		// eslint-disable-next-line no-unsanitized/method -- specifier is the user-configured folder, loaded only after explicit opt-in
+		return import(specifier);
+	}
+	const response = await requestUrl({ url: specifier, method: 'GET', throw: false });
+	if (response.status < 200 || response.status >= 300) throw new Error('cdn module fetch failed');
+	const bytes = response.arrayBuffer;
+	await assertCdnBytesVerified(bytes);
+	const url = URL.createObjectURL(new Blob([bytes], { type: 'text/javascript' }));
+	try {
+		// eslint-disable-next-line no-unsanitized/method, @typescript-eslint/no-unsafe-return -- blob built from bytes verified against the pinned SHA-256 above; the loaded module is used only through its typed pipeline seam
+		return await import(url);
+	} finally {
+		URL.revokeObjectURL(url);
+	}
+};
 
 /** Collaborators for {@link InPluginEmbeddingsAdapter}. */
 export interface InPluginEmbeddingsDeps {
