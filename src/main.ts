@@ -316,6 +316,9 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 		return { status: res.status, json: res.json };
 	};
 	private workerModeNotified = false;
+	// One-time embedding-cache degradation Notice (quota/memory), mirroring
+	// the worker-mode one-time Notice discipline.
+	private embeddingCacheDegradedNotified = false;
 	// The note count captured at pipeline setup: the first published state still has
 	// progress.total 0, so the one-time worker Notice must not read it from there.
 	private workerModeNoteCount = 0;
@@ -487,7 +490,18 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 				void this.openDashboard();
 			},
 		});
-		for (const cmd of buildCommands(this.capabilityMatrix)) {
+		for (const cmd of buildCommands(this.capabilityMatrix, undefined, () => {
+			// Live cache status in diagnostics, so "degraded" is
+			// distinguishable from "no close notes" at a glance.
+			const status = this.embeddingCache?.status;
+			if (status === 'disabled') {
+				return 'Embedding cache: disabled (storage quota) — semantic features degraded.';
+			}
+			if (status === 'memory') {
+				return 'Embedding cache: memory-only (persistence unavailable) — semantic features degraded.';
+			}
+			return null;
+		})) {
 			this.addCommand(cmd);
 		}
 		this.addCommand(
@@ -684,8 +698,14 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 		this.embeddingCache = this.settings.thresholds.persistIndex
 			? await openEmbeddingCache(embeddingDbName(basePath, Platform.isWin), {
 					log: (message) => this.logger.warn(message),
+					onDisabled: () => this.notifyEmbeddingCacheDegraded('disabled'),
 				})
-			: EmbeddingCache.memory();
+			: EmbeddingCache.memory({
+					onDisabled: () => this.notifyEmbeddingCacheDegraded('disabled'),
+				});
+		if (this.settings.thresholds.persistIndex && this.embeddingCache?.status === 'memory') {
+			this.notifyEmbeddingCacheDegraded('memory');
+		}
 		// Anchor cache binding: the tribunal gate embeds cache-first from here on.
 		this.tribunalService?.attachSemanticAnchor({
 			...(this.embeddingCache === null ? {} : { embeddingCache: this.embeddingCache }),
@@ -777,6 +797,17 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 		// The repair pipeline opens its journal beside the index store and recovers a
 		// crashed batch before any repair can be issued.
 		await this.setupRepairPipeline(basePath);
+	}
+
+	/** One-time user-visible Notice when the embedding cache degrades (quota disabled or memory-only). */
+	private notifyEmbeddingCacheDegraded(kind: 'disabled' | 'memory'): void {
+		if (this.embeddingCacheDegradedNotified) return;
+		this.embeddingCacheDegradedNotified = true;
+		new Notice(
+			kind === 'disabled'
+				? 'Semantic Graph Healer: embedding cache disabled (storage quota) — semantic features will re-fetch embeddings each session'
+				: 'Semantic Graph Healer: embedding cache is memory-only — semantic features will re-fetch embeddings each session',
+		);
 	}
 
 	/** Republishes the service state app-wide and fires the one-time worker-mode Notice. */

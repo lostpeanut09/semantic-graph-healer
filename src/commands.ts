@@ -15,6 +15,12 @@ import type { ConfirmationToken, RepairSummary } from './ui/repairConfirmationMo
 export function buildCommands(
 	matrix: CapabilityMatrix,
 	notify: (message: string) => void = (message) => new Notice(message),
+	/**
+	 * Optional extra status line appended to the diagnostics summary (e.g.
+	 * a degraded embedding cache), or null for no line. Read at callback
+	 * time so it reflects the live state.
+	 */
+	extraStatus?: () => string | null,
 ): Command[] {
 	return [
 		{
@@ -23,7 +29,10 @@ export function buildCommands(
 			callback: () => {
 				const result = withErrorBoundary(() => matrix.summary());
 				if (result.ok) {
-					notify(`Semantic Graph Healer: ${result.value}`);
+					const extra = extraStatus?.();
+					notify(
+						`Semantic Graph Healer: ${result.value}${extra === null || extra === undefined || extra === '' ? '' : ` ${extra}`}`,
+					);
 					return;
 				}
 				const detail = result.error.kind === 'vault' ? `: ${result.error.message}` : '';

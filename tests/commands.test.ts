@@ -87,6 +87,21 @@ describe('buildCommands', () => {
 			vi.restoreAllMocks();
 		});
 
+		it('appends an extra status line (e.g. degraded embedding cache) to the summary', () => {
+			const matrix = new CapabilityMatrix(createConfiguredApp());
+			matrix.evaluate();
+			const notify = vi.fn();
+			const command = buildCommands(
+				matrix,
+				notify,
+				() => 'Embedding cache: disabled (storage quota).',
+			).find((cmd) => cmd.id === 'sgl-run-diagnostics');
+			command?.callback?.();
+			expect(notify).toHaveBeenCalledTimes(1);
+			const message = notify.mock.calls[0]?.[0] as string;
+			expect(message).toContain('Embedding cache: disabled (storage quota).');
+		});
+
 		it('shows an error Notice instead of throwing when the summary fails', () => {
 			const matrix = {
 				summary: () => {

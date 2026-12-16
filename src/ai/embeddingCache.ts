@@ -192,6 +192,12 @@ export interface EmbeddingCacheOptions {
 	maxEntries?: number;
 	maxBytes?: number;
 	status?: EmbeddingCacheStatus;
+	/**
+	 * Fires exactly once when a storage failure transitions the cache to
+	 * `disabled` (quota degradation made user-visible by the host, mirroring
+	 * the worker-mode one-time Notice). A throwing callback never breaks put.
+	 */
+	onDisabled?: () => void;
 }
 
 /**
@@ -202,6 +208,7 @@ export interface EmbeddingCacheOptions {
 export class EmbeddingCache {
 	private statusValue: EmbeddingCacheStatus;
 	private readonly log?: (message: string) => void;
+	private readonly onDisabled?: () => void;
 	private readonly now: () => number;
 	private readonly maxEntries: number;
 	private readonly maxBytes: number;
@@ -212,6 +219,7 @@ export class EmbeddingCache {
 	) {
 		this.statusValue = options.status ?? 'active';
 		this.log = options.log;
+		this.onDisabled = options.onDisabled;
 		this.now = options.now ?? Date.now;
 		this.maxEntries = options.maxEntries ?? EMBEDDING_CACHE_MAX_ENTRIES;
 		this.maxBytes = options.maxBytes ?? EMBEDDING_CACHE_MAX_BYTES;
@@ -272,8 +280,14 @@ export class EmbeddingCache {
 		try {
 			await this.store.put(row);
 		} catch {
+			// Only reachable on the transition (later puts return early above).
 			this.statusValue = 'disabled';
 			this.log?.('embedding cache disabled (storage failure)');
+			try {
+				this.onDisabled?.();
+			} catch {
+				// A host Notice callback must never break the caller.
+			}
 			return;
 		}
 		try {

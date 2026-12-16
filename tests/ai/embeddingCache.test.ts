@@ -121,6 +121,30 @@ describe('EmbeddingCache memory store', () => {
 		await expect(cache.put('m1', 'again', new Float32Array([3]))).resolves.toBeUndefined();
 	});
 
+	it('fires onDisabled exactly once on the transition to disabled', async () => {
+		const store: EmbeddingRowStore = {
+			get: async () => undefined,
+			put: async () => {
+				throw new Error('quota');
+			},
+			delete: async () => undefined,
+			count: async () => 0,
+			totalBytes: async () => 0,
+			oldestKeys: async () => [],
+			close: () => undefined,
+		};
+		let disabledNotices = 0;
+		const cache = new EmbeddingCache(store, {
+			onDisabled: () => {
+				disabledNotices += 1;
+			},
+		});
+		await cache.put('m1', 'hello', new Float32Array([1, 2]));
+		await cache.put('m1', 'again', new Float32Array([3]));
+		expect(cache.status).toBe('disabled');
+		expect(disabledNotices).toBe(1);
+	});
+
 	it('refuses zero-norm and empty vectors at put and getOrEmbed', async () => {
 		const cache = new EmbeddingCache(new MemoryEmbeddingStore());
 		await cache.put('m1', 'zero text', new Float32Array([0, 0]));
