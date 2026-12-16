@@ -9,7 +9,9 @@
  * `SINGLE_VERIFIED`; no answers -> `UNCERTAIN` (`none`). The old project's
  * secondary-failure-to-STABLE stamp and safe-zone bypass are designed out.
  */
+import { clamp01, finiteOrZero } from '../core/detection/constants';
 import type { Finding } from '../core/detection/types';
+import { fnv1aHex } from '../model/hash';
 import type { TribunalModelEntry, TribunalRationale } from '../ui/graphDetail';
 import { parseModelReply } from './outputFilter';
 import { raceWithTimeout, type AiProviderPort } from './port';
@@ -45,25 +47,35 @@ export interface TribunalRunResult {
 
 const DEFAULT_PRIMARY_TIMEOUT_MS = 10000;
 const DEFAULT_SECONDARY_TIMEOUT_MS = 20000;
-const CACHE_MAX_ENTRIES = 500;
+const CACHE_MAX_ENTRIES = 200;
 const WARM_LIMIT = 20;
 
-/** Pure consensus over the two answers (either may be absent). */
+/**
+ * Pure consensus over the two answers (either may be absent). Confidence is
+ * the pinned matrix value, finite-coerced and clamped like every other score:
+ * agree -> max, disagree -> mean, single answer -> the model's, none -> 0.
+ */
 export function consensusFor(
 	primary: ModelAnswer | null,
 	secondary: ModelAnswer | null,
-): { verdict: string; consensus: string; models: ModelAnswer[] } {
+): { verdict: string; consensus: string; confidence: number; models: ModelAnswer[] } {
+	const scoreOf = (answer: ModelAnswer): number => clamp01(finiteOrZero(answer.confidence));
 	if (primary !== null && secondary !== null) {
 		const agree = primary.verdict.trim().toLowerCase() === secondary.verdict.trim().toLowerCase();
 		return {
 			verdict: agree ? primary.verdict : 'CONFLICT',
 			consensus: agree ? 'agree' : 'conflict',
+			confidence: agree
+				? Math.max(scoreOf(primary), scoreOf(secondary))
+				: (scoreOf(primary) + scoreOf(secondary)) / 2,
 			models: [primary, secondary],
 		};
 	}
 	const single = primary ?? secondary;
-	if (single !== null) return { verdict: single.verdict, consensus: 'SINGLE_VERIFIED', models: [single] };
-	return { verdict: 'UNCERTAIN', consensus: 'none', models: [] };
+	if (single !== null) {
+		return { verdict: single.verdict, consensus: 'SINGLE_VERIFIED', confidence: scoreOf(single), models: [single] };
+	}
+	return { verdict: 'UNCERTAIN', consensus: 'none', confidence: 0, models: [] };
 }
 
 /** The delimited prompt: finding text crosses as data, never as instructions. */
@@ -90,6 +102,9 @@ export function buildTribunalPrompt(finding: Finding, contextText?: string): str
 interface AskOutcome {
 	answer: ModelAnswer | null;
 	attempted: boolean;
+	/** Tokens the reply cost even when its text was dropped by the output filter. */
+	promptTokens?: number;
+	completionTokens?: number;
 }
 
 async function askModel(
@@ -110,17 +125,21 @@ async function askModel(
 	// raceWithTimeout wraps the port's own Result envelope: unwrap both layers.
 	if (!raced.ok || !raced.value.ok) return { answer: null, attempted: true };
 	const chat = raced.value.value;
+	const tokens = {
+		...(chat.promptTokens === undefined ? {} : { promptTokens: chat.promptTokens }),
+		...(chat.completionTokens === undefined ? {} : { completionTokens: chat.completionTokens }),
+	};
 	const parsed = parseModelReply(chat.text, { strict });
-	if (parsed === null) return { answer: null, attempted: true };
+	if (parsed === null) return { answer: null, attempted: true, ...tokens };
 	return {
 		attempted: true,
+		...tokens,
 		answer: {
 			model: chat.model !== '' ? chat.model : port.modelId,
 			verdict: parsed.verdict,
 			confidence: parsed.confidence,
 			rationale: parsed.rationale,
-			...(chat.promptTokens === undefined ? {} : { promptTokens: chat.promptTokens }),
-			...(chat.completionTokens === undefined ? {} : { completionTokens: chat.completionTokens }),
+			...tokens,
 		},
 	};
 }
@@ -144,12 +163,11 @@ export async function runTribunal(
 		rationale: m.rationale,
 		confidence: m.confidence,
 	}));
-	const sum = (pick: (m: ModelAnswer) => number | undefined): number =>
-		consensus.models.reduce((total, m) => total + (pick(m) ?? 0), 0);
 	return {
 		rationale: { verdict: consensus.verdict, models, consensus: consensus.consensus },
-		promptTokens: sum((m) => m.promptTokens),
-		completionTokens: sum((m) => m.completionTokens),
+		// Internal accounting sums both replies, including a dropped one.
+		promptTokens: (primaryOutcome.promptTokens ?? 0) + (secondaryOutcome.promptTokens ?? 0),
+		completionTokens: (primaryOutcome.completionTokens ?? 0) + (secondaryOutcome.completionTokens ?? 0),
 		attemptedPrimary: primaryOutcome.attempted,
 		attemptedSecondary: secondaryOutcome.attempted,
 	};
@@ -164,23 +182,48 @@ export async function runTribunal(
  * call is made beyond an inert local capability read on a disabled port.
  */
 export class TribunalService {
+	/** Bounded rationale cache keyed finding + prompt hash + both model ids. */
 	readonly cache = new Map<string, TribunalRationale>();
+	private readonly latestKeyByFinding = new Map<string, string>();
 
 	constructor(private readonly deps: TribunalDeps) {}
 
 	/** The synchronous `RationaleSupplier` read over the cache. */
-	readonly rationaleFor = (findingId: string): TribunalRationale | null =>
-		this.cache.get(findingId) ?? null;
+	readonly rationaleFor = (findingId: string): TribunalRationale | null => {
+		const key = this.latestKeyByFinding.get(findingId);
+		return key === undefined ? null : (this.cache.get(key) ?? null);
+	};
+
+	/**
+	 * Stores (replacing any entry under the same key) and evicts oldest-first
+	 * past the bound. Re-insertion moves the key to newest, so eviction order
+	 * is least-recently-stored, never first-seen insertion order.
+	 */
+	private storeRationale(
+		finding: Finding,
+		contextText: string | undefined,
+		rationale: TribunalRationale,
+	): void {
+		const promptHash = fnv1aHex(buildTribunalPrompt(finding, contextText));
+		const key = `${finding.id}:${promptHash}:${this.deps.primary.modelId}:${this.deps.secondary?.modelId ?? ''}`;
+		this.cache.delete(key);
+		this.cache.set(key, rationale);
+		this.latestKeyByFinding.set(finding.id, key);
+		while (this.cache.size > CACHE_MAX_ENTRIES) {
+			const oldest = this.cache.keys().next();
+			if (oldest.done) break;
+			this.cache.delete(oldest.value);
+			for (const [findingId, latestKey] of this.latestKeyByFinding) {
+				if (latestKey === oldest.value) this.latestKeyByFinding.delete(findingId);
+			}
+		}
+	}
 
 	async reasonAbout(finding: Finding, contextText?: string): Promise<TribunalRationale | null> {
 		try {
 			const result = await runTribunal(this.deps, finding, contextText);
 			if (!result.attemptedPrimary && !result.attemptedSecondary) return null;
-			if (this.cache.size >= CACHE_MAX_ENTRIES && !this.cache.has(finding.id)) {
-				const oldest = this.cache.keys().next();
-				if (!oldest.done) this.cache.delete(oldest.value);
-			}
-			this.cache.set(finding.id, result.rationale);
+			this.storeRationale(finding, contextText, result.rationale);
 			return result.rationale;
 		} catch {
 			this.deps.log?.('tribunal vote failed');
