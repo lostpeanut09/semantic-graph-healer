@@ -1,0 +1,189 @@
+/**
+ * Ollama route family over the injected transport: `GET /api/tags` probe,
+ * batch `POST /api/embed` (never the deprecated `/api/embeddings`), and
+ * `POST /api/chat` with `stream:false` always (the Ollama default streams
+ * NDJSON, which `requestUrl` cannot parse). Every response is Zod-parsed at
+ * the boundary and every failure returns a typed `Result` — never a throw.
+ * Authorization is resolved per call from the injected keychain dep and sent
+ * only to the configured endpoint; headers are never logged.
+ */
+import * as z from 'zod/mini';
+import type { Result } from '../model/errors';
+import {
+	errAi,
+	okAi,
+	type AiCapabilities,
+	type AiError,
+	type AiProviderPort,
+	type AiTransport,
+	type ChatResult,
+	type System1Decision,
+	type System1Request,
+	type TribunalChatRequest,
+} from './port';
+
+const tagsSchema = z.object({ models: z.optional(z.array(z.object({ name: z.string() }))) });
+const embedSchema = z.object({ embeddings: z.array(z.array(z.number())) });
+const chatSchema = z.object({
+	model: z.optional(z.string()),
+	message: z.object({ content: z.string() }),
+	prompt_eval_count: z.optional(z.number()),
+	eval_count: z.optional(z.number()),
+});
+
+/** Injected collaborators for {@link OllamaAdapter}. */
+export interface OllamaAdapterDeps {
+	transport: AiTransport;
+	endpoint: string;
+	model: string;
+	apiKeySecretId?: string;
+	getApiKey?: (secretId: string) => Promise<string | null>;
+}
+
+/** The two pinned wire failure messages (never carry headers or key material). */
+const UNAVAILABLE_REASON = 'unavailable: provider request failed';
+const MALFORMED = 'malformed provider response';
+
+export class OllamaAdapter implements AiProviderPort {
+	readonly modelId: string;
+	private readonly endpoint: string;
+	private probeState: 'unknown' | 'ok' | 'failed' = 'unknown';
+	private probePromise: Promise<void> | null = null;
+	private probeModels: string[] = [];
+	private probeReason: string | undefined;
+
+	constructor(private readonly deps: OllamaAdapterDeps) {
+		this.modelId = deps.model;
+		this.endpoint = deps.endpoint.replace(/\/+$/, '');
+	}
+
+	private async authHeaders(): Promise<Record<string, string>> {
+		const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+		const secretId = this.deps.apiKeySecretId;
+		if (secretId !== undefined && secretId !== '' && this.deps.getApiKey !== undefined) {
+			let key: string | null = null;
+			try {
+				key = await this.deps.getApiKey(secretId);
+			} catch {
+				key = null;
+			}
+			if (key !== null && key !== '') headers['Authorization'] = `Bearer ${key}`;
+		}
+		return headers;
+	}
+
+	private unavailable(): AiError {
+		return { kind: 'unavailable', reason: this.probeReason ?? UNAVAILABLE_REASON };
+	}
+
+	/** Runs the probe once (memoized, failure included) and records its outcome. */
+	private ensureProbe(): Promise<void> {
+		if (this.probeState !== 'unknown') return Promise.resolve();
+		if (this.probePromise !== null) return this.probePromise;
+		this.probePromise = (async (): Promise<void> => {
+			try {
+				const res = await this.deps.transport({
+					url: `${this.endpoint}/api/tags`,
+					method: 'GET',
+					headers: await this.authHeaders(),
+				});
+				if (res.status < 200 || res.status >= 300) {
+					this.probeState = 'failed';
+					this.probeReason = UNAVAILABLE_REASON;
+					return;
+				}
+				const parsed = tagsSchema.safeParse(res.json);
+				if (!parsed.success) {
+					this.probeState = 'failed';
+					this.probeReason = MALFORMED;
+					return;
+				}
+				this.probeModels = (parsed.data.models ?? []).map((m) => m.name);
+				this.probeState = 'ok';
+			} catch {
+				this.probeState = 'failed';
+				this.probeReason = UNAVAILABLE_REASON;
+			}
+		})();
+		return this.probePromise;
+	}
+
+	async capabilities(): Promise<AiCapabilities> {
+		await this.ensureProbe();
+		if (this.probeState !== 'ok') {
+			return {
+				embed: false,
+				chat: false,
+				decide: false,
+				models: [],
+				reason: this.probeReason ?? UNAVAILABLE_REASON,
+			};
+		}
+		return { embed: true, chat: true, decide: false, models: [...this.probeModels] };
+	}
+
+	private async post(path: string, body: unknown): Promise<Result<unknown, AiError>> {
+		let res: Awaited<ReturnType<AiTransport>>;
+		try {
+			res = await this.deps.transport({
+				url: `${this.endpoint}${path}`,
+				method: 'POST',
+				headers: await this.authHeaders(),
+				body: JSON.stringify(body),
+			});
+		} catch {
+			return errAi({ kind: 'transport', message: 'provider request failed' });
+		}
+		if (res.status < 200 || res.status >= 300) {
+			return errAi({ kind: 'http', status: res.status, message: `provider responded ${res.status}` });
+		}
+		return okAi(res.json);
+	}
+
+	async embed(texts: readonly string[]): Promise<Result<readonly Float32Array[], AiError>> {
+		await this.ensureProbe();
+		if (this.probeState !== 'ok') return errAi(this.unavailable());
+		if (texts.length === 0) return okAi([]);
+		const res = await this.post('/api/embed', { model: this.modelId, input: [...texts] });
+		if (!res.ok) return res;
+		const parsed = embedSchema.safeParse(res.value);
+		if (!parsed.success || parsed.data.embeddings.length !== texts.length) {
+			return errAi({ kind: 'malformed', message: MALFORMED });
+		}
+		const vectors: Float32Array[] = [];
+		for (const embedding of parsed.data.embeddings) {
+			if (!embedding.every((n) => Number.isFinite(n))) {
+				return errAi({ kind: 'malformed', message: MALFORMED });
+			}
+			vectors.push(Float32Array.from(embedding));
+		}
+		return okAi(vectors);
+	}
+
+	async chat(req: TribunalChatRequest): Promise<Result<ChatResult, AiError>> {
+		await this.ensureProbe();
+		if (this.probeState !== 'ok') return errAi(this.unavailable());
+		const res = await this.post('/api/chat', {
+			model: this.modelId,
+			stream: false,
+			messages: [{ role: 'user', content: req.prompt }],
+		});
+		if (!res.ok) return res;
+		const parsed = chatSchema.safeParse(res.value);
+		if (!parsed.success) return errAi({ kind: 'malformed', message: MALFORMED });
+		const result: ChatResult = {
+			text: parsed.data.message.content,
+			model: parsed.data.model ?? this.modelId,
+			...(parsed.data.prompt_eval_count === undefined
+				? {}
+				: { promptTokens: parsed.data.prompt_eval_count }),
+			...(parsed.data.eval_count === undefined ? {} : { completionTokens: parsed.data.eval_count }),
+		};
+		return okAi(result);
+	}
+
+	async decide(_req: System1Request): Promise<Result<System1Decision | null, AiError>> {
+		// The Ollama family has no System-1 surface: abstain, never coerce.
+		return okAi(null);
+	}
+}

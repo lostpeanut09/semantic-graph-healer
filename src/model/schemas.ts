@@ -55,6 +55,26 @@ export const settingsSchema = z.object({
 		// key-wrapping material, NOT the secret D-08/D-10 forbid in plaintext: exposing it only
 		// reduces the fallback to decoration, which the first-use Notice already discloses.
 		fallbackSeed: z.catch(z.nullable(z.string()), null),
+		// Secondary tribunal route (same wire family as the primary): secret
+		// ids only, never values, exactly like `apiKeySecretId` above.
+		secondaryEndpoint: z.catch(z.string(), ''),
+		secondaryModel: z.catch(z.string(), ''),
+		secondaryApiKeySecretId: z.catch(z.string(), ''),
+		// Per-route total budgets in ms; clamped to [3000, 60000] at the
+		// composition site (see ai/port.ts clampBudgetMs).
+		primaryTimeoutMs: z.catch(z.number(), 10000),
+		secondaryTimeoutMs: z.catch(z.number(), 20000),
+		validatorTimeoutMs: z.catch(z.number(), 15000),
+		system1TimeoutMs: z.catch(z.number(), 10000),
+		// Karpathy strict-boundary output filter ([ASSUMED A1], see ai/outputFilter.ts).
+		strictOutputFilterEnabled: z.catch(z.boolean(), true),
+		embeddingRoute: z.catch(z.string(), 'provider'),
+		inPluginEmbeddingsEnabled: z.catch(z.boolean(), false),
+		inPluginEmbeddingsPath: z.catch(z.string(), ''),
+		inPluginModelId: z.catch(z.string(), 'Xenova/all-MiniLM-L6-v2'),
+		system1Enabled: z.catch(z.boolean(), false),
+		system1Endpoint: z.catch(z.string(), 'http://127.0.0.1:8017'),
+		system1Model: z.catch(z.string(), 'rizzo-latest'),
 	}),
 	diagnostics: section({
 		autoRunOnOpen: z.catch(z.boolean(), true),

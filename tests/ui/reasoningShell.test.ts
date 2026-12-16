@@ -9,6 +9,9 @@ import {
 	type RationaleSupplier,
 	type TribunalRationale,
 } from '../../src/ui/graphDetail';
+import { OllamaAdapter } from '../../src/ai/ollamaAdapter';
+import { TribunalService } from '../../src/ai/tribunal';
+import { FakeTransport } from '../ai/fakeTransport';
 
 /**
  * Reasoning shell contract (VIW-04): a pure presentational tab over a nullable
@@ -193,6 +196,74 @@ describe('reasoning shell', () => {
 			models: [{ model: hostile, verdict: 'STABLE', rationale: hostile, confidence: 0.5 }],
 			consensus: hostile,
 		});
+		expect(container.textContent).toContain(hostile);
+		expect(container.querySelector('img')).toBeNull();
+	});
+
+	it('renders the end-to-end verdict through the real TribunalService supplier after warming', async () => {
+		const fake = new FakeTransport();
+		const chat = (model: string): unknown => ({
+			model,
+			message: {
+				role: 'assistant',
+				content: '{"verdict":"STABLE","confidence":0.9,"rationale":"Links look intact"}',
+			},
+			prompt_eval_count: 10,
+			eval_count: 5,
+		});
+		fake.route('primary.test/api/tags', { models: [{ name: 'model-primary' }] });
+		fake.route('secondary.test/api/tags', { models: [{ name: 'model-secondary' }] });
+		fake.route('primary.test/api/chat', chat('model-primary'));
+		fake.route('secondary.test/api/chat', chat('model-secondary'));
+		const service = new TribunalService({
+			primary: new OllamaAdapter({ transport: fake.transport, endpoint: 'http://primary.test', model: 'model-primary' }),
+			secondary: new OllamaAdapter({
+				transport: fake.transport,
+				endpoint: 'http://secondary.test',
+				model: 'model-secondary',
+			}),
+		});
+		const finding = makeFinding({ id: 'finding-e2e' });
+		await service.warmReport([finding]);
+		const rationale = service.rationaleFor(finding.id);
+		expect(rationale?.consensus).toBe('agree');
+		const container = mountShell(finding, rationale);
+		expect(container.textContent).not.toContain(LOCKED);
+		expect(container.querySelector('.sgh-reasoning-verdict')?.textContent).toContain('STABLE');
+		const rows = Array.from(container.querySelectorAll('.sgh-reasoning-model-row'));
+		expect(rows).toHaveLength(2);
+		expect(rows[0]?.textContent).toContain('model-primary');
+		expect(rows[1]?.textContent).toContain('model-secondary');
+		expect(container.querySelector('.sgh-reasoning-consensus')?.textContent).toContain('agree');
+	});
+
+	it('renders hostile model rationale text as inert text through the real supplier', async () => {
+		const hostile = '<img src=x onerror=alert(1)>';
+		const fake = new FakeTransport();
+		const chat = (model: string): unknown => ({
+			model,
+			message: {
+				role: 'assistant',
+				content: `WINNER: [[Home]] | SCORE: 50% | WHY: ${hostile} looks fine`,
+			},
+			prompt_eval_count: 10,
+			eval_count: 5,
+		});
+		fake.route('primary.test/api/tags', { models: [{ name: 'model-primary' }] });
+		fake.route('secondary.test/api/tags', { models: [{ name: 'model-secondary' }] });
+		fake.route('primary.test/api/chat', chat('model-primary'));
+		fake.route('secondary.test/api/chat', chat('model-secondary'));
+		const service = new TribunalService({
+			primary: new OllamaAdapter({ transport: fake.transport, endpoint: 'http://primary.test', model: 'model-primary' }),
+			secondary: new OllamaAdapter({
+				transport: fake.transport,
+				endpoint: 'http://secondary.test',
+				model: 'model-secondary',
+			}),
+		});
+		const finding = makeFinding({ id: 'finding-hostile' });
+		await service.reasonAbout(finding);
+		const container = mountShell(finding, service.rationaleFor(finding.id));
 		expect(container.textContent).toContain(hostile);
 		expect(container.querySelector('img')).toBeNull();
 	});

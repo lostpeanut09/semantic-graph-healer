@@ -5,6 +5,7 @@ import {
 	Plugin,
 	TFile,
 	parseLinktext,
+	requestUrl,
 	type EventRef,
 } from 'obsidian';
 import { MetadataCacheOracle } from './adapters/metadataCacheOracle';
@@ -118,6 +119,10 @@ import {
 	type RepairSummaryFile,
 } from './ui/repairConfirmationModal';
 import { ANALYSIS_WORKER_SOURCE } from './workers/workerSource';
+import { OllamaAdapter } from './ai/ollamaAdapter';
+import { DisabledAiPort, clampBudgetMs, type AiProviderPort, type AiTransport } from './ai/port';
+import { EmbeddingCache, embeddingDbName, openEmbeddingCache } from './ai/embeddingCache';
+import { TribunalService } from './ai/tribunal';
 
 /** The injected surface the dashboard export handler composes over: a vault writer, the folder setting, and one Notice line. */
 export interface DashboardExportDeps {
@@ -206,6 +211,79 @@ export async function runDashboardExport(
 	return result;
 }
 
+/** The settings tuple the AI tribunal composition reads (ids only, never secret values). */
+export interface AiTribunalSettings {
+	provider: string;
+	endpoint: string;
+	model: string;
+	apiKeySecretId: string;
+	secondaryEndpoint: string;
+	secondaryModel: string;
+	secondaryApiKeySecretId: string;
+	primaryTimeoutMs: number;
+	secondaryTimeoutMs: number;
+	strictOutputFilterEnabled: boolean;
+}
+
+/** The two tribunal ports built from settings: secondary is null unless both its leaves are set. */
+export interface TribunalPorts {
+	primary: AiProviderPort;
+	secondary: AiProviderPort | null;
+}
+
+/**
+ * Builds the primary and secondary tribunal ports from their own settings
+ * tuples, in the primary provider's wire family. The secondary is never the
+ * primary instance reused as a fake second opinion: empty secondary leaves
+ * yield `null` and every vote runs the single-answer path. A non-Ollama or
+ * disabled provider yields the inert disabled port (zero transport).
+ */
+export function buildTribunalPorts(
+	settings: AiTribunalSettings,
+	transport: AiTransport,
+	getApiKey: (secretId: string) => Promise<string | null>,
+): TribunalPorts {
+	if (settings.provider !== 'ollama' || settings.endpoint.trim() === '') {
+		return { primary: new DisabledAiPort(), secondary: null };
+	}
+	const primary = new OllamaAdapter({
+		transport,
+		endpoint: settings.endpoint,
+		model: settings.model,
+		apiKeySecretId: settings.apiKeySecretId,
+		getApiKey,
+	});
+	const secondary =
+		settings.secondaryEndpoint.trim() !== '' && settings.secondaryModel.trim() !== ''
+			? new OllamaAdapter({
+					transport,
+					endpoint: settings.secondaryEndpoint,
+					model: settings.secondaryModel,
+					apiKeySecretId: settings.secondaryApiKeySecretId,
+					getApiKey,
+				})
+			: null;
+	return { primary, secondary };
+}
+
+/** Builds the tribunal service with settings-clamped total budgets and the strict-filter toggle. */
+export function buildTribunalService(
+	settings: AiTribunalSettings,
+	transport: AiTransport,
+	getApiKey: (secretId: string) => Promise<string | null>,
+	log?: (message: string) => void,
+): TribunalService {
+	const { primary, secondary } = buildTribunalPorts(settings, transport, getApiKey);
+	return new TribunalService({
+		primary,
+		secondary,
+		primaryTimeoutMs: clampBudgetMs(settings.primaryTimeoutMs, 10000),
+		secondaryTimeoutMs: clampBudgetMs(settings.secondaryTimeoutMs, 20000),
+		strictOutputFilter: settings.strictOutputFilterEnabled,
+		...(log === undefined ? {} : { log }),
+	});
+}
+
 /**
  * Plugin entry point: parses persisted settings at the boundary, wires the keychain, logger,
  * metadata port, capability matrix and settings tab, then starts vault tracking and the
@@ -251,6 +329,23 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 	repairStore: MementoStore | null = null;
 	// Kept so onunload can close the connection after the last write settles.
 	private indexStore: IndexStore | null = null;
+	// The AI tribunal service (advisory only): constructed beside the other
+	// services; its synchronous `rationaleFor` is the Phase 09 supplier read.
+	// Public so lifecycle/wiring guards can observe the construction.
+	tribunalService: TribunalService | null = null;
+	// The device-local embedding cache instance, opened beside the index store.
+	embeddingCache: EmbeddingCache | null = null;
+	// Production transport: Obsidian `requestUrl` with throw:false, once.
+	private readonly aiTransport: AiTransport = async (req) => {
+		const res = await requestUrl({
+			url: req.url,
+			method: req.method,
+			headers: req.headers,
+			body: req.body,
+			throw: false,
+		});
+		return { status: res.status, json: res.json };
+	};
 	private workerModeNotified = false;
 	// The note count captured at pipeline setup: the first published state still has
 	// progress.total 0, so the one-time worker Notice must not read it from there.
@@ -278,6 +373,12 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 		const migrated = await migrateApiKeyToKeychain(this, this.keychain);
 		const healed = await sanitizeApiKeySecretId(this, this.keychain, migrated);
 		this.logger = createPluginLogger(() => this.keychain.registeredIds());
+		// AI tribunal composition: primary/secondary ports from their settings
+		// tuples over the one requestUrl transport; keys resolve per call from
+		// the keychain by secret id (values never enter settings or logs).
+		this.tribunalService = buildTribunalService(this.settings.ai, this.aiTransport, (id) => this.keychain.get(id), (message) =>
+			this.logger.warn(message),
+		);
 		if (migrated) {
 			this.logger.info('Moved a legacy plaintext key into the device credential store');
 		}
@@ -421,6 +522,11 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 		// Close only after the last write settled: a leaked connection would block the
 		// next session's schema upgrade. close() itself waits for in-flight transactions.
 		void flushed.finally(() => this.indexStore?.close()).catch(() => undefined);
+		try {
+			this.embeddingCache?.close();
+		} catch {
+			// A failing cache close must not break the unload hook either.
+		}
 
 		// The same ordering for the repair journal: every queued journal transition
 		// settles first, then the database closes (T-07-17).
@@ -479,6 +585,14 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 				})
 			: null;
 		this.indexStore = store;
+		// The embedding cache opens beside the index store in its own
+		// per-vault database; a user who disabled index persistence keeps the
+		// cache memory-only for the session.
+		this.embeddingCache = this.settings.thresholds.persistIndex
+			? await openEmbeddingCache(embeddingDbName(basePath, Platform.isWin), {
+					log: (message) => this.logger.warn(message),
+				})
+			: EmbeddingCache.memory();
 		const fileCount = this.app.vault.getMarkdownFiles().length;
 		this.workerModeNoteCount = fileCount;
 		this.graphRunner = routeGraphRunner(
@@ -528,6 +642,18 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 			this.reportBus.dispatchEvent(
 				new CustomEvent(DETECTION_REPORT_EVENT, { detail: (event as CustomEvent<DetectionReport>).detail }),
 			);
+		});
+		// Tribunal warming: on each report arrival, fire-and-forget reason
+		// about at most the 20 highest-confidence findings through the
+		// configured ports only. An unconfigured provider warms nothing and
+		// makes zero transport calls; failures are redacted-logged, never thrown.
+		// The service's synchronous rationaleFor is the supplier the dashboard
+		// reasoning view reads (handed through its props by the view seam).
+		this.detectionService.addEventListener(DETECTION_REPORT_EVENT, (event) => {
+			const report = (event as CustomEvent<DetectionReport>).detail;
+			void this.tribunalService
+				?.warmReport(report.findings)
+				.catch(() => this.logger.warn('tribunal warming failed'));
 		});
 		// Vault events mark dirty; the service invalidates the cache after the 500 ms debounce.
 		const vault = this.app.vault;
