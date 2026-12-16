@@ -3,7 +3,7 @@ import type { Finding } from '../../src/core/detection/types';
 import { OllamaAdapter } from '../../src/ai/ollamaAdapter';
 import { DisabledAiPort } from '../../src/ai/port';
 import { TribunalService, consensusFor, runTribunal, type ModelAnswer } from '../../src/ai/tribunal';
-import { buildTribunalPorts, buildTribunalService } from '../../src/main';
+import { buildTribunalPorts, buildTribunalService } from '../../src/ai/providerFactory';
 import { FakeTransport } from './fakeTransport';
 
 /**

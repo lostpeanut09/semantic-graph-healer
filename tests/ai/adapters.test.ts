@@ -2,8 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { OllamaAdapter } from '../../src/ai/ollamaAdapter';
 import { OpenAiAdapter } from '../../src/ai/openAiAdapter';
 import { DisabledAiPort } from '../../src/ai/port';
-import { buildFamilyPort, buildSecondaryPort } from '../../src/ai/providerFactory';
-import { buildTribunalPorts } from '../../src/main';
+import { buildFamilyPort, buildSecondaryPort, buildTribunalPorts } from '../../src/ai/providerFactory';
 import { FakeTransport, loadAiFixture } from './fakeTransport';
 
 /**

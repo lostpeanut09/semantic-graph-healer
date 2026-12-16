@@ -119,8 +119,9 @@ import {
 	type RepairSummaryFile,
 } from './ui/repairConfirmationModal';
 import { ANALYSIS_WORKER_SOURCE } from './workers/workerSource';
-import { clampBudgetMs, type AiProviderPort, type AiTransport } from './ai/port';
-import { buildFamilyPort, buildSecondaryPort } from './ai/providerFactory';
+import { type AiProviderPort, type AiTransport } from './ai/port';
+import { buildEmbedPort, buildTribunalPorts, tribunalServiceFromPorts } from './ai/providerFactory';
+import { productionLoader } from './ai/inPluginEmbeddings';
 import { EmbeddingCache, embeddingDbName, openEmbeddingCache } from './ai/embeddingCache';
 import { TribunalService } from './ai/tribunal';
 
@@ -211,79 +212,6 @@ export async function runDashboardExport(
 	return result;
 }
 
-/** The settings tuple the AI tribunal composition reads (ids only, never secret values). */
-export interface AiTribunalSettings {
-	provider: string;
-	endpoint: string;
-	model: string;
-	apiKeySecretId: string;
-	secondaryEndpoint: string;
-	secondaryModel: string;
-	secondaryApiKeySecretId: string;
-	primaryTimeoutMs: number;
-	secondaryTimeoutMs: number;
-	strictOutputFilterEnabled: boolean;
-}
-
-/** The two tribunal ports built from settings: secondary is null unless both its leaves are set. */
-export interface TribunalPorts {
-	primary: AiProviderPort;
-	secondary: AiProviderPort | null;
-}
-
-/**
- * Builds the primary and secondary tribunal ports from their own settings
- * tuples, in the primary provider's wire family (exactly one family per
- * stored provider; see providerFactory). The secondary is never the primary
- * instance reused as a fake second opinion: empty secondary leaves yield
- * `null` and every vote runs the single-answer path. A disabled provider
- * yields the inert disabled port (zero transport).
- */
-export function buildTribunalPorts(
-	settings: AiTribunalSettings,
-	transport: AiTransport,
-	getApiKey: (secretId: string) => Promise<string | null>,
-): TribunalPorts {
-	const primary = buildFamilyPort(
-		settings.provider,
-		{ endpoint: settings.endpoint, model: settings.model, secretId: settings.apiKeySecretId },
-		transport,
-		getApiKey,
-	);
-	const secondary =
-		settings.endpoint.trim() === ''
-			? null
-			: buildSecondaryPort(
-					settings.provider,
-					{
-						endpoint: settings.secondaryEndpoint,
-						model: settings.secondaryModel,
-						secretId: settings.secondaryApiKeySecretId,
-					},
-					transport,
-					getApiKey,
-				);
-	return { primary, secondary };
-}
-
-/** Builds the tribunal service with settings-clamped total budgets and the strict-filter toggle. */
-export function buildTribunalService(
-	settings: AiTribunalSettings,
-	transport: AiTransport,
-	getApiKey: (secretId: string) => Promise<string | null>,
-	log?: (message: string) => void,
-): TribunalService {
-	const { primary, secondary } = buildTribunalPorts(settings, transport, getApiKey);
-	return new TribunalService({
-		primary,
-		secondary,
-		primaryTimeoutMs: clampBudgetMs(settings.primaryTimeoutMs, 10000),
-		secondaryTimeoutMs: clampBudgetMs(settings.secondaryTimeoutMs, 20000),
-		strictOutputFilter: settings.strictOutputFilterEnabled,
-		...(log === undefined ? {} : { log }),
-	});
-}
-
 /**
  * Plugin entry point: parses persisted settings at the boundary, wires the keychain, logger,
  * metadata port, capability matrix and settings tab, then starts vault tracking and the
@@ -333,6 +261,10 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 	// services; its synchronous `rationaleFor` is the Phase 09 supplier read.
 	// Public so lifecycle/wiring guards can observe the construction.
 	tribunalService: TribunalService | null = null;
+	// The embed port (chat/embed split): the in-plugin adapter exactly when an
+	// in-plugin embedding route is enabled, otherwise the primary family port.
+	// Public so lifecycle/wiring guards can observe the construction.
+	aiEmbedPort: AiProviderPort | null = null;
 	// The device-local embedding cache instance, opened beside the index store.
 	embeddingCache: EmbeddingCache | null = null;
 	// Production transport: Obsidian `requestUrl` with throw:false, once.
@@ -375,8 +307,14 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 		this.logger = createPluginLogger(() => this.keychain.registeredIds());
 		// AI tribunal composition: primary/secondary ports from their settings
 		// tuples over the one requestUrl transport; keys resolve per call from
-		// the keychain by secret id (values never enter settings or logs).
-		this.tribunalService = buildTribunalService(this.settings.ai, this.aiTransport, (id) => this.keychain.get(id), (message) =>
+		// the keychain by secret id (values never enter settings or logs). The
+		// embed port splits at this construction site: enabling an in-plugin
+		// route in settings changes the constructed embed provider at onload.
+		const tribunalPorts = buildTribunalPorts(this.settings.ai, this.aiTransport, (id) =>
+			this.keychain.get(id),
+		);
+		this.aiEmbedPort = buildEmbedPort(this.settings.ai, tribunalPorts.primary, productionLoader);
+		this.tribunalService = tribunalServiceFromPorts(this.settings.ai, tribunalPorts, (message) =>
 			this.logger.warn(message),
 		);
 		if (migrated) {

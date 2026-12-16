@@ -1,0 +1,157 @@
+/**
+ * In-plugin embeddings route: an external-load seam only. The transformers
+ * runtime and model weights are never bundled and never written to disk —
+ * the injected loader dynamically imports the module from the user-owned
+ * folder (path route) or the pinned jsDelivr specifier (CDN route), only
+ * after explicit opt-in, at the first embed request. Disabled by default:
+ * zero import attempts. Any failure degrades to a typed unavailable result
+ * with no retry (the loader runs at most once per adapter instance).
+ */
+import * as z from 'zod/mini';
+import type { Result } from '../model/errors';
+import {
+	errAi,
+	okAi,
+	type AiCapabilities,
+	type AiError,
+	type AiProviderPort,
+	type ChatResult,
+	type System1Decision,
+	type System1Request,
+	type TribunalChatRequest,
+} from './port';
+
+/** Pinned disclosed CDN specifier (exact version; quote verbatim in disclosure copy). */
+export const IN_PLUGIN_CDN_SPECIFIER =
+	'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.web.js';
+
+/** Default in-plugin model id (quantized q8 preference at pipeline creation). */
+export const DEFAULT_IN_PLUGIN_MODEL_ID = 'Xenova/all-MiniLM-L6-v2';
+
+/** Injected module loader: specifier in, loaded module (unknown shape) out. */
+export type InPluginLoader = (specifier: string) => Promise<unknown>;
+
+/** Production loader: dynamic import of the resolved specifier, first use only. */
+export const productionLoader: InPluginLoader = async (specifier) =>
+	// eslint-disable-next-line no-unsanitized/method -- specifier is the user-configured folder or the pinned CDN constant, loaded only after explicit opt-in
+	import(specifier);
+
+/** Collaborators for {@link InPluginEmbeddingsAdapter}. */
+export interface InPluginEmbeddingsDeps {
+	enabled: boolean;
+	route: string;
+	path: string;
+	modelId: string;
+	loader?: InPluginLoader;
+}
+
+const UNAVAILABLE = 'in-plugin unavailable';
+const MALFORMED = 'malformed provider response';
+const vectorSchema = z.array(z.number());
+
+type Extractor = (text: string, options?: unknown) => Promise<unknown>;
+type PipelineFn = (task: string, model: string, options: unknown) => Promise<Extractor>;
+
+/** Reads a flat numeric vector out of an extractor output, or null when wrong-shaped. */
+function extractVector(out: unknown): number[] | null {
+	const raw: unknown =
+		out !== null && typeof out === 'object' && 'data' in out ? out.data : out;
+	const arr: unknown[] | null = Array.isArray(raw)
+		? raw
+		: raw !== null &&
+				typeof raw === 'object' &&
+				typeof (raw as { length?: unknown }).length === 'number'
+			? Array.from(raw as ArrayLike<unknown>)
+			: null;
+	if (arr === null || arr.length === 0) return null;
+	const parsed = vectorSchema.safeParse(arr);
+	if (!parsed.success || !parsed.data.every((n) => Number.isFinite(n))) return null;
+	return parsed.data;
+}
+
+export class InPluginEmbeddingsAdapter implements AiProviderPort {
+	readonly modelId: string;
+	private extractor: Extractor | null = null;
+	private loadFailed = false;
+	private loading: Promise<Extractor | null> | null = null;
+
+	constructor(private readonly deps: InPluginEmbeddingsDeps) {
+		this.modelId = deps.modelId.trim() === '' ? DEFAULT_IN_PLUGIN_MODEL_ID : deps.modelId;
+	}
+
+	/** The module specifier for the enabled route, or null when nothing may load. */
+	private specifier(): string | null {
+		if (!this.deps.enabled) return null;
+		if (this.deps.route === 'in-plugin-cdn') return IN_PLUGIN_CDN_SPECIFIER;
+		if (this.deps.route === 'in-plugin-path') {
+			const path = this.deps.path.trim().replace(/[\\/]+$/, '');
+			return path === '' ? null : `${path}/transformers.js`;
+		}
+		return null;
+	}
+
+	/** Loads the pipeline once (failure memoized); never called while disabled. */
+	private ensureExtractor(): Promise<Extractor | null> {
+		if (this.extractor !== null) return Promise.resolve(this.extractor);
+		if (this.loadFailed) return Promise.resolve(null);
+		if (this.loading !== null) return this.loading;
+		const spec = this.specifier();
+		if (spec === null) return Promise.resolve(null);
+		const loader = this.deps.loader ?? productionLoader;
+		this.loading = (async (): Promise<Extractor | null> => {
+			try {
+				const mod: unknown = await loader(spec);
+				const pipeline = (mod as { pipeline?: unknown } | null)?.pipeline;
+				if (typeof pipeline !== 'function') throw new Error('no pipeline');
+				const extractor = await (pipeline as PipelineFn)('feature-extraction', this.modelId, {
+					dtype: 'q8',
+					quantized: true,
+				});
+				if (typeof extractor !== 'function') throw new Error('no extractor');
+				this.extractor = extractor;
+				return extractor;
+			} catch {
+				this.loadFailed = true;
+				return null;
+			}
+		})();
+		return this.loading;
+	}
+
+	async capabilities(): Promise<AiCapabilities> {
+		if (this.specifier() === null || this.loadFailed) {
+			return { embed: false, chat: false, decide: false, models: [], reason: UNAVAILABLE };
+		}
+		return { embed: true, chat: false, decide: false, models: [this.modelId] };
+	}
+
+	async embed(texts: readonly string[]): Promise<Result<readonly Float32Array[], AiError>> {
+		if (this.specifier() === null) {
+			return errAi({ kind: 'unavailable', reason: UNAVAILABLE });
+		}
+		if (texts.length === 0) return okAi([]);
+		const extractor = await this.ensureExtractor();
+		if (extractor === null) return errAi({ kind: 'unavailable', reason: UNAVAILABLE });
+		const vectors: Float32Array[] = [];
+		for (const text of texts) {
+			let out: unknown;
+			try {
+				out = await extractor(text, { pooling: 'mean', normalize: true });
+			} catch {
+				return errAi({ kind: 'unavailable', reason: UNAVAILABLE });
+			}
+			const vector = extractVector(out);
+			if (vector === null) return errAi({ kind: 'malformed', message: MALFORMED });
+			vectors.push(Float32Array.from(vector));
+		}
+		return okAi(vectors);
+	}
+
+	async chat(_req: TribunalChatRequest): Promise<Result<ChatResult, AiError>> {
+		return errAi({ kind: 'unavailable', reason: UNAVAILABLE });
+	}
+
+	async decide(_req: System1Request): Promise<Result<System1Decision | null, AiError>> {
+		return okAi(null);
+	}
+}

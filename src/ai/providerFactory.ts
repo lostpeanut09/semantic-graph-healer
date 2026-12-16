@@ -4,9 +4,11 @@
  * family). There is no local-to-cloud or cross-family fallback — a failed
  * probe degrades only the selected family (see the threat register).
  */
+import { InPluginEmbeddingsAdapter, type InPluginLoader } from './inPluginEmbeddings';
 import { OllamaAdapter } from './ollamaAdapter';
 import { OpenAiAdapter } from './openAiAdapter';
-import { DisabledAiPort, type AiProviderPort, type AiTransport } from './port';
+import { clampBudgetMs, DisabledAiPort, type AiProviderPort, type AiTransport } from './port';
+import { TribunalService } from './tribunal';
 
 /** One route tuple: endpoint and model plus a secret *id* (never a value). */
 export interface ProviderRoute {
@@ -52,4 +54,118 @@ export function buildSecondaryPort(
 	if (route.endpoint.trim() === '' || route.model.trim() === '') return null;
 	const port = buildFamilyPort(provider, route, transport, getApiKey);
 	return port instanceof DisabledAiPort ? null : port;
+}
+
+/** The embedding-route settings leaves the embed-port split reads. */
+export interface EmbedRouteSettings {
+	embeddingRoute: string;
+	inPluginEmbeddingsEnabled: boolean;
+	inPluginEmbeddingsPath: string;
+	inPluginModelId: string;
+}
+
+/**
+ * The embed/chat split: the embed port is the in-plugin adapter exactly when
+ * an in-plugin route is enabled, otherwise the family port itself (the chat
+ * port is always the family port). Selection runs at composition (onload).
+ */
+export function buildEmbedPort(
+	settings: EmbedRouteSettings,
+	familyPort: AiProviderPort,
+	loader?: InPluginLoader,
+): AiProviderPort {
+	const route = settings.embeddingRoute;
+	if (
+		settings.inPluginEmbeddingsEnabled &&
+		(route === 'in-plugin-path' || route === 'in-plugin-cdn')
+	) {
+		return new InPluginEmbeddingsAdapter({
+			enabled: true,
+			route,
+			path: settings.inPluginEmbeddingsPath,
+			// Empty falls back to the default model inside the adapter.
+			modelId: settings.inPluginModelId,
+			...(loader === undefined ? {} : { loader }),
+		});
+	}
+	return familyPort;
+}
+
+/** The settings tuple the AI tribunal composition reads (ids only, never secret values). */
+export interface AiTribunalSettings {
+	provider: string;
+	endpoint: string;
+	model: string;
+	apiKeySecretId: string;
+	secondaryEndpoint: string;
+	secondaryModel: string;
+	secondaryApiKeySecretId: string;
+	primaryTimeoutMs: number;
+	secondaryTimeoutMs: number;
+	strictOutputFilterEnabled: boolean;
+}
+
+/** The two tribunal ports built from settings: secondary is null unless both its leaves are set. */
+export interface TribunalPorts {
+	primary: AiProviderPort;
+	secondary: AiProviderPort | null;
+}
+
+/**
+ * Builds the primary and secondary tribunal ports from their own settings
+ * tuples, in the primary provider's wire family (exactly one family per
+ * stored provider). The secondary is never the primary instance reused as a
+ * fake second opinion: empty secondary leaves yield `null`.
+ */
+export function buildTribunalPorts(
+	settings: AiTribunalSettings,
+	transport: AiTransport,
+	getApiKey: GetApiKey,
+): TribunalPorts {
+	const primary = buildFamilyPort(
+		settings.provider,
+		{ endpoint: settings.endpoint, model: settings.model, secretId: settings.apiKeySecretId },
+		transport,
+		getApiKey,
+	);
+	const secondary =
+		settings.endpoint.trim() === ''
+			? null
+			: buildSecondaryPort(
+					settings.provider,
+					{
+						endpoint: settings.secondaryEndpoint,
+						model: settings.secondaryModel,
+						secretId: settings.secondaryApiKeySecretId,
+					},
+					transport,
+					getApiKey,
+				);
+	return { primary, secondary };
+}
+
+/** Wraps built ports in the tribunal service with settings-clamped total budgets. */
+export function tribunalServiceFromPorts(
+	settings: AiTribunalSettings,
+	ports: TribunalPorts,
+	log?: (message: string) => void,
+): TribunalService {
+	return new TribunalService({
+		primary: ports.primary,
+		secondary: ports.secondary,
+		primaryTimeoutMs: clampBudgetMs(settings.primaryTimeoutMs, 10000),
+		secondaryTimeoutMs: clampBudgetMs(settings.secondaryTimeoutMs, 20000),
+		strictOutputFilter: settings.strictOutputFilterEnabled,
+		...(log === undefined ? {} : { log }),
+	});
+}
+
+/** Builds the tribunal service with settings-clamped total budgets and the strict-filter toggle. */
+export function buildTribunalService(
+	settings: AiTribunalSettings,
+	transport: AiTransport,
+	getApiKey: GetApiKey,
+	log?: (message: string) => void,
+): TribunalService {
+	return tribunalServiceFromPorts(settings, buildTribunalPorts(settings, transport, getApiKey), log);
 }
