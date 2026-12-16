@@ -128,7 +128,7 @@ import { buildEmbedPort, buildTribunalPorts, tribunalServiceFromPorts } from './
 import { productionLoader } from './ai/inPluginEmbeddings';
 import { EmbeddingCache, embeddingDbName, openEmbeddingCache } from './ai/embeddingCache';
 import { TribunalService } from './ai/tribunal';
-import { excerptFor, type ExcerptReader } from './ai/contentAware';
+import { buildContextText, excerptFor, type ExcerptReader } from './ai/contentAware';
 import {
 	buildSemanticSuggestionsService,
 	type SemanticSuggestionsService,
@@ -279,11 +279,12 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 	// Public so lifecycle/wiring guards can observe the construction.
 	aiPrimaryPort: AiProviderPort | null = null;
 	// The optional System-1 (Jev-compatible) decide port: constructed exactly
-	// when the System-1 toggle is on, otherwise null. Advisory only — no
-	// scoring, tribunal, or validator caller consumes it this phase, and its
-	// uncalibrated probabilities can never flip a gate (the deterministic
-	// fallback is `decideAdvisory` returning null). Public so lifecycle and
-	// wiring guards can observe the construction.
+	// when the System-1 toggle is on, otherwise null. Advisory only — a
+	// labeled seam for later automation wiring: no scoring, tribunal, or
+	// validator caller consumes it this phase, and its uncalibrated
+	// probabilities can never flip a gate (the deterministic fallback is
+	// `decideAdvisory` returning null). Public so lifecycle and wiring
+	// guards can observe the construction.
 	system1Port: System1Adapter | null = null;
 	// The device-local embedding cache instance, opened beside the index store.
 	embeddingCache: EmbeddingCache | null = null;
@@ -1144,9 +1145,33 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 			return;
 		}
 		try {
-			await this.tribunalService?.reasonAbout(finding);
+			// The vote carries the finding's first-note context (name +
+			// headings + bounded excerpt) - the content-aware text the
+			// tribunal prompt was built to judge, not explanation alone.
+			const contextText = await this.contextTextFor(finding);
+			await this.tribunalService?.reasonAbout(finding, contextText);
 		} catch {
 			this.logger.warn('tribunal re-reason failed');
+		}
+	}
+
+	/**
+	 * Tribunal context text for one finding: its first note's facts plus a
+	 * scoped, bounded, secret-redacted excerpt. Any unavailable leg
+	 * degrades to facts-only text, and total absence to undefined (the
+	 * explanation-only prompt) - never a throw across the seam.
+	 */
+	private async contextTextFor(finding: Finding): Promise<string | undefined> {
+		const path = finding.notes[0];
+		if (path === undefined) return undefined;
+		try {
+			const factsResult = this.metadataSource?.factsForPath(path);
+			const facts = factsResult?.ok ? factsResult.value : undefined;
+			const excerpt = await excerptFor(this.excerptReader(), path);
+			const text = buildContextText(facts, excerpt.kind === 'ok' ? excerpt.text : '');
+			return text === '' ? undefined : text;
+		} catch {
+			return undefined;
 		}
 	}
 

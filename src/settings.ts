@@ -404,7 +404,7 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 						// stripped from data.json on load and the row always renders. The live
 						// "Install X to enable Y" wording is the CapabilityMatrix.gate() Notice.
 						name: 'Optional dependencies',
-						desc: 'Datacore, Breadcrumbs, Smart Connections, ExcaliBrain: optional diagnostics extensions; core never requires them.',
+						desc: 'Datacore, Breadcrumbs, Smart Connections, ExcaliBrain: optional diagnostics extensions; core never requires them. Smart Connections similarity is detection-only this release (its readiness probe reports state; no similarity import is consumed yet).',
 					},
 					{
 						// D-09 / 1.13.2: the declarative secret control renders no input in Obsidian 1.15.1,
@@ -529,6 +529,10 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 						// always regardless of the System-1 toggle state above.
 						name: 'System-1 calibration',
 						desc: SYSTEM1_UNCALIBRATED_WARNING,
+					},
+					{
+						name: 'System-1 status',
+						desc: 'Reserved for later automation wiring: enabling System-1 builds the advisory route, but no scoring consumer reads its decisions yet.',
 					},
 					{
 						name: 'System-1 endpoint',

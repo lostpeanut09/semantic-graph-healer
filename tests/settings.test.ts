@@ -1051,6 +1051,19 @@ describe('AI & privacy page completion (semantic layer close-out)', () => {
 		}
 	});
 
+	it('labels the unconsumed seams honestly (System-1 status row, detection-only Smart Connections)', () => {
+		const { tab } = makeTab({ ai: {}, diagnostics: {}, thresholds: {} });
+		const items = aiPageItems(tab);
+		const status = items.find((item) => 'name' in item && item.name === 'System-1 status');
+		expect(status).toBeDefined();
+		expect(status && 'control' in status).toBe(false);
+		const statusDesc = status && 'desc' in status && typeof status.desc === 'string' ? status.desc : '';
+		expect(statusDesc).toContain('no scoring consumer reads');
+		const deps = items.find((item) => 'name' in item && item.name === 'Optional dependencies');
+		const depsDesc = deps && 'desc' in deps && typeof deps.desc === 'string' ? deps.desc : '';
+		expect(depsDesc).toContain('detection-only');
+	});
+
 	it('round-trips every new control through the merge cycle and re-reads identically', async () => {
 		const { plugin, tab } = makeTab({ ai: {}, diagnostics: {}, thresholds: {} });
 		await tab.setControlValue('ai-secondary-endpoint', 'http://secondary:1234');
