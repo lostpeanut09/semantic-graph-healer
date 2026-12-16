@@ -297,7 +297,64 @@ describe('CapabilityMatrix', () => {
 			expect(matrix.hasSmartSimilarity()).toBe(false);
 		});
 
-		it('completes evaluate() when plugin surface getters throw', () => {
+		it('still reaches api-ready via the window fallback when the env source is unloaded', () => {
+		const globals = globalThis as unknown as Record<string, unknown>;
+		const previous = globals['smart_env'];
+		globals['smart_env'] = {
+			loaded: true,
+			smart_sources: { embeddings: { top_k: async () => [] } },
+		};
+		try {
+			const app = createConfiguredApp();
+			pluginsOf(app).registerPlugin__(
+				'smart-connections',
+				installed('smart-connections', {
+					api: {},
+					env: { loaded: false, smart_sources: { embeddings: { top_k: async () => [] } } },
+				}),
+			);
+			const matrix = new CapabilityMatrix(app);
+			matrix.evaluate();
+			expect(matrix.stateOf('smart-connections')).toBe('api-ready');
+			expect(matrix.hasSmartSimilarity()).toBe(true);
+		} finally {
+			if (previous === undefined) delete globals['smart_env'];
+			else globals['smart_env'] = previous;
+		}
+	});
+
+	it('completes evaluate() without a window global (non-window realm)', () => {
+		const globals = globalThis as unknown as Record<string, unknown>;
+		const previousWindow = globals['window'];
+		const previousSmartEnv = globals['smart_env'];
+		delete globals['smart_env'];
+		try {
+			delete globals['window'];
+		} catch {
+			// Non-configurable in this realm: the assertion below still holds
+			// through the plugin-surface path when window cannot be removed.
+		}
+		try {
+			const app = createConfiguredApp();
+			pluginsOf(app).registerPlugin__(
+				'smart-connections',
+				installed('smart-connections', {
+					api: {},
+					env: { smart_sources: { embeddings: { top_k: async () => [] } } },
+				}),
+			);
+			const matrix = new CapabilityMatrix(app);
+			expect(() => matrix.evaluate()).not.toThrow();
+			expect(matrix.stateOf('smart-connections')).toBe('api-ready');
+		} finally {
+			if ('window' in globals === false && previousWindow !== undefined) {
+				globals['window'] = previousWindow;
+			}
+			if (previousSmartEnv !== undefined) globals['smart_env'] = previousSmartEnv;
+		}
+	});
+
+	it('completes evaluate() when plugin surface getters throw', () => {
 			const app = createConfiguredApp();
 			const hostile: Record<string, unknown> = {
 				manifest: { id: 'smart-connections', name: 'smart-connections', version: '1.0.0' },

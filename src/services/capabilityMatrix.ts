@@ -101,34 +101,40 @@ function hasCallableSimilarity(container: unknown): boolean {
 /**
  * The Smart Connections deep probe (detect-only): readiness requires a
  * reachable `smart_sources` surface via a known structural path — the
- * plugin's `env`, `main`, `instance`, or direct surface, or the window
- * `smart_env` surface — plus a callable similarity function on it. A
- * present-but-`false` loaded flag blocks; an absent one is tolerated. Every
- * access is containment-guarded, so any miss, skew, or hostile getter reads
- * as unavailable and can never throw out of startup evaluation.
+ * plugin's `env`, `main`, `instance`, or direct surface, or the global
+ * `smart_env` surface — plus a callable similarity function on it.
+ * Readiness is evaluated PER SOURCE GROUP: an unloaded (`loaded:false`)
+ * group is skipped, but never vetoes a different group that qualifies
+ * (the window fallback must still count when `env` is not ready); an
+ * absent loaded flag is tolerated. The global is read via `globalThis`
+ * inside the guarded helper, so a non-window realm (worker/test manifold
+ * without jsdom globals) cannot leak a ReferenceError out of the probe.
+ * Every access is containment-guarded, so any miss, skew, or hostile
+ * getter reads as unavailable and can never throw out of startup
+ * evaluation.
  */
 function probeSmartSimilarity(plugin: unknown): boolean {
 	const env = safeGet(plugin, 'env');
 	const main = safeGet(plugin, 'main');
 	const instance = safeGet(plugin, 'instance');
-	const windowSmartEnv = safeGet(window, 'smart_env');
+	const windowSmartEnv = safeGet(globalThis, 'smart_env');
 
-	if (safeGet(env, 'loaded') === false) return false;
-
-	const sources: unknown[] = [
-		safeGet(env, 'smart_sources'),
-		safeGet(main, 'smart_sources'),
-		safeGet(plugin, 'smart_sources'),
-		safeGet(instance, 'smart_sources'),
-		safeGet(windowSmartEnv, 'smart_sources'),
-		windowSmartEnv,
-	].filter(isReachable);
-	if (sources.length === 0) return false;
-	for (const source of sources) {
-		if (safeGet(source, 'loaded') === false) return false;
+	const groups: Array<{ root: unknown; candidates: unknown[] }> = [
+		{ root: env, candidates: [safeGet(env, 'smart_sources'), env] },
+		{ root: main, candidates: [safeGet(main, 'smart_sources'), main] },
+		{ root: plugin, candidates: [safeGet(plugin, 'smart_sources'), plugin] },
+		{ root: instance, candidates: [safeGet(instance, 'smart_sources'), instance] },
+		{ root: windowSmartEnv, candidates: [safeGet(windowSmartEnv, 'smart_sources'), windowSmartEnv] },
+	];
+	for (const group of groups) {
+		if (safeGet(group.root, 'loaded') === false) continue;
+		for (const candidate of group.candidates) {
+			if (!isReachable(candidate)) continue;
+			if (safeGet(candidate, 'loaded') === false) continue;
+			if (hasCallableSimilarity(candidate)) return true;
+		}
 	}
-	if (sources.some(hasCallableSimilarity)) return true;
-	return hasCallableSimilarity(env) || hasCallableSimilarity(main);
+	return false;
 }
 
 function label(id: string): string {
