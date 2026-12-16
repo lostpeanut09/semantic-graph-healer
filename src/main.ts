@@ -121,6 +121,7 @@ import {
 } from './ui/repairConfirmationModal';
 import { ANALYSIS_WORKER_SOURCE } from './workers/workerSource';
 import { DisabledAiPort, type AiProviderPort, type AiTransport } from './ai/port';
+import { buildSystem1Port, type System1Adapter } from './ai/system1Adapter';
 import { buildAiValidators } from './ai/validators';
 import { buildEmbedPort, buildTribunalPorts, tribunalServiceFromPorts } from './ai/providerFactory';
 import { productionLoader } from './ai/inPluginEmbeddings';
@@ -276,6 +277,13 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 	// composition builds, handed to the repair validators at registration.
 	// Public so lifecycle/wiring guards can observe the construction.
 	aiPrimaryPort: AiProviderPort | null = null;
+	// The optional System-1 (Jev-compatible) decide port: constructed exactly
+	// when the System-1 toggle is on, otherwise null. Advisory only — no
+	// scoring, tribunal, or validator caller consumes it this phase, and its
+	// uncalibrated probabilities can never flip a gate (the deterministic
+	// fallback is `decideAdvisory` returning null). Public so lifecycle and
+	// wiring guards can observe the construction.
+	system1Port: System1Adapter | null = null;
 	// The device-local embedding cache instance, opened beside the index store.
 	embeddingCache: EmbeddingCache | null = null;
 	// The semantic-suggestions service (proximity + cross-thematic): built only
@@ -330,6 +338,9 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 			this.keychain.get(id),
 		);
 		this.aiPrimaryPort = tribunalPorts.primary;
+		this.system1Port = buildSystem1Port(this.settings.ai, this.aiTransport, (id) =>
+			this.keychain.get(id),
+		);
 		this.aiEmbedPort = buildEmbedPort(this.settings.ai, tribunalPorts.primary, productionLoader);
 		this.tribunalService = tribunalServiceFromPorts(this.settings.ai, tribunalPorts, (message) =>
 			this.logger.warn(message),
