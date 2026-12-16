@@ -35,6 +35,11 @@ const chatSchema = z.object({
 	),
 });
 
+/**
+ * OpenAI-compatible wire-family port (`/v1/models` probe, `/v1/embeddings`,
+ * `/v1/chat/completions`) over the Ollama family's transport/probe/auth
+ * discipline, with index-exact embedding alignment at the boundary.
+ */
 export class OpenAiAdapter extends OllamaAdapter implements AiProviderPort {
 	constructor(deps: OpenAiAdapterDeps) {
 		super(deps);

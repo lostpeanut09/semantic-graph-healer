@@ -120,6 +120,12 @@ function extractVector(out: unknown): number[] | null {
 	return parsed.data;
 }
 
+/**
+ * In-plugin embeddings port: loads the external transformers runtime on
+ * first embed (user path or SHA-256-verified CDN), then embeds locally.
+ * Disabled routes attempt zero loads; load failure is memoized typed
+ * unavailable, never a retry storm.
+ */
 export class InPluginEmbeddingsAdapter implements AiProviderPort {
 	readonly modelId: string;
 	private extractor: Extractor | null = null;

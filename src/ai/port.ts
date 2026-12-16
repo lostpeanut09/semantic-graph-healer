@@ -96,8 +96,9 @@ export interface AiProviderPort {
 	decide(req: System1Request): Promise<Result<System1Decision | null, AiError>>;
 }
 
-/** Pinned per-route budget bounds (ms) applied from settings at composition. */
+/** Pinned per-route budget floor (ms) applied from settings at composition. */
 export const MIN_TIMEOUT_MS = 3000;
+/** Pinned per-route budget ceiling (ms) applied from settings at composition. */
 export const MAX_TIMEOUT_MS = 60000;
 
 /** Clamps a settings timeout into [3000, 60000]; non-finite values take the fallback. */

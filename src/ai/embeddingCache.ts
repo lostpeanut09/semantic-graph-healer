@@ -21,12 +21,18 @@ import {
 	type AiProviderPort,
 } from './port';
 
+/** Per-vault embeddings database name prefix (identity hash appended). */
 export const EMBEDDINGS_DB_PREFIX = 'sgh-embeddings::';
+/** IndexedDB schema version of the embeddings store. */
 export const EMBEDDING_SCHEMA_VERSION = 1;
+/** Hard entry cap for the embedding cache (oldest-updatedAt evicted first). */
 export const EMBEDDING_CACHE_MAX_ENTRIES = 50000;
+/** Soft byte cap for the embedding cache (~200 MB of rows). */
 export const EMBEDDING_CACHE_MAX_BYTES = 200 * 1024 * 1024;
+/** Blocked-open race budget (ms) before degrading to memory-only. */
 export const EMBEDDING_OPEN_TIMEOUT_MS = 5000;
 
+/** Cache persistence status: IndexedDB-backed, memory-only fallback, or disabled after a storage failure. */
 export type EmbeddingCacheStatus = 'active' | 'disabled' | 'memory';
 
 /** One persisted embedding row: plain number[] so the boundary schema stays Zod-friendly. */
@@ -38,6 +44,7 @@ export const embeddingRowSchema = z.object({
 	vector: z.array(z.number()),
 	updatedAt: z.number(),
 });
+/** One persisted embedding row (inferred from {@link embeddingRowSchema}). */
 export type EmbeddingRow = z.infer<typeof embeddingRowSchema>;
 
 interface EmbeddingDb extends DBSchema {

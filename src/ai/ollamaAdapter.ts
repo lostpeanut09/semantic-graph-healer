@@ -48,6 +48,11 @@ export interface OllamaAdapterDeps {
 const UNAVAILABLE_REASON = 'unavailable: provider request failed';
 const MALFORMED = 'malformed provider response';
 
+/**
+ * Ollama wire-family port (`/api/tags` probe, `/api/embed`, `/api/chat`):
+ * probe-gated, Zod-parsed at the boundary, typed failures only, and
+ * authorization resolved per call from the injected keychain dep.
+ */
 export class OllamaAdapter implements AiProviderPort {
 	readonly modelId: string;
 	protected readonly endpoint: string;

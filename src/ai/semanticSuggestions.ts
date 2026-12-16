@@ -107,6 +107,13 @@ export function buildSemanticSuggestionsService(
 	return new SemanticSuggestionsService(deps);
 }
 
+/**
+ * Anchored semantic discovery (AIS-07/AIS-08): proximity over hub/community/
+ * folder anchors and cross-thematic community pairing over centroids, both
+ * cache-first and budget-bounded, mapping onto existing suggestion kinds
+ * for the shared review/apply seam. Degraded legs yield typed empty
+ * reasons, never throws and never all-pairs fallbacks.
+ */
 export class SemanticSuggestionsService {
 	/** Typed reason for the last empty proximity result (null when it found candidates). */
 	lastProximityEmptyReason: SemanticEmptyReason | null = null;

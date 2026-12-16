@@ -111,11 +111,8 @@ export function sanitizeFrontmatter(raw: unknown): FrontmatterFacts {
 	return { scalars, multiValueKeys };
 }
 
-/**
- * Strips leading '#', drops empties, dedupes case-sensitively, sorts by code unit and
- * enforces the tag caps: a pathological tag list never crosses the worker boundary
- * unbounded (IN-07).
- */
+const SECRET_ASSIGNMENT_PATTERN = /(api[-_]?key|token|secret|password)(\s*[:=]\s*)\S+/gi;
+
 /**
  * Secret-assignment redaction for free text crossing toward a provider: an
  * `api-key`/`token`/`secret`/`password` assignment value (after `:` or `=`)
@@ -123,8 +120,6 @@ export function sanitizeFrontmatter(raw: unknown): FrontmatterFacts {
  * {@link sanitizeFrontmatter}. Ordinary prose mentioning those words without
  * an assignment is untouched.
  */
-const SECRET_ASSIGNMENT_PATTERN = /(api[-_]?key|token|secret|password)(\s*[:=]\s*)\S+/gi;
-
 export function redactSecretAssignments(text: string): string {
 	return text.replace(SECRET_ASSIGNMENT_PATTERN, '$1$2[redacted]');
 }
@@ -160,6 +155,11 @@ export function normalizeHeadings(raw: readonly HeadingEntryLike[]): string[] {
 	return headings;
 }
 
+/**
+ * Normalizes raw tags: strips leading '#', drops empties, dedupes
+ * case-sensitively, sorts by code unit and enforces the tag caps, so a
+ * pathological tag list never crosses the worker boundary unbounded (IN-07).
+ */
 export function normalizeTags(raw: readonly string[]): string[] {
 	const tags = new Set<string>();
 	for (const tag of raw) {
