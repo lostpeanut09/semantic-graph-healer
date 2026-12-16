@@ -165,6 +165,16 @@ describe('OllamaAdapter degraded probe', () => {
 		expect(workRequests).toHaveLength(0);
 	});
 
+	it('a malformed chat body maps to a typed malformed error, never a throw', async () => {
+		const fake = new FakeTransport();
+		fake.route('/api/tags', { models: [{ name: 'test-model' }] });
+		fake.route('/api/chat', { bogus: true });
+		const adapter = makeAdapter(fake);
+		const result = await adapter.chat({ prompt: 'x' });
+		expect(result.ok).toBe(false);
+		if (!result.ok) expect(result.error.kind).toBe('malformed');
+	});
+
 	it('a malformed probe payload reports the malformed reason, never a throw', async () => {
 		const fake = new FakeTransport();
 		fake.route('/api/tags', { models: [{ name: 42 }] });

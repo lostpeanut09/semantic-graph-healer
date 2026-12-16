@@ -3,7 +3,7 @@ import type { Finding } from '../../src/core/detection/types';
 import { OllamaAdapter } from '../../src/ai/ollamaAdapter';
 import { DisabledAiPort } from '../../src/ai/port';
 import { TribunalService, consensusFor, runTribunal, type ModelAnswer } from '../../src/ai/tribunal';
-import { buildTribunalPorts } from '../../src/main';
+import { buildTribunalPorts, buildTribunalService } from '../../src/main';
 import { FakeTransport } from './fakeTransport';
 
 /**
@@ -209,6 +209,65 @@ describe('main.ts composition factory (secondary construction)', () => {
 		const service = new TribunalService({ primary, secondary });
 		const rationale = await service.reasonAbout(makeFinding());
 		expect(rationale?.consensus).toBe('SINGLE_VERIFIED');
+		const hosts = new Set(fake.requests.map((r) => new URL(r.url).host));
+		expect(hosts).toEqual(new Set(['primary.test']));
+	});
+
+	it('a disabled provider makes zero transport calls through the service and warming, rationale stays null', async () => {
+		const fake = new FakeTransport();
+		const service = buildTribunalService(
+			{
+				provider: 'disabled',
+				endpoint: 'http://primary.test',
+				model: 'model-primary',
+				apiKeySecretId: '',
+				secondaryEndpoint: 'http://secondary.test',
+				secondaryModel: 'model-secondary',
+				secondaryApiKeySecretId: '',
+				primaryTimeoutMs: 10_000,
+				secondaryTimeoutMs: 20_000,
+				strictOutputFilterEnabled: true,
+			},
+			fake.transport,
+			async () => null,
+		);
+		const finding = makeFinding();
+		await expect(service.reasonAbout(finding)).resolves.toBeNull();
+		expect(service.rationaleFor(finding.id)).toBeNull();
+		await service.warmReport([finding]);
+		expect(service.rationaleFor(finding.id)).toBeNull();
+		expect(fake.requests).toHaveLength(0);
+	});
+
+	it('a malformed provider body yields UNCERTAIN from the tribunal with no exception escaping', async () => {
+		const fake = new FakeTransport();
+		fake.route('primary.test/api/tags', { models: [{ name: 'model-primary' }] });
+		fake.route('primary.test/api/chat', { bogus: true });
+		const primary = new OllamaAdapter({
+			transport: fake.transport,
+			endpoint: 'http://primary.test',
+			model: 'model-primary',
+		});
+		const service = new TribunalService({ primary, secondary: null });
+		const rationale = await service.reasonAbout(makeFinding());
+		expect(rationale?.verdict).toBe('UNCERTAIN');
+		expect(rationale?.consensus).toBe('none');
+		expect(service.rationaleFor('finding-1')?.verdict).toBe('UNCERTAIN');
+	});
+
+	it('secondary null plus primary failure yields UNCERTAIN and touches only the primary endpoint', async () => {
+		const fake = new FakeTransport();
+		fake.route('primary.test/api/tags', { models: [{ name: 'model-primary' }] });
+		// No chat route: the primary attempt fails at the transport.
+		const primary = new OllamaAdapter({
+			transport: fake.transport,
+			endpoint: 'http://primary.test',
+			model: 'model-primary',
+		});
+		const service = new TribunalService({ primary, secondary: null });
+		const rationale = await service.reasonAbout(makeFinding());
+		expect(rationale?.verdict).toBe('UNCERTAIN');
+		expect(rationale?.consensus).toBe('none');
 		const hosts = new Set(fake.requests.map((r) => new URL(r.url).host));
 		expect(hosts).toEqual(new Set(['primary.test']));
 	});
