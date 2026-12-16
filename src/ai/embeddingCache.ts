@@ -9,9 +9,10 @@
  */
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import * as z from 'zod/mini';
-import { fnv1aHex } from '../model/hash';
+import { fnv1aHex, vaultIdentity } from '../model/hash';
+import { raceOpenTimeout } from '../infra/openTimeout';
 import type { Result } from '../model/errors';
-import { errAi, okAi, type AiError, type AiProviderPort } from './port';
+import { DISABLED_REASON, errAi, okAi, type AiError, type AiProviderPort } from './port';
 
 export const EMBEDDINGS_DB_PREFIX = 'sgh-embeddings::';
 export const EMBEDDING_SCHEMA_VERSION = 1;
@@ -42,18 +43,12 @@ interface EmbeddingDb extends DBSchema {
 
 /** The per-vault embeddings database name (same identity folding as the index store). */
 export function embeddingDbName(basePath: string, isWindows: boolean): string {
-	const normalized = basePath.replace(/\\/g, '/').replace(/\/+$/, '');
-	const identity = isWindows ? normalized.toLowerCase() : normalized;
-	return EMBEDDINGS_DB_PREFIX + fnv1aHex(identity);
+	return EMBEDDINGS_DB_PREFIX + fnv1aHex(vaultIdentity(basePath, isWindows));
 }
 
 /** The exact cache key for one text under one model. */
 export function embeddingKey(modelId: string, text: string): string {
 	return `${modelId}:${fnv1aHex(text)}`;
-}
-
-function contentHashOf(text: string): string {
-	return fnv1aHex(text);
 }
 
 function rowBytes(row: EmbeddingRow): number {
@@ -212,12 +207,12 @@ export class EmbeddingCache {
 		}
 		if (raw === undefined || raw === null) return null;
 		const parsed = embeddingRowSchema.safeParse(raw);
-		if (!parsed.success || parsed.data.key !== key || parsed.data.vector.length !== parsed.data.dims) {
-			this.log?.('embedding cache: dropping corrupt row');
-			await this.store.delete(key).catch(() => undefined);
-			return null;
-		}
-		if (expectedDims !== undefined && parsed.data.dims !== expectedDims) {
+		const corrupt =
+			!parsed.success || parsed.data.key !== key || parsed.data.vector.length !== parsed.data.dims;
+		const dimsMismatch =
+			parsed.success && expectedDims !== undefined && parsed.data.dims !== expectedDims;
+		if (corrupt || dimsMismatch) {
+			if (corrupt) this.log?.('cache: dropping corrupt row');
 			await this.store.delete(key).catch(() => undefined);
 			return null;
 		}
@@ -231,7 +226,7 @@ export class EmbeddingCache {
 		const row: EmbeddingRow = {
 			key: embeddingKey(modelId, text),
 			modelId,
-			contentHash: contentHashOf(text),
+			contentHash: fnv1aHex(text),
 			dims: vector.length,
 			vector: [...vector],
 			updatedAt: this.now(),
@@ -240,7 +235,7 @@ export class EmbeddingCache {
 			await this.store.put(row);
 		} catch {
 			this.statusValue = 'disabled';
-			this.log?.('embedding cache disabled after a storage failure');
+			this.log?.('embedding cache disabled (storage failure)');
 			return;
 		}
 		try {
@@ -254,7 +249,7 @@ export class EmbeddingCache {
 			}
 		} catch {
 			// Eviction trouble must not break the caller either.
-			this.log?.('embedding cache: eviction failed');
+			this.log?.('cache: eviction failed');
 		}
 	}
 
@@ -268,7 +263,7 @@ export class EmbeddingCache {
 		texts: readonly string[],
 	): Promise<Result<readonly Float32Array[], AiError>> {
 		const modelId = port.modelId;
-		if (modelId === '') return errAi({ kind: 'unavailable', reason: 'provider disabled' });
+		if (modelId === '') return errAi({ kind: 'unavailable', reason: DISABLED_REASON });
 		const results: (Float32Array | null)[] = texts.map(() => null);
 		let expectedDims: number | undefined;
 		let misses: { index: number; text: string }[] = [];
@@ -354,26 +349,17 @@ export async function openEmbeddingCache(
 				}
 			},
 			blocked() {
-				log?.('embedding cache upgrade blocked by another connection');
+				log?.('embedding cache upgrade blocked');
 			},
 		});
-		let timer: number | undefined;
-		const timeout = new Promise<null>((resolve) => {
-			timer = window.setTimeout(() => resolve(null), timeoutMs);
-		});
-		try {
-			db = await Promise.race([opening, timeout]);
-		} finally {
-			if (timer !== undefined) window.clearTimeout(timer);
-		}
+		db = await raceOpenTimeout(opening, timeoutMs);
 		if (db === null) {
-			log?.('embedding cache open timed out: continuing memory-only');
-			opening.then((late) => late.close()).catch(() => undefined);
+			log?.('embedding cache open timed out; memory-only');
 			return EmbeddingCache.memory({ log, ...cacheOptions });
 		}
 		return new EmbeddingCache(new IndexedDbEmbeddingStore(db), { log, ...cacheOptions });
 	} catch {
-		log?.('embedding cache unavailable: continuing memory-only');
+		log?.('embedding cache unavailable; memory-only');
 		return EmbeddingCache.memory({ log, ...cacheOptions });
 	}
 }

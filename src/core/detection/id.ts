@@ -3,12 +3,9 @@
  * whole detection core: locale-dependent ordering is a ban, not a style choice
  * (05-RESEARCH Pitfall 2).
  */
-import { fnv1aHex } from '../../model/hash';
+import { compareCodeUnits, fnv1aHex } from '../../model/hash';
 
-/** Total order by UTF-16 code unit; the only comparator the detection core may use. */
-export function compareCodeUnits(a: string, b: string): number {
-	return a < b ? -1 : a > b ? 1 : 0;
-}
+export { compareCodeUnits };
 
 /**
  * Stable finding id: FNV-1a over detector id, discriminator and the sorted note

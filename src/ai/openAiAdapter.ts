@@ -60,13 +60,8 @@ export class OpenAiAdapter extends OllamaAdapter implements AiProviderPort {
 			return errAi({ kind: 'malformed', message: MALFORMED });
 		}
 		const sorted = [...parsed.data.data].sort((a, b) => a.index - b.index);
-		const vectors: Float32Array[] = [];
-		for (const entry of sorted) {
-			if (!entry.embedding.every((n) => Number.isFinite(n))) {
-				return errAi({ kind: 'malformed', message: MALFORMED });
-			}
-			vectors.push(Float32Array.from(entry.embedding));
-		}
+		const vectors = this.toVectors(sorted.map((entry) => entry.embedding));
+		if (vectors === null) return errAi({ kind: 'malformed', message: MALFORMED });
 		return okAi(vectors);
 	}
 

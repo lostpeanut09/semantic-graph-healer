@@ -7,6 +7,7 @@
  * spans 0..1 before the fixed 0.35/0.35/0.30 weights apply, and a flat column
  * normalizes to zeros instead of dividing by a zero range (T-06-16).
  */
+import { finiteOrZero } from '../detection/constants';
 import { DEFAULT_ANALYSIS_CONSTANTS } from './constants';
 import { rankCandidates, type Candidate, type RankingLookup } from './ranking';
 
@@ -24,11 +25,6 @@ export interface PredictionWeights {
 	readonly jaccard: number;
 	readonly adamicAdar: number;
 	readonly resourceAllocation: number;
-}
-
-/** Hostile input is not a score: a non-finite number coerces to 0. */
-function finiteOrZero(value: number): number {
-	return Number.isFinite(value) ? value : 0;
 }
 
 /**

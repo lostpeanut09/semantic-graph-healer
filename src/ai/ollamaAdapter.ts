@@ -133,6 +133,16 @@ export class OllamaAdapter implements AiProviderPort {
 		return { embed: true, chat: true, decide: false, models: [...this.probeModels] };
 	}
 
+	/** Converts wire vectors to typed arrays, or null when any value is non-finite. */
+	protected toVectors(embeddings: readonly (readonly number[])[]): Float32Array[] | null {
+		const vectors: Float32Array[] = [];
+		for (const embedding of embeddings) {
+			if (!embedding.every((n) => Number.isFinite(n))) return null;
+			vectors.push(Float32Array.from(embedding));
+		}
+		return vectors;
+	}
+
 	protected async post(path: string, body: unknown): Promise<Result<unknown, AiError>> {
 		let res: Awaited<ReturnType<AiTransport>>;
 		try {
@@ -161,13 +171,8 @@ export class OllamaAdapter implements AiProviderPort {
 		if (!parsed.success || parsed.data.embeddings.length !== texts.length) {
 			return errAi({ kind: 'malformed', message: MALFORMED });
 		}
-		const vectors: Float32Array[] = [];
-		for (const embedding of parsed.data.embeddings) {
-			if (!embedding.every((n) => Number.isFinite(n))) {
-				return errAi({ kind: 'malformed', message: MALFORMED });
-			}
-			vectors.push(Float32Array.from(embedding));
-		}
+		const vectors = this.toVectors(parsed.data.embeddings);
+		if (vectors === null) return errAi({ kind: 'malformed', message: MALFORMED });
 		return okAi(vectors);
 	}
 

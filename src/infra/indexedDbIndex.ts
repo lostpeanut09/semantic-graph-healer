@@ -6,8 +6,9 @@
  */
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import * as z from 'zod/mini';
-import { fnv1aHex } from '../model/hash';
+import { fnv1aHex, vaultIdentity } from '../model/hash';
 import { typedEdgeSchema } from '../model/schemas';
+import { raceOpenTimeout } from './openTimeout';
 
 export { fnv1aHex };
 
@@ -54,9 +55,7 @@ export interface HealerDb extends DBSchema {
  * two spellings of one vault path cannot open two databases (or read each other's index).
  */
 export function vaultDbName(basePath: string, isWindows: boolean): string {
-	const normalized = basePath.replace(/\\/g, '/').replace(/\/+$/, '');
-	const identity = isWindows ? normalized.toLowerCase() : normalized;
-	return INDEX_DB_PREFIX + fnv1aHex(identity);
+	return INDEX_DB_PREFIX + fnv1aHex(vaultIdentity(basePath, isWindows));
 }
 
 /** Classifies the storage-full error specifically, never a broad catch (T-04-09). */
@@ -142,7 +141,7 @@ export class IndexedDbIndex implements IndexStore {
 			// Quota exhaustion must stay visible (T-04-09): disable persistence, then rethrow.
 			if (isQuotaError(error)) {
 				this.statusValue = 'disabled';
-				this.log?.('IndexedDB quota exhausted: persistence disabled for this session');
+				this.log?.('IndexedDB quota exhausted: persistence disabled');
 			}
 			throw error;
 		}
@@ -246,7 +245,7 @@ export async function openIndexDb(
 				void transaction.objectStore('meta').put(null, 'analyzedAt');
 			},
 			blocked() {
-				log?.('IndexedDB upgrade blocked by another connection');
+				log?.('IndexedDB upgrade blocked');
 			},
 			blocking() {
 				db?.close();
@@ -257,19 +256,9 @@ export async function openIndexDb(
 		});
 		// A blocked upgrade can leave the open pending forever (another window holds the
 		// old connection): race a timeout and degrade to memory instead of stalling setup.
-		let timer: number | undefined;
-		const timeout = new Promise<null>((resolve) => {
-			timer = window.setTimeout(() => resolve(null), timeoutMs);
-		});
-		try {
-			db = await Promise.race([opening, timeout]);
-		} finally {
-			window.clearTimeout(timer);
-		}
+		db = await raceOpenTimeout(opening, timeoutMs);
 		if (db === null) {
 			log?.('IndexedDB open timed out: continuing without persistence');
-			// If the open completes after the timeout, close it: nobody else owns it.
-			opening.then((late) => late.close()).catch(() => undefined);
 			return null;
 		}
 		index = new IndexedDbIndex(db, log);

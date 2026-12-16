@@ -8,7 +8,8 @@
  * before its first write, so a crash is always classifiable on the next start.
  */
 import { openDB, type DBSchema, type IDBPDatabase, type IDBPTransaction } from 'idb';
-import { fnv1aHex } from '../model/hash';
+import { fnv1aHex, vaultIdentity } from '../model/hash';
+import { raceOpenTimeout } from './openTimeout';
 import {
 	MEMENTO_SCHEMA_VERSION,
 	mementoBatchSchema,
@@ -45,9 +46,7 @@ export interface RepairDb extends DBSchema {
  * `vaultDbName`, under the repair namespace).
  */
 export function repairDbName(basePath: string, isWindows: boolean): string {
-	const normalized = basePath.replace(/\\/g, '/').replace(/\/+$/, '');
-	const identity = isWindows ? normalized.toLowerCase() : normalized;
-	return REPAIR_DB_PREFIX + fnv1aHex(identity);
+	return REPAIR_DB_PREFIX + fnv1aHex(vaultIdentity(basePath, isWindows));
 }
 
 /** Why a memento write failed after the store did everything it could. */
@@ -287,7 +286,7 @@ export class MementoStore implements MementoPort {
 
 	private reportDropped(batchId: string): void {
 		this.droppedIds.push(batchId);
-		this.log?.(`repair memento ${batchId} failed validation and was dropped`);
+		this.log?.(`repair memento ${batchId} invalid; dropped`);
 	}
 
 	/** Opens the write-ahead transaction: strict durability when the runtime accepts it. */
@@ -321,7 +320,7 @@ export class MementoStore implements MementoPort {
 		void done.catch(() => undefined);
 		const raw = await transaction.store.get(batchId);
 		if (raw === undefined) {
-			this.log?.(`repair memento ${batchId} is no longer persisted; the transition is session-only`);
+			this.log?.(`repair memento ${batchId} no longer persisted (session-only)`);
 		} else {
 			const record = this.parseBatch(raw);
 			if (record === null) {
@@ -407,7 +406,7 @@ export async function openRepairDb(
 					for (const existing of Array.from(database.objectStoreNames)) {
 						database.deleteObjectStore(existing);
 					}
-					options.log?.('repair memento schema changed: the device-local history was dropped');
+					options.log?.('repair memento schema changed: history dropped');
 				}
 				if (!database.objectStoreNames.contains('meta')) {
 					database.createObjectStore('meta');
@@ -420,7 +419,7 @@ export async function openRepairDb(
 				void transaction.objectStore('meta').put(version, META_SCHEMA_VERSION);
 			},
 			blocked() {
-				options.log?.('repair memento upgrade blocked by another connection');
+				options.log?.('repair memento upgrade blocked');
 			},
 			blocking() {
 				db?.close();
@@ -431,19 +430,9 @@ export async function openRepairDb(
 		});
 		// A blocked upgrade can leave the open pending forever: race a timeout and
 		// continue without a durable journal instead of stalling the plugin.
-		let timer: number | undefined;
-		const timeout = new Promise<null>((resolve) => {
-			timer = window.setTimeout(() => resolve(null), timeoutMs);
-		});
-		try {
-			db = await Promise.race([opening, timeout]);
-		} finally {
-			window.clearTimeout(timer);
-		}
+		db = await raceOpenTimeout(opening, timeoutMs);
 		if (db === null) {
-			options.log?.('repair memento open timed out: continuing without a durable journal');
-			// If the open completes after the timeout, close it: nobody else owns it.
-			opening.then((late) => late.close()).catch(() => undefined);
+			options.log?.('repair memento open timed out: no durable journal');
 			return null;
 		}
 		store = new MementoStore(db, options);

@@ -132,20 +132,23 @@ export async function raceWithTimeout<T>(
 	}
 }
 
+/** Shared typed reason for the unconfigured route (also read by the embedding cache). */
+export const DISABLED_REASON = 'provider disabled';
+
 /** The unconfigured route: every capability false, zero transport, never throws. */
 export class DisabledAiPort implements AiProviderPort {
 	readonly modelId = '';
 
 	async capabilities(): Promise<AiCapabilities> {
-		return { embed: false, chat: false, decide: false, models: [], reason: 'provider disabled' };
+		return { embed: false, chat: false, decide: false, models: [], reason: DISABLED_REASON };
 	}
 
 	async embed(_texts: readonly string[]): Promise<Result<readonly Float32Array[], AiError>> {
-		return errAi({ kind: 'unavailable', reason: 'provider disabled' });
+		return errAi({ kind: 'unavailable', reason: DISABLED_REASON });
 	}
 
 	async chat(_req: TribunalChatRequest): Promise<Result<ChatResult, AiError>> {
-		return errAi({ kind: 'unavailable', reason: 'provider disabled' });
+		return errAi({ kind: 'unavailable', reason: DISABLED_REASON });
 	}
 
 	async decide(_req: System1Request): Promise<Result<System1Decision | null, AiError>> {

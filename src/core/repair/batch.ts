@@ -17,6 +17,7 @@
  * every contributing item with reason `batch-file-conflict` - never silently
  * dropped, never reported applied (OQ-2 pinned).
  */
+import { finiteOrZero } from '../detection/constants';
 import { compareCodeUnits } from '../detection/id';
 import type { Finding, Suggestion, SuggestionKind } from '../detection/types';
 import { mergeEdges, type TypedEdge } from '../../model/graph';
@@ -165,10 +166,6 @@ export function normalizeBatchInput(input: BatchItemInput | Suggestion): BatchIt
 
 function formatConfidence(value: number): string {
 	return Number.isFinite(value) ? value.toFixed(2) : '0.00';
-}
-
-function finiteOrZero(value: number | undefined): number {
-	return value !== undefined && Number.isFinite(value) ? value : 0;
 }
 
 interface EdgePair {

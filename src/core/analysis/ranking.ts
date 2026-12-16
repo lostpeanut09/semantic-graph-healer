@@ -3,7 +3,7 @@
  * component lookups and an injected weights object (the vector-weighted
  * variant), clamped at the boundary and ordered deterministically.
  */
-import { clamp01, round3 } from '../detection/constants';
+import { clamp01, finiteOrZero, round3 } from '../detection/constants';
 import { compareCodeUnits } from '../detection/id';
 import type { NoteFacts } from '../../model/noteFacts';
 
@@ -37,11 +37,6 @@ export const DEFAULT_HTR_WEIGHTS: HtrWeights = Object.freeze({
 	folderDepth: 0.2,
 	centrality: 0.3,
 });
-
-/** Hostile input is not a score: a non-finite number coerces to 0. */
-function finiteOrZero(value: number): number {
-	return Number.isFinite(value) ? value : 0;
-}
 
 /**
  * Scores every candidate with HTR and returns one deterministic order:

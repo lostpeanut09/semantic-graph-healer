@@ -5,6 +5,7 @@
  * boundary, not a formatting helper: it yields a bounded, prototype-free,
  * secret-redacted record that is safe to clone across the worker boundary.
  */
+import { compareCodeUnits } from './hash';
 
 /** Allow-listed frontmatter summary: multi-value keys plus scalar values. */
 export interface FrontmatterFacts {
@@ -53,9 +54,6 @@ const SECRET_KEY_PATTERN = /api[-_]?key|token|secret|password/i;
 export function isSecretShapedKey(key: string): boolean {
 	return SECRET_KEY_PATTERN.test(key);
 }
-
-/** Locale-independent ordering, matching the detection core's comparator. */
-const compareCodeUnits = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
 const isPrimitive = (value: unknown): value is string | number | boolean =>
 	typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';

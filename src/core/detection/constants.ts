@@ -98,6 +98,11 @@ export const DEFAULT_CONSTANTS: DetectionConstants = Object.freeze({
 	factLimits: Object.freeze({ maxKeys: 100, maxValuesPerKey: 20, maxStringLength: 200, maxTags: 100 }),
 });
 
+/** Hostile input is not a score: a missing or non-finite number coerces to 0. */
+export function finiteOrZero(value: number | undefined): number {
+	return value !== undefined && Number.isFinite(value) ? value : 0;
+}
+
 /** Clamps a number into 0..1. */
 export function clamp01(value: number): number {
 	return Math.min(1, Math.max(0, value));
