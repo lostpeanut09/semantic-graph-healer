@@ -371,9 +371,9 @@ function finiteOr(value: number, fallback: number): number {
  * change and local-only repair never blocks. Each validator's budget obeys
  * the coordinator rule `max(validatorTimeoutMs, primaryTimeoutMs + 5000)`:
  * the runner's race must outlast a healthy chat answer or every verdict
- * would spuriously time out. Pure and re-callable; production evaluates it
- * once at service construction (re-registration on settings change is
- * later automation territory, never silently assumed live).
+ * would spuriously time out. Pure and re-callable; production re-evaluates
+ * it on every AI-composition rebuild (the live registry array in main), so
+ * registration follows the current settings within the session.
  */
 export function buildAiValidators(
 	settings: AiValidatorSettings,

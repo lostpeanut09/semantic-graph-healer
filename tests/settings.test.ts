@@ -283,6 +283,16 @@ describe('control persistence (WR-06, WR-07)', () => {
 		expect(persisted.ai.model).toBe('m2');
 	});
 
+	it('rebuilds the AI composition after an AI control save, and only then', async () => {
+		const { plugin, tab } = makeTab({ ai: { enabled: true }, diagnostics: {}, thresholds: {} });
+		const rebuild = vi.fn();
+		(plugin as unknown as { rebuildAiComposition?: () => void }).rebuildAiComposition = rebuild;
+		await tab.setControlValue('ai-enabled', false);
+		expect(rebuild).toHaveBeenCalledTimes(1);
+		await tab.setControlValue('worker-threshold', 3000);
+		expect(rebuild).toHaveBeenCalledTimes(1);
+	});
+
 	it('does not rewrite data.json for an unhandled control key', async () => {
 		const { plugin, tab } = makeTab({ ai: {}, diagnostics: {}, thresholds: {} });
 		const save = vi.spyOn(plugin, 'saveData');

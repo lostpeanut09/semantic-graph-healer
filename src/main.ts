@@ -83,6 +83,7 @@ import {
 	RepairService,
 	SessionHistory,
 	type BatchProgressDetail,
+	type RepairValidator,
 } from './services/repairService';
 import { RefreshScheduler } from './services/refreshScheduler';
 import type { BatchItemInput } from './core/repair/batch';
@@ -291,6 +292,11 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 	// commands resolve to their not-configured Notice. Public so lifecycle and
 	// wiring guards can observe the construction; the Phase 12 automation seam.
 	semanticSuggestions: SemanticSuggestionsService | null = null;
+	// Live AI validator registry: this one array instance is handed to the
+	// repair service at construction, so a composition rebuild swaps its
+	// contents in place and the next review/batch sees the new validators
+	// (and a disabled AI route sees none) without reconstructing the service.
+	readonly aiValidators: RepairValidator[] = [];
 	// Production transport: Obsidian `requestUrl` with throw:false, once.
 	private readonly aiTransport: AiTransport = async (req) => {
 		const res = await requestUrl({
@@ -317,23 +323,16 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 	// the dashboard button invokes its callback through the same flow.
 	private applyAllCommand: ReturnType<typeof buildApplyAllCommand> | null = null;
 
-	override async onload() {
-		this.settings = await this.readSettings();
-		this.keychain = new KeychainService(this.app, {
-			read: () => this.settings,
-			write: (next) => {
-				this.settings = next;
-				return this.saveData(next);
-			},
-		});
-		const migrated = await migrateApiKeyToKeychain(this, this.keychain);
-		const healed = await sanitizeApiKeySecretId(this, this.keychain, migrated);
-		this.logger = createPluginLogger(() => this.keychain.registeredIds());
-		// AI tribunal composition: primary/secondary ports from their settings
-		// tuples over the one requestUrl transport; keys resolve per call from
-		// the keychain by secret id (values never enter settings or logs). The
-		// embed port splits at this construction site: enabling an in-plugin
-		// route in settings changes the constructed embed provider at onload.
+	/**
+	 * Builds (or rebuilds) the whole AI composition from the live settings:
+	 * tribunal ports + service, embed split, System-1 port, semantic service,
+	 * and the live validator registry. Called once at onload and again after
+	 * every AI-settings save (the settings tab invokes {@link rebuildAiComposition}),
+	 * so endpoint/model/key/timeout/kill-switch changes - including the
+	 * privacy profile - apply this session, never only after a reload. The
+	 * fresh tribunal service also drops the previous route's rationale cache.
+	 */
+	rebuildAiComposition(): void {
 		const tribunalPorts = buildTribunalPorts(this.settings.ai, this.aiTransport, (id) =>
 			this.keychain.get(id),
 		);
@@ -347,13 +346,14 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 		this.tribunalService = tribunalServiceFromPorts(this.settings.ai, tribunalPorts, (message) =>
 			this.logger.warn(message),
 		);
-		// Semantic-anchor production binding (late-bound pieces): the embed port
-		// is the split built above, facts read through the metadata source built
-		// just below (the closure runs at reason time, after assignment), and
-		// the embedding cache attaches in setupIndexPipeline once it opens.
-		// Warming and Re-reason both flow through reasonAbout, so both gain the gate.
+		// Semantic-anchor production binding: the split embed port, facts over
+		// the metadata source (the closure runs at reason time), and the
+		// embedding cache once opened. Warming and Re-reason both flow through
+		// reasonAbout, so both gain the gate. The kill-switch backstop reads
+		// live settings at every call site regardless of this construction.
 		this.tribunalService?.attachSemanticAnchor({
 			...(this.aiEmbedPort === null ? {} : { embedPort: this.aiEmbedPort }),
+			...(this.embeddingCache === null ? {} : { embeddingCache: this.embeddingCache }),
 			factsFor: (path) => {
 				const facts = this.metadataSource.factsForPath(path);
 				return facts.ok ? facts.value : undefined;
@@ -370,7 +370,7 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 				? null
 				: buildSemanticSuggestionsService({
 						port: this.aiEmbedPort,
-						cache: null,
+						cache: this.embeddingCache,
 						factsByPath: (path) => {
 							const facts = this.metadataSource.factsForPath(path);
 							return facts.ok ? facts.value : undefined;
@@ -385,6 +385,28 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 							return analyzed.ok ? analyzed.value : null;
 						},
 					});
+		// Validators register only for a chat-capable enabled route; the live
+		// array swap above is what makes that decision re-evaluable mid-session.
+		const validators = buildAiValidators(this.settings.ai, () => this.aiPrimaryPort ?? new DisabledAiPort());
+		this.aiValidators.splice(0, this.aiValidators.length, ...validators);
+	}
+
+	override async onload() {
+		this.settings = await this.readSettings();
+		this.keychain = new KeychainService(this.app, {
+			read: () => this.settings,
+			write: (next) => {
+				this.settings = next;
+				return this.saveData(next);
+			},
+		});
+		const migrated = await migrateApiKeyToKeychain(this, this.keychain);
+		const healed = await sanitizeApiKeySecretId(this, this.keychain, migrated);
+		this.logger = createPluginLogger(() => this.keychain.registeredIds());
+		// AI composition from the onload settings snapshot; every later
+		// AI-settings save rebuilds it through rebuildAiComposition (see the
+		// settings tab hook), so changes apply this session.
+		this.rebuildAiComposition();
 		if (migrated) {
 			this.logger.info('Moved a legacy plaintext key into the device credential store');
 		}
@@ -766,14 +788,15 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 			now: () => Date.now(),
 			log: (message) => this.logger.debug(message),
 		});
-		// AI branch/tag validators register only when a chat-capable provider
-		// is configured - evaluated here, at construction from the live onload
-		// settings (re-registration on settings change is later automation
-		// territory). Unconfigured registers nothing: repair stays local-only
-		// and never blocks on AI; configured-but-failing rejects fail-closed.
+		// AI branch/tag validators live in the shared aiValidators array: it
+		// holds branch/tag validators exactly when an enabled chat-capable
+		// provider is configured, and rebuildAiComposition swaps its contents
+		// on every AI-settings save. Unconfigured registers nothing: repair
+		// stays local-only and never blocks on AI; configured-but-failing
+		// rejects fail-closed.
 		this.repairService = new RepairService({
 			executor,
-			plannerValidators: buildAiValidators(this.settings.ai, () => this.aiPrimaryPort ?? new DisabledAiPort()),
+			plannerValidators: this.aiValidators,
 			planner: (suggestion, deps) => {
 				// Tag settings are read at plan time through the supplier the
 				// service forwards, so a settings change applies to the next plan
@@ -1230,7 +1253,12 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 	private onboardingPersistDeps(): OnboardingPersistDeps {
 		const deps = this as unknown as SettingsProfileDeps;
 		return {
-			finish: (profile, folder, markCompleted) => applyOnboardingFinish(deps, profile, folder, markCompleted),
+			finish: async (profile, folder, markCompleted) => {
+				await applyOnboardingFinish(deps, profile, folder, markCompleted);
+				// A preset chosen in the wizard (privacy/balanced flips the AI
+				// kill-switch) applies to the live composition immediately.
+				this.rebuildAiComposition();
+			},
 			completeOnboarding: () => markOnboardingCompleted(deps, true),
 		};
 	}

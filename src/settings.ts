@@ -39,6 +39,19 @@ export interface SettingsProfileDeps {
 	saveData(data: unknown): Promise<void>;
 }
 
+/**
+ * Invokes the plugin's live AI-recomposition hook when the host provides
+ * one. The read is guarded: strict plugin test doubles throw on unmocked
+ * property access, and the seam is simply absent there.
+ */
+function rebuildAiCompositionNow(plugin: Plugin): void {
+	try {
+		(plugin as Plugin & { rebuildAiComposition?: () => void }).rebuildAiComposition?.();
+	} catch {
+		// No live composition seam on this host double - nothing to rebuild.
+	}
+}
+
 /** The three preset identities {@link applySettingsProfile} accepts (manual `custom` is not a preset). */
 export type SettingsProfilePreset = 'balanced' | 'privacy' | 'performance';
 
@@ -888,6 +901,8 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 				}
 				// Choosing a preset applies it atomically (one load-merge-save-parse cycle).
 				await applySettingsProfile(this.plugin as unknown as SettingsProfileDeps, profileId);
+				// Presets flip AI leaves (privacy/balanced kill-switch): rebuild now.
+				rebuildAiCompositionNow(this.plugin);
 				return;
 			}
 			case 'export-folder':
@@ -911,5 +926,11 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 			patches.push({ section: 'profile', values: { active: 'custom', overrides } });
 		}
 		await persistSectionPatches(this.plugin as unknown as SettingsProfileDeps, patches, next);
+		// AI leaves feed the live composition (ports, tribunal, validators,
+		// embed split, System-1): rebuild it now so a save - above all the
+		// kill-switch off - takes effect this session, not at next reload.
+		if (key.startsWith('ai-')) {
+			rebuildAiCompositionNow(this.plugin);
+		}
 	}
 }
