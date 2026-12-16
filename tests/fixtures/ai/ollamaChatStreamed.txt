@@ -1,0 +1,2 @@
+{"model":"gemma4","message":{"role":"assistant","content":"WINNER: [[Home]] | "},"done":false}
+{"model":"gemma4","message":{"role":"assistant","content":"SCORE: 82% | WHY: streamed chunk"},"done":true,"done_reason":"stop","total_duration":34567890,"prompt_eval_count":128,"eval_count":37}

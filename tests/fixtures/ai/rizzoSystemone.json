@@ -1,0 +1,31 @@
+{
+  "model": "rizzo-latest",
+  "status": "ok",
+  "answers": {
+    "is_bridge": {
+      "type": "noul",
+      "noul": 0.82
+    },
+    "triage": {
+      "type": "choice",
+      "choice": "review",
+      "probabilities": {
+        "review": 0.7,
+        "ignore": 0.2,
+        "defer": 0.1
+      },
+      "confidence": 0.7
+    },
+    "urgency": {
+      "type": "score",
+      "score": "high",
+      "legend": ["low", "medium", "high"],
+      "probabilities": {
+        "low": 0.1,
+        "medium": 0.2,
+        "high": 0.7
+      },
+      "confidence": 0.7
+    }
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "model": "rizzo-latest",
+  "status": "insufficient_evidence",
+  "answers": {
+    "is_bridge": {
+      "type": "noul",
+      "status": "insufficient_evidence"
+    },
+    "triage": {
+      "type": "choice",
+      "status": "insufficient_evidence"
+    },
+    "urgency": {
+      "type": "score",
+      "status": "insufficient_evidence"
+    }
+  }
+}

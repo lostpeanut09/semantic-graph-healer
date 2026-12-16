@@ -1,0 +1,13 @@
+{
+  "model": "gemma4",
+  "message": {
+    "role": "assistant",
+    "content": "WINNER: [[Home]] | SCORE: 82% | WHY: The link is consistent with the hierarchy and both notes share the same parent topic.\nRUNNERUP: [[Index]]"
+  },
+  "done": true,
+  "done_reason": "stop",
+  "total_duration": 34567890,
+  "load_duration": 4567890,
+  "prompt_eval_count": 128,
+  "eval_count": 37
+}

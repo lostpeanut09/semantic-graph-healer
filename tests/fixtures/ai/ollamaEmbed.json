@@ -1,0 +1,10 @@
+{
+  "model": "nomic-embed-text",
+  "embeddings": [
+    [0.0112, -0.0234, 0.0451, 0.0087],
+    [-0.0156, 0.0312, -0.0066, 0.0198]
+  ],
+  "total_duration": 12345678,
+  "load_duration": 2345678,
+  "prompt_eval_count": 42
+}

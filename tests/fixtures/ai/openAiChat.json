@@ -1,0 +1,21 @@
+{
+  "id": "chatcmpl-fixture-001",
+  "object": "chat.completion",
+  "created": 1765891200,
+  "model": "gpt-fixture",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "WINNER: [[Home]] | SCORE: 82% | WHY: The link is consistent with the hierarchy and both notes share the same parent topic.\nRUNNERUP: [[Index]]"
+      },
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 128,
+    "completion_tokens": 37,
+    "total_tokens": 165
+  }
+}
