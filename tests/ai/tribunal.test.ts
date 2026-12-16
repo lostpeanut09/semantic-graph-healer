@@ -332,6 +332,81 @@ function textReply(text: string, model: string): ChatReply {
 	return async () => okAi({ text, model });
 }
 
+describe('warmReport caching, dedup and bounds', () => {
+	it('a second warm pass over unchanged findings makes zero new chat requests', async () => {
+		const primary = stubPort('m-p', textReply(STABLE_JSON, 'm-p'));
+		const secondary = stubPort('m-s', textReply(STABLE_JSON, 'm-s'));
+		const service = new TribunalService({ primary, secondary });
+		const finding = makeFinding();
+		await service.warmReport([finding]);
+		expect(primary.chatCalls).toBe(1);
+		expect(secondary.chatCalls).toBe(1);
+		await service.warmReport([finding]);
+		expect(primary.chatCalls).toBe(1);
+		expect(secondary.chatCalls).toBe(1);
+		// Re-reason semantics stay unconditional: reasonAbout always re-votes.
+		await service.reasonAbout(finding);
+		expect(primary.chatCalls).toBe(2);
+		expect(secondary.chatCalls).toBe(2);
+	});
+
+	it('concurrent votes for one finding share a single in-flight vote', async () => {
+		const pending: Array<(result: Awaited<ReturnType<ChatReply>>) => void> = [];
+		const reply: ChatReply = () =>
+			new Promise((resolve) => {
+				pending.push(resolve);
+			});
+		const primary = stubPort('m-p', reply);
+		const service = new TribunalService({ primary, secondary: null });
+		const finding = makeFinding();
+		const first = service.reasonAbout(finding);
+		const second = service.reasonAbout(finding);
+		await vi.waitFor(() => expect(primary.chatCalls).toBe(1));
+		for (const resolve of pending.splice(0)) resolve(okAi({ text: STABLE_JSON, model: 'm-p' }));
+		const [a, b] = await Promise.all([first, second]);
+		expect(a?.verdict).toBe('STABLE');
+		expect(b).toEqual(a);
+		expect(primary.chatCalls).toBe(1);
+	});
+
+	it('bounds warm concurrency and drops an overlapping warm pass', async () => {
+		let active = 0;
+		let maxActive = 0;
+		const gates: Array<() => void> = [];
+		const gated: ChatReply = async () => {
+			active += 1;
+			maxActive = Math.max(maxActive, active);
+			await new Promise<void>((resolve) => {
+				gates.push(resolve);
+			});
+			active -= 1;
+			return okAi({ text: STABLE_JSON, model: 'm' });
+		};
+		const primary = stubPort('m-p', gated);
+		const secondary = stubPort('m-s', gated);
+		const service = new TribunalService({ primary, secondary });
+		const findings = Array.from({ length: 8 }, (_, i) =>
+			makeFinding({ id: `finding-${i}`, confidence: 0.9 - i * 0.01 }),
+		);
+		const first = service.warmReport(findings);
+		// An overlapping pass is dropped, not queued behind the running one.
+		await service.warmReport(findings);
+		let settled = false;
+		void first.then(() => {
+			settled = true;
+		});
+		// Release every armed gate in rounds until the first pass settles.
+		for (let round = 0; round < 50 && !settled; round += 1) {
+			await vi.waitFor(() => expect(gates.length).toBeGreaterThan(0));
+			for (const release of gates.splice(0)) release();
+			await new Promise((resolve) => window.setTimeout(resolve, 0));
+		}
+		await first;
+		// Four findings per chunk times two models is the concurrency ceiling.
+		expect(maxActive).toBeLessThanOrEqual(8);
+	});
+});
+
 describe('tribunal completion (10-04 Task 2)', () => {
 	it('resolves a hung secondary at exactly its 20000 ms total budget, frees the slot, and a second vote proceeds', async () => {
 		vi.useFakeTimers();

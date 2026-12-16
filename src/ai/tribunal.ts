@@ -60,6 +60,8 @@ const DEFAULT_PRIMARY_TIMEOUT_MS = 10000;
 const DEFAULT_SECONDARY_TIMEOUT_MS = 20000;
 const CACHE_MAX_ENTRIES = 200;
 const WARM_LIMIT = 20;
+/** Findings voted concurrently per warm chunk (each still races both models). */
+const WARM_CHUNK_SIZE = 4;
 
 /**
  * Pure consensus over the two answers (either may be absent). Confidence is
@@ -224,6 +226,10 @@ export class TribunalService {
 	/** Bounded rationale cache keyed finding + prompt hash + both model ids. */
 	readonly cache = new Map<string, TribunalRationale>();
 	private readonly latestKeyByFinding = new Map<string, string>();
+	/** In-flight votes by finding id, shared by warming and Re-reason (one vote per finding at a time). */
+	private readonly inFlight = new Map<string, Promise<TribunalRationale | null>>();
+	/** True while a warm pass runs; overlapping passes are dropped, never queued. */
+	private warmRunning = false;
 	/** Late-bound anchor deps (composition order: cache/facts may land after construction). */
 	private attachedAnchor: SemanticAnchorDeps = {};
 
@@ -322,13 +328,23 @@ export class TribunalService {
 	 * past the bound. Re-insertion moves the key to newest, so eviction order
 	 * is least-recently-stored, never first-seen insertion order.
 	 */
+	/** The cache key a rationale for this finding/context would be stored under. */
+	private storeKeyFor(finding: Finding, contextText: string | undefined): string {
+		const promptHash = fnv1aHex(buildTribunalPrompt(finding, contextText));
+		return `${finding.id}:${promptHash}:${this.deps.primary.modelId}:${this.deps.secondary?.modelId ?? ''}`;
+	}
+
+	/** Whether the cache already holds the rationale this finding would store now. */
+	private hasCurrentRationale(finding: Finding): boolean {
+		return this.cache.has(this.storeKeyFor(finding, undefined));
+	}
+
 	private storeRationale(
 		finding: Finding,
 		contextText: string | undefined,
 		rationale: TribunalRationale,
 	): void {
-		const promptHash = fnv1aHex(buildTribunalPrompt(finding, contextText));
-		const key = `${finding.id}:${promptHash}:${this.deps.primary.modelId}:${this.deps.secondary?.modelId ?? ''}`;
+		const key = this.storeKeyFor(finding, contextText);
 		this.cache.delete(key);
 		this.cache.set(key, rationale);
 		this.latestKeyByFinding.set(finding.id, key);
@@ -342,7 +358,24 @@ export class TribunalService {
 		}
 	}
 
+	/**
+	 * Forces a fresh vote for one finding (Re-reason semantics). A vote
+	 * already in flight for the same finding - from warming or an earlier
+	 * click - is shared instead of duplicated: two callers, one request set.
+	 */
 	async reasonAbout(finding: Finding, contextText?: string): Promise<TribunalRationale | null> {
+		const existing = this.inFlight.get(finding.id);
+		if (existing !== undefined) return existing;
+		const vote = this.vote(finding, contextText);
+		this.inFlight.set(finding.id, vote);
+		try {
+			return await vote;
+		} finally {
+			if (this.inFlight.get(finding.id) === vote) this.inFlight.delete(finding.id);
+		}
+	}
+
+	private async vote(finding: Finding, contextText?: string): Promise<TribunalRationale | null> {
 		try {
 			const rejected = await this.anchorRejection(finding);
 			if (rejected !== null) {
@@ -359,9 +392,25 @@ export class TribunalService {
 		}
 	}
 
-	/** Fire-and-forget warming for one report: top-20 by confidence, never throws. */
+	/**
+	 * Fire-and-forget warming for one report: top-20 by confidence, never
+	 * throws. Findings whose current rationale is already cached are skipped
+	 * (an unchanged report re-sends nothing), votes run in bounded chunks,
+	 * and an overlapping pass is dropped while one is running. Re-reason
+	 * keeps its unconditional semantics through {@link reasonAbout}.
+	 */
 	async warmReport(findings: readonly Finding[], limit: number = WARM_LIMIT): Promise<void> {
-		const top = [...findings].sort((a, b) => b.confidence - a.confidence).slice(0, limit);
-		await Promise.allSettled(top.map((finding) => this.reasonAbout(finding)));
+		if (this.warmRunning) return;
+		this.warmRunning = true;
+		try {
+			const top = [...findings].sort((a, b) => b.confidence - a.confidence).slice(0, limit);
+			const pending = top.filter((finding) => !this.hasCurrentRationale(finding));
+			for (let index = 0; index < pending.length; index += WARM_CHUNK_SIZE) {
+				const chunk = pending.slice(index, index + WARM_CHUNK_SIZE);
+				await Promise.allSettled(chunk.map((finding) => this.reasonAbout(finding)));
+			}
+		} finally {
+			this.warmRunning = false;
+		}
 	}
 }
