@@ -17,6 +17,7 @@ import {
 	buildCommands,
 	buildDetectionCommand,
 	buildRepairCommand,
+	buildSemanticLinkCommand,
 } from './commands';
 import {
 	INDEX_PROGRESS_EVENT,
@@ -124,6 +125,11 @@ import { buildEmbedPort, buildTribunalPorts, tribunalServiceFromPorts } from './
 import { productionLoader } from './ai/inPluginEmbeddings';
 import { EmbeddingCache, embeddingDbName, openEmbeddingCache } from './ai/embeddingCache';
 import { TribunalService } from './ai/tribunal';
+import { excerptFor, type ExcerptReader } from './ai/contentAware';
+import {
+	buildSemanticSuggestionsService,
+	type SemanticSuggestionsService,
+} from './ai/semanticSuggestions';
 
 /** The injected surface the dashboard export handler composes over: a vault writer, the folder setting, and one Notice line. */
 export interface DashboardExportDeps {
@@ -267,6 +273,11 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 	aiEmbedPort: AiProviderPort | null = null;
 	// The device-local embedding cache instance, opened beside the index store.
 	embeddingCache: EmbeddingCache | null = null;
+	// The semantic-suggestions service (proximity + cross-thematic): built only
+	// for an embed-capable configuration, otherwise null and the semantic-link
+	// commands resolve to their not-configured Notice. Public so lifecycle and
+	// wiring guards can observe the construction; the Phase 12 automation seam.
+	semanticSuggestions: SemanticSuggestionsService | null = null;
 	// Production transport: Obsidian `requestUrl` with throw:false, once.
 	private readonly aiTransport: AiTransport = async (req) => {
 		const res = await requestUrl({
@@ -329,6 +340,32 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 				return facts.ok ? facts.value : undefined;
 			},
 		});
+		// Semantic suggestions share the same named bindings: the split embed
+		// port, the embedding cache (late-bound in setupIndexPipeline once it
+		// opens), facts over the metadata source (Err reads as unavailable),
+		// excerpts over a cachedRead-backed reader, and metrics from a fresh
+		// analysis pass. The factory leaves the field null unless the route is
+		// embed-capable, so a disabled provider constructs no builder at all.
+		this.semanticSuggestions =
+			this.aiEmbedPort === null
+				? null
+				: buildSemanticSuggestionsService({
+						port: this.aiEmbedPort,
+						cache: null,
+						factsByPath: (path) => {
+							const facts = this.metadataSource.factsForPath(path);
+							return facts.ok ? facts.value : undefined;
+						},
+						excerptText: async (path) => {
+							const excerpt = await excerptFor(this.excerptReader(), path);
+							return excerpt.kind === 'ok' ? excerpt.text : '';
+						},
+						metricsSupplier: async () => {
+							if (this.detectionService === null) return null;
+							const analyzed = await this.detectionService.analyze();
+							return analyzed.ok ? analyzed.value : null;
+						},
+					});
 		if (migrated) {
 			this.logger.info('Moved a legacy plaintext key into the device credential store');
 		}
@@ -409,6 +446,42 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 				() => this.reviewRepairSuggestion(),
 				(summary) => new RepairConfirmationModal(this.app).confirm(summary),
 			),
+		);
+		// Semantic-link commands: the top anchored suggestion rides the same
+		// review, confirmation-modal and apply seam as the repair command -
+		// no second write path. An unconfigured service or an empty result
+		// resolves null and the builder Notices the sentence-case empty line.
+		this.addCommand(
+			buildSemanticLinkCommand({
+				id: 'sgh-link-closest-semantic',
+				name: 'Link closest semantically related note',
+				emptyMessage: 'No semantically close notes found',
+				loadSuggestion: async () => {
+					if (this.semanticSuggestions === null) return null;
+					const active = this.app.workspace.getActiveFile();
+					if (active === null) return null;
+					const candidates = await this.semanticSuggestions.proximityFor(active.path);
+					return candidates[0]?.suggestion ?? null;
+				},
+				review: (suggestion) => this.reviewSuggestion(suggestion),
+				openModal: (summary) => new RepairConfirmationModal(this.app).confirm(summary),
+			}),
+		);
+		this.addCommand(
+			buildSemanticLinkCommand({
+				id: 'sgh-link-related-communities',
+				name: 'Link related communities',
+				emptyMessage: 'No related communities found',
+				loadSuggestion: async () => {
+					if (this.semanticSuggestions === null || this.detectionService === null) return null;
+					const analyzed = await this.detectionService.analyze();
+					if (!analyzed.ok) return null;
+					const candidates = await this.semanticSuggestions.crossThematicCandidates(analyzed.value);
+					return candidates[0]?.suggestion ?? null;
+				},
+				review: (suggestion) => this.reviewSuggestion(suggestion),
+				openModal: (summary) => new RepairConfirmationModal(this.app).confirm(summary),
+			}),
 		);
 		const applyAllCommand = buildApplyAllCommand(
 			() => this.applyAllBatchInputs(),
@@ -551,6 +624,10 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 		this.tribunalService?.attachSemanticAnchor({
 			...(this.embeddingCache === null ? {} : { embeddingCache: this.embeddingCache }),
 		});
+		// The same cache instance late-binds into the semantic-suggestions service.
+		if (this.embeddingCache !== null) {
+			this.semanticSuggestions?.attachCache(this.embeddingCache);
+		}
 		const fileCount = this.app.vault.getMarkdownFiles().length;
 		this.workerModeNoteCount = fileCount;
 		this.graphRunner = routeGraphRunner(
@@ -1177,6 +1254,22 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 			countsByKind[step.kind] = (countsByKind[step.kind] ?? 0) + 1;
 		}
 		return { planId: plan.id, title: `Repair: ${plan.reason.suggestionKind}`, files, countsByKind };
+	}
+
+	/**
+	 * The production excerpt reader for semantic-suggestion text: a stat-size
+	 * probe over `getFileByPath` plus a scoped `cachedRead` of exactly the one
+	 * requested path. The size gate and bounds live in `contentAware`.
+	 */
+	private excerptReader(): ExcerptReader {
+		return {
+			sizeOf: (path) => this.app.vault.getFileByPath(path)?.stat.size ?? null,
+			read: async (path) => {
+				const file = this.app.vault.getFileByPath(path);
+				if (file === null) throw new Error(`no file at ${path}`);
+				return this.app.vault.cachedRead(file);
+			},
+		};
 	}
 
 	/** Current note content for the preview; a vanished or unreadable note previews as empty. */

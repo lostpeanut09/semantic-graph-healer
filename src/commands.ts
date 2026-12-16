@@ -71,6 +71,63 @@ export function buildRepairCommand(
 	};
 }
 
+/** Dependencies for {@link buildSemanticLinkCommand}, mirroring the repair command flow. */
+export interface SemanticLinkCommandDeps {
+	readonly id: string;
+	readonly name: string;
+	/** Sentence-case line for the empty/unconfigured state (zero writes). */
+	readonly emptyMessage: string;
+	/** Resolves the top semantic suggestion, or null for the empty state. */
+	readonly loadSuggestion: () => Promise<Suggestion | null>;
+	/** The existing review seam: suggestion in, summary plus token-gated apply out. */
+	readonly review: (suggestion: Suggestion) => Promise<{
+		summary: RepairSummary;
+		apply: (token: ConfirmationToken) => Promise<string>;
+	} | null>;
+	/** The confirmation modal: summary in, single-use token out (null cancels). */
+	readonly openModal: (summary: RepairSummary) => Promise<ConfirmationToken | null>;
+	readonly notify?: (message: string) => void;
+}
+
+/**
+ * A semantic-link command: resolves the top suggestion and drives it through
+ * the existing review, confirmation-modal and apply seam - never a second
+ * write path. A null resolution (empty or unconfigured) or a null review
+ * notifies the sentence-case empty message with zero writes; a rejection
+ * notifies a typed failure line instead of escaping (the repair command's
+ * bounded-flow discipline).
+ */
+export function buildSemanticLinkCommand(deps: SemanticLinkCommandDeps): Command {
+	const notify = deps.notify ?? ((message: string) => new Notice(message));
+	return {
+		id: deps.id,
+		name: deps.name,
+		callback: () => {
+			void deps
+				.loadSuggestion()
+				.then(async (suggestion) => {
+					if (suggestion === null) {
+						notify(deps.emptyMessage);
+						return;
+					}
+					const reviewed = await deps.review(suggestion);
+					if (reviewed === null) {
+						notify(deps.emptyMessage);
+						return;
+					}
+					const token = await deps.openModal(reviewed.summary);
+					if (token === null) return;
+					notify(await reviewed.apply(token));
+				})
+				.catch((cause: unknown) => {
+					const error = toGraphError(cause);
+					const detail = error.kind === 'vault' ? `: ${error.message}` : '';
+					notify(`Semantic Graph Healer: semantic link failed (${error.kind})${detail}`);
+				});
+		},
+	};
+}
+
 /** The batch surface the Apply All command drives: prepare once, execute once. */
 export interface BatchCommandService {
 	prepareBatch(inputs: readonly (BatchItemInput | Suggestion)[]): Promise<PreparedBatch>;

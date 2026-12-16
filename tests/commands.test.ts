@@ -5,6 +5,7 @@ import {
 	buildCommands,
 	buildDetectionCommand,
 	buildRepairCommand,
+	buildSemanticLinkCommand,
 } from '../src/commands';
 import type { Suggestion, SuggestionKind } from '../src/core/detection/types';
 import type {
@@ -236,6 +237,94 @@ describe('buildRepairCommand', () => {
 		const message = notify.mock.calls[0]?.[0] as string;
 		expect(message).toContain('repair failed');
 		expect(message).toContain('writer died');
+	});
+});
+
+describe('buildSemanticLinkCommand', () => {
+	const semanticSuggestion: Suggestion = {
+		kind: 'add-outgoing-links',
+		payload: { note: 'notes/active.md', inboundSample: ['notes/close.md'], edgeKind: 'semantic', score: 1 },
+	};
+
+	const fakes = () => {
+		const order: string[] = [];
+		const apply = vi.fn(async (_received: ConfirmationToken) => {
+			order.push('apply');
+			return 'Repair applied: 1 file(s)';
+		});
+		const loadSuggestion = vi.fn(async () => {
+			order.push('load');
+			return semanticSuggestion;
+		});
+		const review = vi.fn(async (_suggestion: Suggestion) => {
+			order.push('review');
+			return { summary, apply };
+		});
+		const openModal = vi.fn(async (_shown: RepairSummary) => {
+			order.push('modal');
+			return token;
+		});
+		const notify = vi.fn();
+		return { order, apply, loadSuggestion, review, openModal, notify };
+	};
+
+	const depsOf = (f: ReturnType<typeof fakes>) => ({
+		id: 'sgh-link-closest-semantic',
+		name: 'Link closest semantically related note',
+		emptyMessage: 'No semantically close notes found',
+		loadSuggestion: f.loadSuggestion,
+		review: f.review,
+		openModal: f.openModal,
+		notify: f.notify,
+	});
+
+	it('registers the command with the injected id and name', () => {
+		const command = buildSemanticLinkCommand(depsOf(fakes()));
+		expect(command.id).toBe('sgh-link-closest-semantic');
+		expect(command.name).toBe('Link closest semantically related note');
+	});
+
+	it('drives load, review, modal, then apply with the modal token in order', async () => {
+		const f = fakes();
+		buildSemanticLinkCommand(depsOf(f)).callback?.();
+		await vi.waitFor(() => expect(f.apply).toHaveBeenCalledTimes(1));
+		expect(f.order).toEqual(['load', 'review', 'modal', 'apply']);
+		expect(f.review).toHaveBeenCalledWith(semanticSuggestion);
+		expect(f.openModal).toHaveBeenCalledWith(summary);
+		expect(f.apply).toHaveBeenCalledWith(token);
+	});
+
+	it('notifies the empty message and never reviews when no suggestion resolves', async () => {
+		const f = fakes();
+		const loadSuggestion = vi.fn(async () => null);
+		buildSemanticLinkCommand({ ...depsOf(f), loadSuggestion }).callback?.();
+		await vi.waitFor(() => expect(f.notify).toHaveBeenCalledWith('No semantically close notes found'));
+		expect(f.review).not.toHaveBeenCalled();
+		expect(f.openModal).not.toHaveBeenCalled();
+		expect(f.apply).not.toHaveBeenCalled();
+	});
+
+	it('notifies the empty message and opens nothing when review rejects the suggestion', async () => {
+		const f = fakes();
+		const review = vi.fn(async () => null);
+		buildSemanticLinkCommand({ ...depsOf(f), review }).callback?.();
+		await vi.waitFor(() => expect(f.notify).toHaveBeenCalledWith('No semantically close notes found'));
+		expect(f.openModal).not.toHaveBeenCalled();
+		expect(f.apply).not.toHaveBeenCalled();
+	});
+
+	it('notifies a failure line instead of escaping when the loader rejects', async () => {
+		const f = fakes();
+		const loadSuggestion = vi.fn(async () => {
+			throw new Error('loader died');
+		});
+		expect(() => {
+			buildSemanticLinkCommand({ ...depsOf(f), loadSuggestion }).callback?.();
+		}).not.toThrow();
+		await vi.waitFor(() => expect(f.notify).toHaveBeenCalledTimes(1));
+		const message = f.notify.mock.calls[0]?.[0] as string;
+		expect(message).toContain('failed');
+		expect(f.review).not.toHaveBeenCalled();
 	});
 });
 
