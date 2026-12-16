@@ -2,9 +2,13 @@ import { describe, expect, it } from 'vitest';
 import {
 	ANCHOR_THRESHOLD_DEFAULT,
 	HUB_ANCHOR_CAP_DEFAULT,
+	SEMANTIC_CANDIDATE_CAP,
+	centroidOf,
 	cosineSimilarity,
+	cosineTopK,
 	hubAnchors,
 	pairAnchorGate,
+	type TopKCandidate,
 } from '../../src/ai/similarity';
 import type { TopologicalMetricRecord } from '../../src/core/detection/types';
 
@@ -113,5 +117,128 @@ describe('hubAnchors', () => {
 			metric(`n${String(i).padStart(2, '0')}.md`, i / 100),
 		);
 		expect(hubAnchors(records)).toHaveLength(HUB_ANCHOR_CAP_DEFAULT);
+	});
+});
+
+/** Independent brute-force cosine used as the top-k oracle (no library reuse). */
+function oracleCosine(a: readonly number[], b: readonly number[]): number {
+	let dot = 0;
+	let na = 0;
+	let nb = 0;
+	for (let i = 0; i < a.length; i += 1) {
+		const x = a[i] ?? 0;
+		const y = b[i] ?? 0;
+		dot += x * y;
+		na += x * x;
+		nb += y * y;
+	}
+	return na === 0 || nb === 0 ? 0 : dot / Math.sqrt(na * nb);
+}
+
+function oracleTopK(
+	query: readonly number[],
+	candidates: readonly TopKCandidate[],
+	k: number,
+	cap: number = SEMANTIC_CANDIDATE_CAP,
+): { path: string; score: number }[] {
+	return candidates
+		.slice(0, cap)
+		.filter((candidate) => candidate.vector.length === query.length && query.length > 0)
+		.map((candidate) => ({ path: candidate.path, score: oracleCosine(query, Array.from(candidate.vector)) }))
+		.sort((x, y) => y.score - x.score || (x.path < y.path ? -1 : x.path > y.path ? 1 : 0))
+		.slice(0, Math.max(0, k));
+}
+
+/** Deterministic pseudo-random unit-ish vectors (seeded LCG, no Math.random). */
+function fixtureCandidates(count: number, dims: number): TopKCandidate[] {
+	let state = 123456789;
+	const next = (): number => {
+		state = (state * 1103515245 + 12345) % 2147483648;
+		return state / 2147483648 - 0.5;
+	};
+	return Array.from({ length: count }, (_, i) => ({
+		path: `notes/n${String(i).padStart(3, '0')}.md`,
+		vector: Array.from({ length: dims }, () => next()),
+	}));
+}
+
+describe('cosineTopK', () => {
+	it('matches an independently computed brute-force top-k', async () => {
+		const query = [0.3, -0.7, 0.9, 0.1];
+		const candidates = fixtureCandidates(40, 4);
+		const expected = oracleTopK(query, candidates, 5);
+		const actual = await cosineTopK(query, candidates, 5);
+		expect(actual.map((entry) => entry.path)).toEqual(expected.map((entry) => entry.path));
+		for (let i = 0; i < expected.length; i += 1) {
+			expect(actual[i]?.score).toBeCloseTo(expected[i]?.score ?? Number.NaN, 10);
+		}
+	});
+
+	it('respects the 512 candidate cap in input order', async () => {
+		const query = [1, 0, 0];
+		const candidates = fixtureCandidates(600, 3);
+		// The best-matching vector overall sits past the cap and must be ignored.
+		candidates[599] = { path: 'notes/late.md', vector: [1, 0, 0] };
+		const actual = await cosineTopK(query, candidates, 5);
+		const expected = oracleTopK(query, candidates, 5);
+		expect(actual.map((entry) => entry.path)).toEqual(expected.map((entry) => entry.path));
+		expect(actual.map((entry) => entry.path)).not.toContain('notes/late.md');
+		expect(SEMANTIC_CANDIDATE_CAP).toBe(512);
+	});
+
+	it('slices execution through the injected chunk deps on a large fixture', async () => {
+		const query = [1, 1];
+		const candidates = fixtureCandidates(120, 2);
+		let yields = 0;
+		const actual = await cosineTopK(query, candidates, 3, {
+			chunk: {
+				budgetMs: 0,
+				now: () => 0,
+				yield: async () => {
+					yields += 1;
+				},
+			},
+		});
+		expect(yields).toBeGreaterThan(0);
+		expect(actual.map((entry) => entry.path)).toEqual(
+			oracleTopK(query, candidates, 3).map((entry) => entry.path),
+		);
+	});
+
+	it('skips dimension-mismatched vectors instead of scoring them', async () => {
+		const actual = await cosineTopK(
+			[1, 0],
+			[
+				{ path: 'good.md', vector: [1, 0] },
+				{ path: 'wrong-dims.md', vector: [1, 0, 0] },
+				{ path: 'empty.md', vector: [] },
+			],
+			5,
+		);
+		expect(actual.map((entry) => entry.path)).toEqual(['good.md']);
+	});
+
+	it('returns an empty list for k <= 0 and ranks score-desc then path-asc on ties', async () => {
+		const candidates: TopKCandidate[] = [
+			{ path: 'b.md', vector: [1, 0] },
+			{ path: 'a.md', vector: [1, 0] },
+		];
+		expect(await cosineTopK([1, 0], candidates, 0)).toEqual([]);
+		expect(await cosineTopK([1, 0], candidates, -3)).toEqual([]);
+		const ranked = await cosineTopK([1, 0], candidates, 5);
+		expect(ranked.map((entry) => entry.path)).toEqual(['a.md', 'b.md']);
+	});
+});
+
+describe('centroidOf', () => {
+	it('averages equal-length vectors', () => {
+		expect(centroidOf([[1, 0], [0, 1]])).toEqual(new Float32Array([0.5, 0.5]));
+		expect(centroidOf([[2, 4]])).toEqual(new Float32Array([2, 4]));
+	});
+
+	it('skips mismatched lengths and returns null for no usable vector', () => {
+		expect(centroidOf([])).toBeNull();
+		expect(centroidOf([[], []])).toBeNull();
+		expect(centroidOf([[1, 0], [1, 0, 0]])).toEqual(new Float32Array([1, 0]));
 	});
 });

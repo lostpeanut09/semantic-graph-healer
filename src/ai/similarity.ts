@@ -13,6 +13,7 @@
  */
 import { finiteOrZero } from '../core/detection/constants';
 import type { TopologicalMetricRecord } from '../core/detection/types';
+import { runChunked, type ChunkOptions } from '../core/index/yieldToMain';
 import { compareCodeUnits } from '../model/hash';
 
 /** Pair-anchor starting threshold `[ASSUMED A3]` (old Stage-0 default). */
@@ -20,6 +21,9 @@ export const ANCHOR_THRESHOLD_DEFAULT = 0.4;
 
 /** Default hub-anchor count: top-PageRank representatives seeding discovery. */
 export const HUB_ANCHOR_CAP_DEFAULT = 20;
+
+/** Hard cap on candidates scored per top-k call (input order); all-pairs is never computed. */
+export const SEMANTIC_CANDIDATE_CAP = 512;
 
 /**
  * Cosine similarity in [-1, 1] over two equal-length vectors. Non-finite
@@ -82,4 +86,75 @@ export function hubAnchors(
 		return byScore !== 0 ? byScore : compareCodeUnits(x.path, y.path);
 	});
 	return ranked.slice(0, limit).map((record) => record.path);
+}
+
+/** One candidate vector for {@link cosineTopK}. */
+export interface TopKCandidate {
+	readonly path: string;
+	readonly vector: ArrayLike<number>;
+}
+
+/** One scored candidate: raw cosine in [-1, 1], finite-coerced. */
+export interface ScoredCandidate {
+	readonly path: string;
+	readonly score: number;
+}
+
+/** Options for {@link cosineTopK}: the candidate cap and the chunk deps. */
+export interface CosineTopKOptions {
+	/** Candidates considered, in input order (default {@link SEMANTIC_CANDIDATE_CAP}). */
+	cap?: number;
+	/** Cooperative-yield seams forwarded to `runChunked` (8 ms budget by default). */
+	chunk?: ChunkOptions;
+}
+
+/**
+ * Chunked cosine top-k over an anchored candidate subset: at most `cap`
+ * candidates (input order - the caller owns prioritization) are scored in
+ * `runChunked` slices, dimension-mismatched or empty vectors are skipped as
+ * typed misses (never scored), and the result is ordered score-desc then
+ * path-asc. This is the worker-portable pure-math core of proximity
+ * discovery; all-pairs scoring is never computed here.
+ */
+export async function cosineTopK(
+	query: ArrayLike<number>,
+	candidates: readonly TopKCandidate[],
+	k: number,
+	options: CosineTopKOptions = {},
+): Promise<ScoredCandidate[]> {
+	const limit = Number.isFinite(k) ? Math.max(0, Math.floor(k)) : 0;
+	if (limit === 0 || query.length === 0) return [];
+	const cap = Number.isFinite(options.cap)
+		? Math.max(0, Math.floor(options.cap as number))
+		: SEMANTIC_CANDIDATE_CAP;
+	const bounded = candidates
+		.slice(0, cap)
+		.filter((candidate) => candidate.vector.length === query.length);
+	const scored: ScoredCandidate[] = [];
+	await runChunked(
+		bounded,
+		(candidate) => {
+			scored.push({ path: candidate.path, score: cosineSimilarity(query, candidate.vector) });
+		},
+		options.chunk ?? {},
+	);
+	scored.sort((x, y) => y.score - x.score || compareCodeUnits(x.path, y.path));
+	return scored.slice(0, limit);
+}
+
+/**
+ * The component-wise mean of the usable vectors (non-empty, sharing the
+ * first usable length; entries finite-coerced), or null when there is no
+ * usable vector. Community centroids for cross-thematic pairing.
+ */
+export function centroidOf(vectors: readonly ArrayLike<number>[]): Float32Array | null {
+	const usable = vectors.filter((vector) => vector.length > 0);
+	if (usable.length === 0) return null;
+	const dims = (usable[0] as ArrayLike<number>).length;
+	const matching = usable.filter((vector) => vector.length === dims);
+	const sums = new Float32Array(dims);
+	for (const vector of matching) {
+		for (let i = 0; i < dims; i += 1) sums[i] = (sums[i] as number) + finiteOrZero(vector[i]);
+	}
+	return Float32Array.from(sums, (value) => value / matching.length);
 }
