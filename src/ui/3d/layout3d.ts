@@ -9,7 +9,7 @@
  */
 import { mulberry32 } from '../../core/analysis/random';
 import type { GraphView } from '../../core/detection/graphView';
-import type { ChunkOptions } from '../../core/index/yieldToMain';
+import { runChunked, type ChunkOptions } from '../../core/index/yieldToMain';
 import { THREE_D_CONSTANTS } from './constants';
 
 /** Seeded force-layout iteration parameters; every field defaults from THREE_D_CONSTANTS.layout. */
@@ -399,11 +399,32 @@ export function layoutStep(state: LayoutState): void {
 	state.alpha *= 1 - options.alphaDecay;
 }
 
-/** Runs the layout and returns its positions. */
+/**
+ * Drives the layout in bounded slices: one item per iteration index, with
+ * `runChunked` yielding whenever the injected clock says the budget is spent,
+ * and a cancellation check between slices. Returns the state's own positions
+ * array - the result needs no copy, and chunking never changes it.
+ */
 export async function runLayout(
 	state: LayoutState,
-	_chunk: ChunkOptions & { shouldStop?: () => boolean } = {},
+	chunk: ChunkOptions & { shouldStop?: () => boolean } = {},
 ): Promise<Float32Array> {
-	for (let step = 0; step < state.options.iterations; step++) layoutStep(state);
+	const iterations: number[] = new Array(state.options.iterations);
+	for (let i = 0; i < iterations.length; i++) iterations[i] = i;
+	let stopped = false;
+
+	await runChunked(
+		iterations,
+		() => {
+			if (stopped) return;
+			if (chunk.shouldStop?.()) {
+				stopped = true;
+				return;
+			}
+			layoutStep(state);
+		},
+		{ budgetMs: chunk.budgetMs, now: chunk.now, yield: chunk.yield },
+	);
+
 	return state.positions;
 }
