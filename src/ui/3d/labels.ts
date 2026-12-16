@@ -18,10 +18,22 @@ export interface LabelEntry {
 /** Renders at most `cap` labels; re-rendering replaces the previous set. Returns an emptying detach. */
 export function renderLabels(
 	container: HTMLElement,
-	_entries: readonly LabelEntry[],
-	_cap: number = THREE_D_CONSTANTS.labels.maxLabels,
+	entries: readonly LabelEntry[],
+	cap: number = THREE_D_CONSTANTS.labels.maxLabels,
 ): () => void {
-	const span = container.createSpan({ cls: 'sgh-3d-label' });
-	span.textContent = '';
-	return () => undefined;
+	// Re-rendering is the update path: a node that left the visible set loses
+	// its span because the previous set is cleared first.
+	container.empty();
+	const limit = Number.isFinite(cap) && cap > 0 ? Math.floor(cap) : 0;
+	const spans: HTMLElement[] = [];
+	for (const entry of entries.slice(0, limit)) {
+		const span = container.createSpan({ cls: 'sgh-3d-label' });
+		// The only write: a text node. A vault string never becomes markup (T-11-12).
+		span.textContent = entry.label;
+		spans.push(span);
+	}
+	return () => {
+		for (const span of spans) span.remove();
+		spans.length = 0;
+	};
 }

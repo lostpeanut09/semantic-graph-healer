@@ -26,6 +26,7 @@ import {
 	type Material,
 } from 'three';
 import type { TopologicalMetricRecord } from '../../core/detection/types';
+import { compareCodeUnits } from '../../core/detection/id';
 import type { ChunkOptions } from '../../core/index/yieldToMain';
 import type { TypedEdge } from '../../model/graph';
 import { THREE_D_CONSTANTS, type ThreeDConstants } from './constants';
@@ -44,6 +45,7 @@ import { communityByPath, type LoadedGraph } from './graphData';
 import { collectGhosts, placeGhosts } from './ghosts';
 import { recordLazyEntryEvaluation } from './lazyState';
 import { createLayoutState, runLayout, type LayoutOptions } from './layout3d';
+import { renderLabels, type LabelEntry } from './labels';
 import { aggregateByCommunity, planLod, sampleEdges, type LodTier } from './lod';
 import {
 	attachOrbit,
@@ -226,6 +228,9 @@ async function mountView3d(
 	let disposed = false;
 	/** Removes the orbit listeners; null until the camera exists. */
 	let detachOrbit: (() => void) | null = null;
+	/** Removes the label spans and the layer; null until the overlay exists. */
+	let detachLabels: (() => void) | null = null;
+	let labelLayer: HTMLElement | null = null;
 
 	// Context loss after a successful mount: tear everything down through the
 	// same idempotent path, then leave the typed fallback in the container.
@@ -242,6 +247,10 @@ async function mountView3d(
 		canvas.removeEventListener('webglcontextlost', onContextLost);
 		detachOrbit?.();
 		detachOrbit = null;
+		detachLabels?.();
+		detachLabels = null;
+		labelLayer?.remove();
+		labelLayer = null;
 		if (rafId !== null) {
 			cancelFrame(rafId);
 			rafId = null;
@@ -302,6 +311,9 @@ async function mountView3d(
 		// visual vocabulary, `nodeLimit`/`edgeLimit` bound both branches.
 		let nodeBuffers: NodeBuffers;
 		let edgeBuffers: EdgeBuffers;
+		// The label layer's entries in canonical order: highest degree first,
+		// code units on a tie. The aggregate tier has no per-note labels.
+		let labelEntries: readonly LabelEntry[] = [];
 		if (plan.aggregate) {
 			const aggregates = aggregateByCommunity(
 				view.sortedNotes,
@@ -346,6 +358,11 @@ async function mountView3d(
 				positionOf,
 				defaultEdgeColor,
 			);
+			labelEntries = nodes
+				.filter((node) => node.position !== undefined)
+				.map((node) => ({ path: node.path, label: node.path, degree: node.degree }))
+				.sort((a, b) => b.degree - a.degree || compareCodeUnits(a.path, b.path))
+				.map(({ path, label }) => ({ path, label }));
 		}
 
 		const scene = new Scene();
@@ -439,6 +456,14 @@ async function mountView3d(
 		};
 
 		container.appendChild(canvas);
+		// The overlay sits after the canvas in DOM order; the caller positions it
+		// through CSS. When the plan drops labels the layer stays but holds none.
+		labelLayer = container.createDiv({ cls: 'sgh-3d-labels' });
+		detachLabels = renderLabels(
+			labelLayer,
+			plan.dropLabels ? [] : labelEntries,
+			constants.labels.maxLabels,
+		);
 		renderer.render(scene, camera);
 		rafId = requestFrame(frame);
 

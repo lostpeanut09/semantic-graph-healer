@@ -293,7 +293,7 @@ describe('label overlay', () => {
 		}));
 		const capped = createDiv();
 		renderLabels(capped, entries, 3);
-		expect([...capped.querySelectorAll('.sgh-3d-label')].map((el) => el.textContent)).toEqual([
+		expect(Array.from(capped.querySelectorAll<HTMLElement>('.sgh-3d-label'), (el) => el.textContent)).toEqual([
 			'n0',
 			'n1',
 			'n2',
@@ -328,7 +328,9 @@ describe('label overlay', () => {
 
 	it('never assigns markup in the label source', () => {
 		const source = readFileSync(join(process.cwd(), 'src/ui/3d/labels.ts'), 'utf8');
-		expect(source).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|@html/);
+		// Comments may name the banned APIs; only executable code counts.
+		const code = source.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '');
+		expect(code).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|@html/);
 	});
 });
 
@@ -342,7 +344,8 @@ describe('labels in the mounted view', () => {
 			},
 		});
 		await harness.view.onOpen();
-		const labels = [...harness.view.contentEl.querySelectorAll('.sgh-3d-label')].map(
+		const labels = Array.from(
+			harness.view.contentEl.querySelectorAll<HTMLElement>('.sgh-3d-label'),
 			(el) => el.textContent,
 		);
 		// Degrees: b = 3 (in from a, out to c and a), a = 2, c = 1.
