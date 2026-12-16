@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import { OllamaAdapter } from '../../src/ai/ollamaAdapter';
+import { OpenAiAdapter } from '../../src/ai/openAiAdapter';
+import { DisabledAiPort } from '../../src/ai/port';
+import { buildFamilyPort, buildSecondaryPort } from '../../src/ai/providerFactory';
+import { buildTribunalPorts } from '../../src/main';
 import { FakeTransport, loadAiFixture } from './fakeTransport';
 
 /**
@@ -182,5 +186,274 @@ describe('OllamaAdapter degraded probe', () => {
 		const caps = await adapter.capabilities();
 		expect(caps.chat).toBe(false);
 		expect(caps.reason).toBe('malformed provider response');
+	});
+});
+
+const OA_ENDPOINT = 'http://localai.test:8080';
+
+function routedOpenAiFake(): FakeTransport {
+	const fake = new FakeTransport();
+	fake.route('/v1/models', { data: [{ id: 'test-model' }] });
+	fake.routeFixture('/v1/embeddings', 'openAiEmbed.json');
+	fake.routeFixture('/v1/chat/completions', 'openAiChat.json');
+	return fake;
+}
+
+function makeOpenAiAdapter(
+	fake: FakeTransport,
+	overrides: Partial<ConstructorParameters<typeof OpenAiAdapter>[0]> = {},
+): OpenAiAdapter {
+	return new OpenAiAdapter({
+		transport: fake.transport,
+		endpoint: OA_ENDPOINT,
+		model: 'test-model',
+		...overrides,
+	});
+}
+
+describe('OpenAiAdapter embed', () => {
+	it('posts to /v1/embeddings and returns vectors by index order', async () => {
+		const fake = routedOpenAiFake();
+		const adapter = makeOpenAiAdapter(fake);
+		const result = await adapter.embed(['first note', 'second note']);
+		expect(result.ok).toBe(true);
+		if (!result.ok) throw new Error('expected embed to succeed');
+		expect(result.value).toHaveLength(2);
+		expect(Array.from(result.value[0] ?? [])).toHaveLength(4);
+		[0.0112, -0.0234, 0.0451, 0.0087].forEach((expected, i) => {
+			expect(Array.from(result.value[0] ?? [])[i]).toBeCloseTo(expected, 6);
+		});
+
+		const embedReqs = fake.requests.filter((r) => r.url.includes('/v1/embeddings'));
+		expect(embedReqs).toHaveLength(1);
+		const body = embedReqs[0]?.parsedBody as { model?: string; input?: string[] };
+		expect(body.model).toBe('test-model');
+		expect(body.input).toEqual(['first note', 'second note']);
+	});
+
+	it('normalizes a shuffled-index response back into input order', async () => {
+		const fake = new FakeTransport();
+		fake.route('/v1/models', { data: [{ id: 'test-model' }] });
+		fake.route('/v1/embeddings', {
+			data: [
+				{ embedding: [9, 9], index: 1 },
+				{ embedding: [1, 1], index: 0 },
+			],
+		});
+		const adapter = makeOpenAiAdapter(fake);
+		const result = await adapter.embed(['a', 'b']);
+		expect(result.ok).toBe(true);
+		if (!result.ok) throw new Error('expected embed to succeed');
+		expect(Array.from(result.value[0] ?? [])).toEqual([1, 1]);
+		expect(Array.from(result.value[1] ?? [])).toEqual([9, 9]);
+	});
+});
+
+describe('OpenAiAdapter chat and probe', () => {
+	it('posts to /v1/chat/completions and normalizes content with usage token sums', async () => {
+		const fake = routedOpenAiFake();
+		const adapter = makeOpenAiAdapter(fake);
+		const result = await adapter.chat({ prompt: 'Judge this finding as data.' });
+		expect(result.ok).toBe(true);
+		if (!result.ok) throw new Error('expected chat to succeed');
+		expect(result.value.text).toContain('WINNER: [[Home]]');
+		expect(result.value.model).toBe('gpt-fixture');
+		expect(result.value.promptTokens).toBe(128);
+		expect(result.value.completionTokens).toBe(37);
+
+		const chatReqs = fake.requests.filter((r) => r.url.includes('/v1/chat/completions'));
+		expect(chatReqs).toHaveLength(1);
+		const body = chatReqs[0]?.parsedBody as {
+			model?: string;
+			messages?: { role: string; content: string }[];
+		};
+		expect(body.model).toBe('test-model');
+		expect(body.messages).toEqual([{ role: 'user', content: 'Judge this finding as data.' }]);
+	});
+
+	it('probes capabilities via GET /v1/models and reports the model list', async () => {
+		const fake = routedOpenAiFake();
+		const adapter = makeOpenAiAdapter(fake);
+		const caps = await adapter.capabilities();
+		expect(caps.embed).toBe(true);
+		expect(caps.chat).toBe(true);
+		expect(caps.decide).toBe(false);
+		expect(caps.models).toEqual(['test-model']);
+		expect(fake.requests[0]?.method).toBe('GET');
+		expect(fake.requests[0]?.url).toBe(`${OA_ENDPOINT}/v1/models`);
+	});
+
+	it('a 500 probe yields false capabilities and no follow-up embed/chat request', async () => {
+		const fake = new FakeTransport();
+		fake.route('/v1/models', { error: 'boom' }, 500);
+		const adapter = makeOpenAiAdapter(fake);
+		const caps = await adapter.capabilities();
+		expect(caps.embed).toBe(false);
+		expect(caps.chat).toBe(false);
+		expect(caps.reason).toContain('unavailable');
+		fake.requests.length = 0;
+		const chat = await adapter.chat({ prompt: 'x' });
+		const embed = await adapter.embed(['hello']);
+		expect(chat.ok).toBe(false);
+		expect(embed.ok).toBe(false);
+		const workRequests = fake.requests.filter(
+			(r) => r.url.endsWith('/v1/chat/completions') || r.url.endsWith('/v1/embeddings'),
+		);
+		expect(workRequests).toHaveLength(0);
+	});
+
+	it('a throwing transport probe resolves typed-unavailable and never rejects', async () => {
+		const adapter = new OpenAiAdapter({
+			transport: async () => {
+				throw new Error('connection refused');
+			},
+			endpoint: OA_ENDPOINT,
+			model: 'test-model',
+		});
+		const caps = await adapter.capabilities();
+		expect(caps.embed).toBe(false);
+		expect(caps.chat).toBe(false);
+		expect(caps.reason).toContain('unavailable');
+	});
+
+	it('sends Authorization only from the injected keychain dep', async () => {
+		const fake = routedOpenAiFake();
+		const adapter = makeOpenAiAdapter(fake, {
+			apiKeySecretId: 'ai-provider-key',
+			getApiKey: async () => 'secret-from-keychain',
+		});
+		await adapter.chat({ prompt: 'x' });
+		const authed = fake.requests.find((r) => r.url.includes('/v1/chat/completions'));
+		expect(authed?.headers?.['Authorization']).toBe('Bearer secret-from-keychain');
+	});
+
+	it('maps non-2xx and malformed bodies to typed errs without key material', async () => {
+		const fake = new FakeTransport();
+		fake.route('/v1/models', { data: [{ id: 'test-model' }] });
+		fake.route('/v1/chat/completions', { error: 'boom' }, 503);
+		const adapter = makeOpenAiAdapter(fake, {
+			apiKeySecretId: 'ai-provider-key',
+			getApiKey: async () => 'secret-from-keychain',
+		});
+		const httpResult = await adapter.chat({ prompt: 'x' });
+		expect(httpResult.ok).toBe(false);
+		if (!httpResult.ok) {
+			expect(httpResult.error.kind).toBe('http');
+			expect(JSON.stringify(httpResult.error)).not.toContain('secret-from-keychain');
+		}
+
+		const fake2 = new FakeTransport();
+		fake2.route('/v1/models', { data: [{ id: 'test-model' }] });
+		fake2.route('/v1/chat/completions', { bogus: true });
+		fake2.route('/v1/embeddings', { data: [{ embedding: [1], index: 0 }] });
+		const adapter2 = makeOpenAiAdapter(fake2);
+		const malformedChat = await adapter2.chat({ prompt: 'x' });
+		expect(malformedChat.ok).toBe(false);
+		if (!malformedChat.ok) expect(malformedChat.error.kind).toBe('malformed');
+		// One vector for two texts: count mismatch is malformed, never padded.
+		const malformedEmbed = await adapter2.embed(['a', 'b']);
+		expect(malformedEmbed.ok).toBe(false);
+		if (!malformedEmbed.ok) expect(malformedEmbed.error.kind).toBe('malformed');
+	});
+
+	it('decide abstains with ok(null) without any transport call', async () => {
+		const fake = routedOpenAiFake();
+		const adapter = makeOpenAiAdapter(fake);
+		const result = await adapter.decide({ state: 's', questions: {} });
+		expect(result).toEqual({ ok: true, value: null });
+		expect(fake.requests).toHaveLength(0);
+	});
+});
+
+describe('providerFactory single-family selection', () => {
+	const route = { endpoint: OA_ENDPOINT, model: 'test-model', secretId: '' };
+
+	it('builds the OpenAI-compatible adapter for openai, Ollama for ollama, disabled otherwise', () => {
+		const fake = routedOpenAiFake();
+		const getApiKey = async (): Promise<string | null> => null;
+		expect(buildFamilyPort('openai', route, fake.transport, getApiKey)).toBeInstanceOf(OpenAiAdapter);
+		expect(buildFamilyPort('ollama', route, fake.transport, getApiKey)).toBeInstanceOf(OllamaAdapter);
+		expect(buildFamilyPort('ollama', route, fake.transport, getApiKey)).not.toBeInstanceOf(OpenAiAdapter);
+		expect(buildFamilyPort('disabled', route, fake.transport, getApiKey)).toBeInstanceOf(DisabledAiPort);
+		expect(buildFamilyPort('unknown-family', route, fake.transport, getApiKey)).toBeInstanceOf(
+			DisabledAiPort,
+		);
+	});
+
+	it('a failing OpenAI probe never constructs or queries the Ollama adapter', async () => {
+		const ollamaEmbed = vi.spyOn(OllamaAdapter.prototype, 'embed');
+		const ollamaChat = vi.spyOn(OllamaAdapter.prototype, 'chat');
+		try {
+			const fake = new FakeTransport();
+			fake.route('/v1/models', { error: 'boom' }, 500);
+			const port = buildFamilyPort('openai', route, fake.transport, async () => null);
+			expect(port).toBeInstanceOf(OpenAiAdapter);
+			const caps = await port.capabilities();
+			expect(caps.chat).toBe(false);
+			const embed = await port.embed(['hello']);
+			const chat = await port.chat({ prompt: 'x' });
+			expect(embed.ok).toBe(false);
+			expect(chat.ok).toBe(false);
+			expect(ollamaEmbed).toHaveBeenCalledTimes(0);
+			expect(ollamaChat).toHaveBeenCalledTimes(0);
+			expect(fake.requests.every((r) => r.url.includes('/v1/models'))).toBe(true);
+			expect(fake.requests.some((r) => r.url.includes('/api/'))).toBe(false);
+		} finally {
+			ollamaEmbed.mockRestore();
+			ollamaChat.mockRestore();
+		}
+	});
+
+	it('builds a distinct secondary port in the primary family, null when a secondary leaf is empty', () => {
+		const fake = routedOpenAiFake();
+		const getApiKey = async (): Promise<string | null> => null;
+		const primary = buildFamilyPort('openai', route, fake.transport, getApiKey);
+		const secondary = buildSecondaryPort(
+			'openai',
+			{ endpoint: 'http://other.test:1234', model: 'other-model', secretId: '' },
+			fake.transport,
+			getApiKey,
+		);
+		expect(secondary).toBeInstanceOf(OpenAiAdapter);
+		expect(secondary).not.toBe(primary);
+		expect(
+			buildSecondaryPort(
+				'openai',
+				{ endpoint: '', model: 'other-model', secretId: '' },
+				fake.transport,
+				getApiKey,
+			),
+		).toBeNull();
+		expect(
+			buildSecondaryPort(
+				'openai',
+				{ endpoint: 'http://other.test:1234', model: '', secretId: '' },
+				fake.transport,
+				getApiKey,
+			),
+		).toBeNull();
+	});
+
+	it('main tribunal composition builds the OpenAI family for the stored openai provider', () => {
+		const fake = routedOpenAiFake();
+		const { primary, secondary } = buildTribunalPorts(
+			{
+				provider: 'openai',
+				endpoint: OA_ENDPOINT,
+				model: 'test-model',
+				apiKeySecretId: '',
+				secondaryEndpoint: 'http://other.test:1234',
+				secondaryModel: 'other-model',
+				secondaryApiKeySecretId: '',
+				primaryTimeoutMs: 10000,
+				secondaryTimeoutMs: 20000,
+				strictOutputFilterEnabled: true,
+			},
+			fake.transport,
+			async () => null,
+		);
+		expect(primary).toBeInstanceOf(OpenAiAdapter);
+		expect(secondary).toBeInstanceOf(OpenAiAdapter);
+		expect(secondary).not.toBe(primary);
 	});
 });

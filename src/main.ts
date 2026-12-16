@@ -119,8 +119,8 @@ import {
 	type RepairSummaryFile,
 } from './ui/repairConfirmationModal';
 import { ANALYSIS_WORKER_SOURCE } from './workers/workerSource';
-import { OllamaAdapter } from './ai/ollamaAdapter';
-import { DisabledAiPort, clampBudgetMs, type AiProviderPort, type AiTransport } from './ai/port';
+import { clampBudgetMs, type AiProviderPort, type AiTransport } from './ai/port';
+import { buildFamilyPort, buildSecondaryPort } from './ai/providerFactory';
 import { EmbeddingCache, embeddingDbName, openEmbeddingCache } from './ai/embeddingCache';
 import { TribunalService } from './ai/tribunal';
 
@@ -233,36 +233,36 @@ export interface TribunalPorts {
 
 /**
  * Builds the primary and secondary tribunal ports from their own settings
- * tuples, in the primary provider's wire family. The secondary is never the
- * primary instance reused as a fake second opinion: empty secondary leaves
- * yield `null` and every vote runs the single-answer path. A non-Ollama or
- * disabled provider yields the inert disabled port (zero transport).
+ * tuples, in the primary provider's wire family (exactly one family per
+ * stored provider; see providerFactory). The secondary is never the primary
+ * instance reused as a fake second opinion: empty secondary leaves yield
+ * `null` and every vote runs the single-answer path. A disabled provider
+ * yields the inert disabled port (zero transport).
  */
 export function buildTribunalPorts(
 	settings: AiTribunalSettings,
 	transport: AiTransport,
 	getApiKey: (secretId: string) => Promise<string | null>,
 ): TribunalPorts {
-	if (settings.provider !== 'ollama' || settings.endpoint.trim() === '') {
-		return { primary: new DisabledAiPort(), secondary: null };
-	}
-	const primary = new OllamaAdapter({
+	const primary = buildFamilyPort(
+		settings.provider,
+		{ endpoint: settings.endpoint, model: settings.model, secretId: settings.apiKeySecretId },
 		transport,
-		endpoint: settings.endpoint,
-		model: settings.model,
-		apiKeySecretId: settings.apiKeySecretId,
 		getApiKey,
-	});
+	);
 	const secondary =
-		settings.secondaryEndpoint.trim() !== '' && settings.secondaryModel.trim() !== ''
-			? new OllamaAdapter({
+		settings.endpoint.trim() === ''
+			? null
+			: buildSecondaryPort(
+					settings.provider,
+					{
+						endpoint: settings.secondaryEndpoint,
+						model: settings.secondaryModel,
+						secretId: settings.secondaryApiKeySecretId,
+					},
 					transport,
-					endpoint: settings.secondaryEndpoint,
-					model: settings.secondaryModel,
-					apiKeySecretId: settings.secondaryApiKeySecretId,
 					getApiKey,
-				})
-			: null;
+				);
 	return { primary, secondary };
 }
 

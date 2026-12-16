@@ -46,18 +46,18 @@ const MALFORMED = 'malformed provider response';
 
 export class OllamaAdapter implements AiProviderPort {
 	readonly modelId: string;
-	private readonly endpoint: string;
-	private probeState: 'unknown' | 'ok' | 'failed' = 'unknown';
-	private probePromise: Promise<void> | null = null;
-	private probeModels: string[] = [];
-	private probeReason: string | undefined;
+	protected readonly endpoint: string;
+	protected probeState: 'unknown' | 'ok' | 'failed' = 'unknown';
+	protected probePromise: Promise<void> | null = null;
+	protected probeModels: string[] = [];
+	protected probeReason: string | undefined;
 
-	constructor(private readonly deps: OllamaAdapterDeps) {
+	constructor(protected readonly deps: OllamaAdapterDeps) {
 		this.modelId = deps.model;
 		this.endpoint = deps.endpoint.replace(/\/+$/, '');
 	}
 
-	private async authHeaders(): Promise<Record<string, string>> {
+	protected async authHeaders(): Promise<Record<string, string>> {
 		const headers: Record<string, string> = { 'Content-Type': 'application/json' };
 		const secretId = this.deps.apiKeySecretId;
 		if (secretId !== undefined && secretId !== '' && this.deps.getApiKey !== undefined) {
@@ -72,18 +72,29 @@ export class OllamaAdapter implements AiProviderPort {
 		return headers;
 	}
 
-	private unavailable(): AiError {
+	protected unavailable(): AiError {
 		return { kind: 'unavailable', reason: this.probeReason ?? UNAVAILABLE_REASON };
 	}
 
+	/** Probe path for this wire family (the OpenAI-compatible subclass overrides it). */
+	protected probePath(): string {
+		return '/api/tags';
+	}
+
+	/** Parses a probe body into model ids, or null when the shape is wrong. */
+	protected parseProbeModels(json: unknown): string[] | null {
+		const parsed = tagsSchema.safeParse(json);
+		return parsed.success ? (parsed.data.models ?? []).map((m) => m.name) : null;
+	}
+
 	/** Runs the probe once (memoized, failure included) and records its outcome. */
-	private ensureProbe(): Promise<void> {
+	protected ensureProbe(): Promise<void> {
 		if (this.probeState !== 'unknown') return Promise.resolve();
 		if (this.probePromise !== null) return this.probePromise;
 		this.probePromise = (async (): Promise<void> => {
 			try {
 				const res = await this.deps.transport({
-					url: `${this.endpoint}/api/tags`,
+					url: `${this.endpoint}${this.probePath()}`,
 					method: 'GET',
 					headers: await this.authHeaders(),
 				});
@@ -92,13 +103,13 @@ export class OllamaAdapter implements AiProviderPort {
 					this.probeReason = UNAVAILABLE_REASON;
 					return;
 				}
-				const parsed = tagsSchema.safeParse(res.json);
-				if (!parsed.success) {
+				const models = this.parseProbeModels(res.json);
+				if (models === null) {
 					this.probeState = 'failed';
 					this.probeReason = MALFORMED;
 					return;
 				}
-				this.probeModels = (parsed.data.models ?? []).map((m) => m.name);
+				this.probeModels = models;
 				this.probeState = 'ok';
 			} catch {
 				this.probeState = 'failed';
@@ -122,7 +133,7 @@ export class OllamaAdapter implements AiProviderPort {
 		return { embed: true, chat: true, decide: false, models: [...this.probeModels] };
 	}
 
-	private async post(path: string, body: unknown): Promise<Result<unknown, AiError>> {
+	protected async post(path: string, body: unknown): Promise<Result<unknown, AiError>> {
 		let res: Awaited<ReturnType<AiTransport>>;
 		try {
 			res = await this.deps.transport({
