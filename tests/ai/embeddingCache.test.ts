@@ -5,8 +5,11 @@ import {
 	EmbeddingCache,
 	MemoryEmbeddingStore,
 	embeddingDbName,
+	embeddingKey,
 	openEmbeddingCache,
+	type EmbeddingRowStore,
 } from '../../src/ai/embeddingCache';
+import type { AiProviderPort } from '../../src/ai/port';
 import { FakeTransport } from './fakeTransport';
 
 /**
@@ -60,6 +63,91 @@ describe('EmbeddingCache memory store', () => {
 		const result = await cache.getOrEmbed(portB, ['alpha', 'beta']);
 		expect(result.ok).toBe(true);
 		expect(embedCalls()).toBe(2);
+	});
+
+	it('reads a dims-mismatched row as a miss and drops it (dimension-poisoning guard)', async () => {
+		const store = new MemoryEmbeddingStore();
+		const cache = new EmbeddingCache(store);
+		await cache.put('m1', 'hello', new Float32Array([1, 2, 3]));
+		expect(await cache.get('m1', 'hello', 4)).toBeNull();
+		// The poisoned row is gone for good, not merely filtered for this read.
+		expect(await cache.get('m1', 'hello', 3)).toBeNull();
+	});
+
+	it('re-embeds cached rows whose dims disagree with the live model batch', async () => {
+		const cache = new EmbeddingCache(new MemoryEmbeddingStore());
+		await cache.put('embed-model', 'alpha', new Float32Array([9, 9, 9]));
+		const port: AiProviderPort = {
+			modelId: 'embed-model',
+			capabilities: async () => ({ embed: true, chat: true, decide: false, models: ['embed-model'] }),
+			embed: async (texts) => ({
+				ok: true,
+				value: texts.map(() => new Float32Array([0.1, 0.2, 0.3, 0.4])),
+			}),
+			chat: async () => ({ ok: false, error: { kind: 'unavailable', reason: 'stub' } }),
+			decide: async () => ({ ok: true, value: null }),
+		};
+		const result = await cache.getOrEmbed(port, ['alpha', 'beta']);
+		expect(result.ok).toBe(true);
+		if (!result.ok) throw new Error('expected embed to succeed');
+		expect(result.value[0]).toHaveLength(4);
+		expect(result.value[1]).toHaveLength(4);
+		// The poisoned dims-3 row was replaced by the live dims-4 row.
+		expect(await cache.get('embed-model', 'alpha', 4)).not.toBeNull();
+	});
+
+	it('flips to disabled on a quota-throwing store and keeps returning misses without throwing', async () => {
+		const quota = new DOMException('full', 'QuotaExceededError');
+		const store: EmbeddingRowStore = {
+			get: async () => undefined,
+			put: async () => {
+				throw quota;
+			},
+			delete: async () => undefined,
+			count: async () => 0,
+			totalBytes: async () => 0,
+			oldestKeys: async () => [],
+			close: () => undefined,
+		};
+		const cache = new EmbeddingCache(store);
+		await expect(cache.put('m1', 'hello', new Float32Array([1, 2]))).resolves.toBeUndefined();
+		expect(cache.status).toBe('disabled');
+		expect(await cache.get('m1', 'hello')).toBeNull();
+		await expect(cache.put('m1', 'again', new Float32Array([3]))).resolves.toBeUndefined();
+	});
+
+	it('drops and reports a corrupt persisted row on read', async () => {
+		const store = new MemoryEmbeddingStore();
+		const logs: string[] = [];
+		const cache = new EmbeddingCache(store, { log: (m) => logs.push(m) });
+		await cache.put('m1', 'hello', new Float32Array([1, 2]));
+		const key = embeddingKey('m1', 'hello');
+		await store.put({
+			key,
+			modelId: 'm1',
+			contentHash: 'whatever',
+			dims: 2,
+			// @ts-expect-error corrupt fixture row on purpose
+			vector: 'not-an-array',
+			updatedAt: 1,
+		});
+		expect(await cache.get('m1', 'hello')).toBeNull();
+		expect(await store.get(key)).toBeUndefined();
+		expect(logs.join(' ')).toContain('dropping corrupt row');
+	});
+
+	it('evicts oldest-updatedAt first once the entry cap passes', async () => {
+		let tick = 0;
+		const cache = new EmbeddingCache(new MemoryEmbeddingStore(), {
+			maxEntries: 2,
+			now: () => (tick += 1),
+		});
+		await cache.put('m1', 'one', new Float32Array([1]));
+		await cache.put('m1', 'two', new Float32Array([2]));
+		await cache.put('m1', 'three', new Float32Array([3]));
+		expect(await cache.get('m1', 'one')).toBeNull();
+		expect(await cache.get('m1', 'two')).not.toBeNull();
+		expect(await cache.get('m1', 'three')).not.toBeNull();
 	});
 
 	it('round-trips a direct put/get and reports the pinned caps', async () => {

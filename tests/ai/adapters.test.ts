@@ -128,3 +128,49 @@ describe('OllamaAdapter chat', () => {
 		expect(vi).toBeTypeOf('object');
 	});
 });
+
+describe('OllamaAdapter degraded probe', () => {
+	it('capabilities against a throwing transport resolves typed-unavailable and never rejects', async () => {
+		const adapter = new OllamaAdapter({
+			transport: async () => {
+				throw new Error('connection refused');
+			},
+			endpoint: ENDPOINT,
+			model: 'test-model',
+		});
+		const caps = await adapter.capabilities();
+		expect(caps.embed).toBe(false);
+		expect(caps.chat).toBe(false);
+		expect(caps.decide).toBe(false);
+		expect(caps.reason).toContain('unavailable');
+	});
+
+	it('embed/chat after a failed probe return typed errs without issuing embed/chat requests', async () => {
+		const fake = new FakeTransport();
+		// No routes at all: the /api/tags probe throws inside the transport.
+		const adapter = makeAdapter(fake);
+		const caps = await adapter.capabilities();
+		expect(caps.chat).toBe(false);
+		fake.requests.length = 0;
+
+		const chat = await adapter.chat({ prompt: 'x' });
+		const embed = await adapter.embed(['hello']);
+		expect(chat.ok).toBe(false);
+		expect(embed.ok).toBe(false);
+		if (!chat.ok) expect(chat.error.kind).toBe('unavailable');
+		if (!embed.ok) expect(embed.error.kind).toBe('unavailable');
+		const workRequests = fake.requests.filter(
+			(r) => r.url.endsWith('/api/chat') || r.url.endsWith('/api/embed'),
+		);
+		expect(workRequests).toHaveLength(0);
+	});
+
+	it('a malformed probe payload reports the malformed reason, never a throw', async () => {
+		const fake = new FakeTransport();
+		fake.route('/api/tags', { models: [{ name: 42 }] });
+		const adapter = makeAdapter(fake);
+		const caps = await adapter.capabilities();
+		expect(caps.chat).toBe(false);
+		expect(caps.reason).toBe('malformed provider response');
+	});
+});
