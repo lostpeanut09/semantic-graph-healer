@@ -117,7 +117,7 @@ describe('createLayoutState', () => {
 		const state = createLayoutState(view);
 
 		expect(state.positions.length).toBe(3 * n);
-		expect(state.displacements.length).toBe(n);
+		expect(state.displacements.length).toBe(3 * n);
 		expect(state.octree.child.length).toBe(state.octree.capacity * 8);
 		expect(state.octree.body.length).toBe(state.octree.capacity);
 		expect(state.octree.mass.length).toBe(state.octree.capacity);
