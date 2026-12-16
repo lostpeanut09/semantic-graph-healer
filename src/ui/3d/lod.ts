@@ -6,6 +6,7 @@
  * THREE_D_CONSTANTS, so each tier boundary and sampling order is testable
  * without a GPU.
  */
+import type { EdgeKind, TypedEdge } from '../../model/graph';
 import { THREE_D_CONSTANTS, type LodConstants } from './constants';
 
 /** The three detail tiers, from richest to most aggregated. */
@@ -55,4 +56,61 @@ export function selectTier(
 	// Downward: leave the current tier only below the leave margin.
 	while (tier > plain && count < thresholds[tier - 1]! * (1 - ratio)) tier -= 1;
 	return TIER_ORDER[tier]!;
+}
+
+/** What one LOD tier keeps: the tier plus the switches and caps it implies. */
+export interface LodPlan {
+	readonly tier: LodTier;
+	readonly dropLabels: boolean;
+	readonly aggregate: boolean;
+	readonly nodeLimit: number;
+	readonly edgeLimit: number;
+}
+
+/** Builds the tier plan; the stub always claims full detail. */
+export function planLod(
+	_counts: LodCounts,
+	_previous: LodTier | null,
+	_constants: LodConstants = THREE_D_CONSTANTS.lod,
+): LodPlan {
+	return { tier: 'full', dropLabels: false, aggregate: false, nodeLimit: 0, edgeLimit: 0 };
+}
+
+/** Total edge priority; the stub ranks everything equal. */
+export function compareEdgePriority(
+	_a: TypedEdge,
+	_b: TypedEdge,
+	_kindRank: Readonly<Record<EdgeKind, number>> = THREE_D_CONSTANTS.edgePriority.kindRank,
+): number {
+	return 0;
+}
+
+/** Highest-priority edges, capped; the stub returns nothing. */
+export function sampleEdges(_edges: readonly TypedEdge[], _limit: number): readonly TypedEdge[] {
+	return Object.freeze([]);
+}
+
+/** One aggregated node per community bucket. */
+export interface AggregateNode {
+	readonly key: string;
+	readonly community: number | null;
+	readonly memberCount: number;
+}
+
+/** One collapsed edge between two buckets, weighted by the edges it represents. */
+export interface AggregateEdge {
+	readonly source: string;
+	readonly target: string;
+	readonly weight: number;
+}
+
+/** Collapses the graph by community; the stub returns nothing. */
+export function aggregateByCommunity(
+	_nodes: readonly string[],
+	_edges: readonly TypedEdge[],
+	_communityByPath: ReadonlyMap<string, number | null>,
+	_limit: number,
+	_constants: LodConstants = THREE_D_CONSTANTS.lod,
+): { readonly nodes: readonly AggregateNode[]; readonly edges: readonly AggregateEdge[] } {
+	return { nodes: Object.freeze([]), edges: Object.freeze([]) };
 }
