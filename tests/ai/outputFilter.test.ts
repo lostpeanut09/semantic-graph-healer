@@ -74,3 +74,56 @@ describe('parseModelReply loose mode (strict filter off)', () => {
 		expect(parsed?.rationale).toContain('links look intact');
 	});
 });
+
+describe('parseModelReply completion legs (10-04 Task 1)', () => {
+	it('drops a JSON reply whose verdict is outside the enum', () => {
+		expect(parseModelReply('{"verdict":"BANANA","confidence":0.9,"rationale":"x"}')).toBeNull();
+		expect(parseModelReply('{"verdict":"MAYBE","confidence":0.9,"rationale":"x"}', { strict: false })).toBeNull();
+		// Enum verdicts normalize case; winner names (WINNER shape) stay exempt above.
+		expect(parseModelReply('{"verdict":"stable","confidence":0.9,"rationale":"x"}')?.verdict).toBe('STABLE');
+	});
+
+	it('drops replies missing a required field, with a non-numeric score, or an empty rationale', () => {
+		expect(parseModelReply('{"verdict":"STABLE","rationale":"x"}')).toBeNull();
+		expect(parseModelReply('{"verdict":"STABLE","confidence":"high","rationale":"x"}')).toBeNull();
+		expect(parseModelReply('{"verdict":"STABLE","confidence":0.9,"rationale":"   "}')).toBeNull();
+		expect(parseModelReply('{"verdict":"STABLE","confidence":0.9}')).toBeNull();
+	});
+
+	it('clamps 0-100 scale scores 137 and -5 into [0,1] on the JSON path', () => {
+		expect(parseModelReply('{"verdict":"STABLE","confidence":137,"rationale":"x"}')?.confidence).toBe(1);
+		expect(parseModelReply('{"verdict":"STABLE","confidence":-5,"rationale":"x"}')?.confidence).toBe(0);
+	});
+
+	it('treats a leading error string as no answer, never a parsed verdict (CR-01 guard)', () => {
+		expect(
+			parseModelReply('Status: ERROR WINNER: [[Home]] | SCORE: 82% | WHY: decoy'),
+		).toBeNull();
+		expect(parseModelReply('ERROR: {"verdict":"STABLE","confidence":0.9,"rationale":"x"}')).toBeNull();
+	});
+
+	it('bounds matching to a leading slice: a verdict past the bound is invisible', () => {
+		const far = 'x'.repeat(9000) + 'WINNER: [[Home]] | SCORE: 82% | WHY: far away';
+		expect(parseModelReply(far)).toBeNull();
+		expect(parseModelReply(far, { strict: false })).toBeNull();
+	});
+
+	it('toggle OFF still requires an in-enum verdict and a numeric score', () => {
+		// No numeric score anywhere: never a guessed 0.5 default.
+		expect(parseModelReply('STABLE because the links look intact', { strict: false })).toBeNull();
+		expect(parseModelReply('Verdict: STABLE because the links look intact', { strict: false })).toBeNull();
+		// Out-of-enum prose never parses, loose or strict.
+		expect(parseModelReply('BANANA confidence 0.9 because reasons', { strict: false })).toBeNull();
+	});
+
+	it('toggle OFF still strips the audit block before the bounded parse', () => {
+		const parsed = parseModelReply(
+			'<tribunal_audit>Verdict: CONFLICT confidence 0.1 decoy rationale</tribunal_audit>Verdict: STABLE because links intact (confidence 0.7)',
+			{ strict: false },
+		);
+		expect(parsed?.verdict).toBe('STABLE');
+		expect(parsed?.confidence).toBeCloseTo(0.7);
+		expect(parsed?.rationale).not.toContain('decoy');
+		expect(parsed?.rationale).not.toContain('CONFLICT');
+	});
+});

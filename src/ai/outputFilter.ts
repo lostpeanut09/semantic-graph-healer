@@ -6,9 +6,19 @@
  * wikilink brackets from winner names, cap the rationale, and let only
  * parsed data fields survive as plain text. Malformed replies return null
  * (the model entry is dropped), never a guess-parsed verdict.
+ *
+ * Completion semantics (pinned in plan 10-04): a JSON `verdict` field must be
+ * in the internal enum (WINNER names are note names and stay exempt); toggle
+ * OFF relaxes only the strict shape - the bounded parse still requires an
+ * in-enum verdict and a numeric score, never a guessed default. A leading
+ * error string (the old CR-01 guard) is no answer at all, and matching runs
+ * over a bounded leading slice so pathological replies stay linear-cost.
  */
 
 const MAX_RATIONALE_CHARS = 500;
+const MAX_MODEL_TEXT_CHARS = 8000;
+const VERDICT_ENUM: ReadonlySet<string> = new Set(['STABLE', 'CONFLICT', 'UNCERTAIN', 'REJECTED']);
+const ERROR_LEAD_RE = /^(?:status\s*:\s*error|error\s*[:-])/i;
 const AUDIT_BLOCK = /<tribunal_audit\b[^>]*>[\s\S]*?<\/tribunal_audit\s*>/gi;
 
 /** One parsed model reply: data fields only, plain text. */
@@ -49,8 +59,17 @@ function fromRecord(record: Record<string, unknown>): ParsedModelReply | null {
 	if (typeof rationaleRaw !== 'string' || rationaleRaw.trim() === '') return null;
 	const confidence = clampConfidence(confidenceRaw);
 	if (Number.isNaN(confidence)) return null;
-	const verdict = cleanName(verdictRaw);
-	if (verdict === '') return null;
+	let verdict: string;
+	if (record['verdict'] !== undefined) {
+		// The JSON verdict field is enum-pinned (case-normalized); the legacy
+		// winner field below names a note, not a verdict, and stays exempt.
+		const normalized = cleanName(verdictRaw).toUpperCase();
+		if (!VERDICT_ENUM.has(normalized)) return null;
+		verdict = normalized;
+	} else {
+		verdict = cleanName(verdictRaw);
+		if (verdict === '') return null;
+	}
 	return { verdict, confidence, rationale: cleanRationale(rationaleRaw) };
 }
 
@@ -94,10 +113,19 @@ const LOOSE_SCORE_RE = /(\d+(?:\.\d+)?)\s*(%|confidence)?/i;
 function tryLoose(text: string): ParsedModelReply | null {
 	const verdictMatch = LOOSE_VERDICT_RE.exec(text);
 	if (verdictMatch === null) return null;
+	// Toggle OFF relaxes the strict shape only: an in-enum verdict (regex
+	// above) plus a numeric score are still required - never a guessed 0.5.
 	const scoreMatch = LOOSE_SCORE_RE.exec(text.slice(verdictMatch.index + verdictMatch[0].length));
-	const confidence = scoreMatch === null ? 0.5 : clampConfidence(Number(scoreMatch[1]));
+	if (scoreMatch === null) return null;
+	const confidence = clampConfidence(Number(scoreMatch[1]));
 	if (Number.isNaN(confidence)) return null;
-	const rationale = cleanRationale(text.replace(verdictMatch[0], '').replace(/\bconfidence\b/i, ''));
+	const rationale = cleanRationale(
+		text
+			.replace(verdictMatch[0], '')
+			.replace(scoreMatch[0].trim(), '')
+			.replace(/\bconfidence\b/gi, '')
+			.replace(/\bscore\b/gi, ''),
+	);
 	if (rationale === '') return null;
 	return { verdict: (verdictMatch[1] ?? '').toUpperCase(), confidence, rationale };
 }
@@ -109,7 +137,10 @@ function tryLoose(text: string): ParsedModelReply | null {
  */
 export function parseModelReply(text: string, options?: { strict?: boolean }): ParsedModelReply | null {
 	if (typeof text !== 'string') return null;
-	const body = stripAuditBlocks(text).trim();
+	// Bounded slice before any matching: pathological replies stay linear-cost.
+	const body = stripAuditBlocks(text).slice(0, MAX_MODEL_TEXT_CHARS).trim();
 	if (body === '') return null;
+	// CR-01 guard: an error string is no answer, even if it quotes a verdict shape.
+	if (ERROR_LEAD_RE.test(body)) return null;
 	return tryJson(body) ?? tryWinnerShape(body) ?? (options?.strict === false ? tryLoose(body) : null);
 }
