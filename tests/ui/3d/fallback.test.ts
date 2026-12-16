@@ -178,7 +178,6 @@ describe('openView3d fallback', () => {
 describe('fallback isolation', () => {
 	it('still mounts the dashboard in the same app after the 3D view fell back', async () => {
 		const app = App.createConfigured__({ files: {} });
-		const leaf = new MockLeaf(app);
 		const container = createDiv();
 		const handle = await openView3d(
 			container,

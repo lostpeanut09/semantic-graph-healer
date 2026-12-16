@@ -46,8 +46,9 @@ import { recordLazyEntryEvaluation } from './lazyState';
 import { createLayoutState, runLayout, type LayoutOptions } from './layout3d';
 import { aggregateByCommunity, planLod, sampleEdges, type LodTier } from './lod';
 import { defaultEdgeColor, rankCommunities } from './palette';
-import type { RendererFactory } from './rendererPort';
+import type { RendererFactory, RendererPort } from './rendererPort';
 import { createThreeRenderer } from './threeRenderer';
+import { probeWebgl } from './webglProbe';
 
 recordLazyEntryEvaluation();
 
@@ -131,20 +132,84 @@ function toVisualEdge(edge: TypedEdge): VisualEdge {
 	};
 }
 
+/** One mounted scene inside the stable public handle. */
+interface MountedView {
+	focus(path?: string): void;
+	dispose(): void;
+}
+
+/** The typed fallback state: the two ways the 3D mount can decline to render. */
+export type View3dFallbackState = { kind: 'webgl-unavailable' } | { kind: 'mount-failed' };
+
+/** The locked fallback sentences: plain text, the 2D dashboard named as the remaining path. */
+const FALLBACK_MESSAGES: Readonly<Record<View3dFallbackState['kind'], string>> = Object.freeze({
+	'webgl-unavailable':
+		'The 3D view could not start: WebGL is unavailable in this window. The 2D graph dashboard remains fully usable.',
+	'mount-failed':
+		'The 3D view could not start: the renderer could not be created. The 2D graph dashboard remains fully usable.',
+});
+
+/** Renders the typed fallback as one plain-text paragraph (never markup). */
+function renderFallback(container: HTMLElement, state: View3dFallbackState): void {
+	container.createEl('p', { cls: 'sgh-3d-fallback', text: FALLBACK_MESSAGES[state.kind] });
+}
+
+/** A mount that renders nothing: the fallback already owns the container. */
+function declinedMount(): MountedView {
+	return { focus: () => undefined, dispose: () => undefined };
+}
+
 /** Mounts the 3D scene into `container`; the caller owns container and handle. */
 export async function openView3d(
 	container: HTMLElement,
 	deps: View3dDeps,
 ): Promise<View3dHandle> {
+	let current: MountedView | null = null;
+	const disposeCurrent = (): void => {
+		current?.dispose();
+		current = null;
+	};
+	current = await mountView3d(container, container.ownerDocument, deps);
+	return {
+		focus: (path?: string): void => current?.focus(path),
+		dispose: disposeCurrent,
+		// Pop-out migration: the old-document mount is disposed, then the same
+		// container is re-opened against the new window's document.
+		reopen: async (win: Window): Promise<void> => {
+			disposeCurrent();
+			container.textContent = '';
+			current = await mountView3d(container, win.document, deps);
+		},
+	};
+}
+
+/** One scene mount against a given document; the reopen path reuses it. */
+async function mountView3d(
+	container: HTMLElement,
+	document: Document,
+	deps: View3dDeps,
+): Promise<MountedView> {
 	const constants = deps.constants ?? THREE_D_CONSTANTS;
-	const document = container.ownerDocument;
-	// The Obsidian global helper (document-aware via activeDocument) satisfies the
-	// DOM-helper lint rule; Document itself exposes no createEl in the typings.
 	const canvas = (deps.createCanvas ?? (() => createEl('canvas')))(document);
+
+	// Probe before creation: three's constructor throws with no context, and a
+	// probe that never throws is the only way to decide without a try/catch.
+	const mode = probeWebgl(canvas);
+	if (mode === null) {
+		renderFallback(container, { kind: 'webgl-unavailable' });
+		return declinedMount();
+	}
+
 	const createRenderer = deps.createRenderer ?? createThreeRenderer;
-	// Allowed to throw (no WebGL context): nothing has been created yet, so the
-	// caller's failure path has nothing to leak.
-	const renderer = createRenderer(canvas);
+	let renderer: RendererPort;
+	try {
+		renderer = createRenderer(canvas);
+	} catch {
+		// The probe passed but the constructor still threw (context races, GPU
+		// resets): the same typed fallback, and nothing was created to leak.
+		renderFallback(container, { kind: 'mount-failed' });
+		return declinedMount();
+	}
 
 	const requestFrame =
 		deps.requestFrame ?? ((callback: FrameRequestCallback) => window.requestAnimationFrame(callback));
@@ -155,10 +220,19 @@ export async function openView3d(
 	let rafId: number | null = null;
 	let disposed = false;
 
+	// Context loss after a successful mount: tear everything down through the
+	// same idempotent path, then leave the typed fallback in the container.
+	function onContextLost(): void {
+		cleanup();
+		renderFallback(container, { kind: 'webgl-unavailable' });
+	}
+
 	// The one cleanup path: idempotent, and the finally of both success and failure.
-	const cleanup = (): void => {
+	function cleanup(): void {
 		if (disposed) return;
 		disposed = true;
+		// The listener goes first: forceContextLoss below can re-dispatch the event.
+		canvas.removeEventListener('webglcontextlost', onContextLost);
 		if (rafId !== null) {
 			cancelFrame(rafId);
 			rafId = null;
@@ -168,7 +242,9 @@ export async function openView3d(
 		renderer.dispose();
 		renderer.forceContextLoss();
 		canvas.remove();
-	};
+	}
+
+	canvas.addEventListener('webglcontextlost', onContextLost);
 
 	try {
 		const width = clampDimension(container.clientWidth, constants.caps.maxCanvasPx);
@@ -335,7 +411,7 @@ export async function openView3d(
 		renderer.render(scene, camera);
 		rafId = requestFrame(frame);
 
-		return { focus, dispose: cleanup, reopen: async () => undefined };
+		return { focus, dispose: cleanup };
 	} catch (error) {
 		cleanup();
 		throw error;

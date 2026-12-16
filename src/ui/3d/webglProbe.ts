@@ -14,6 +14,31 @@ export interface CanvasLike {
 }
 
 /** Probes a canvas-like for a WebGL context, WebGL2 first; never throws. */
-export function probeWebgl(_canvas: CanvasLike | null | undefined): WebglMode {
+export function probeWebgl(canvas: CanvasLike | null | undefined): WebglMode {
+	if (canvas === null || canvas === undefined) return null;
+
+	// The method read itself is guarded: a hostile getter reads as absent.
+	let getContext: ((id: string) => unknown) | undefined;
+	try {
+		const candidate = canvas.getContext;
+		if (typeof candidate === 'function') getContext = candidate;
+	} catch {
+		return null;
+	}
+	if (getContext === undefined) return null;
+
+	// Each context attempt is guarded and bound to the canvas: jsdom's
+	// implementation throws when called unbound, and a broken one must not
+	// stop the legacy probe.
+	try {
+		if (getContext.call(canvas, 'webgl2')) return 'webgl2';
+	} catch {
+		// Fall through to WebGL1.
+	}
+	try {
+		if (getContext.call(canvas, 'webgl')) return 'webgl';
+	} catch {
+		return null;
+	}
 	return null;
 }
