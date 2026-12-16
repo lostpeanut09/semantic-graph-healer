@@ -31,6 +31,11 @@ function colorAt(buffers: NodeBuffers, index: number): string {
 	return `${buffers.colors[base]!},${buffers.colors[base + 1]!},${buffers.colors[base + 2]!}`;
 }
 
+/** The same key for an RGB triple that has not been through Float32 storage yet. */
+function colorKey({ r, g, b }: { r: number; g: number; b: number }): string {
+	return `${Math.fround(r)},${Math.fround(g)},${Math.fround(b)}`;
+}
+
 describe('buildNodeInstances', () => {
 	it('writes one 16-float matrix and one 3-float color per positioned node', () => {
 		const nodes = [
@@ -58,7 +63,7 @@ describe('buildNodeInstances', () => {
 
 		const expected = [communityColor(7, RANKS), communityColor(3, RANKS), communityColor(99, RANKS)];
 		expected.forEach((rgb, index) => {
-			expect(colorAt(buffers, index)).toBe(`${rgb.r},${rgb.g},${rgb.b}`);
+			expect(colorAt(buffers, index)).toBe(colorKey(rgb));
 		});
 	});
 
@@ -85,8 +90,7 @@ describe('buildNodeInstances', () => {
 
 		const buffers = buildNodeInstances(nodes, RANKS);
 
-		const ghost = ghostColor();
-		expect(colorAt(buffers, 0)).toBe(`${ghost.r},${ghost.g},${ghost.b}`);
+		expect(colorAt(buffers, 0)).toBe(colorKey(ghostColor()));
 		expect(scaleAt(buffers, 0)).toBe(GEOMETRY.minNodeRadius);
 		expect(scaleAt(buffers, 1)).toBe(GEOMETRY.minNodeRadius);
 	});
