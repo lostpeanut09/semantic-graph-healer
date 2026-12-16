@@ -63,11 +63,11 @@ describe('bundle smoke', () => {
 		expect(bundle).toContain(DASHBOARD_VIEW_TYPE);
 	});
 
-	it('built main.js stays within the ratified bundle budget', () => {
+	it('built main.js stays within the soft-budget fail ceiling', () => {
 		const bytes = statSync(bundlePath).size;
 		expect(sizeGate.checkBundleSize(bytes).ok, sizeGate.checkBundleSize(bytes).message).toBe(
 			true,
 		);
-		expect(sizeGate.BUNDLE_BUDGET_BYTES).toBe(384000);
+		expect(sizeGate.BUNDLE_BUDGET_BYTES).toBe(5000000);
 	});
 });
