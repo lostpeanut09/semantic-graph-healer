@@ -7,6 +7,7 @@
  * the driver can move to a worker without an API change and tests need no GPU
  * and no real time (T-11-04, T-11-05).
  */
+import { mulberry32 } from '../../core/analysis/random';
 import type { GraphView } from '../../core/detection/graphView';
 import { THREE_D_CONSTANTS } from './constants';
 
@@ -82,15 +83,55 @@ function createOctreeScratch(n: number): OctreeScratch {
 	};
 }
 
+/**
+ * Collects each undirected link once as a (lo, hi) index pair. Iterating the
+ * sorted notes and their sorted out-neighbors and keying on the ordered pair
+ * means a reciprocal link attracts once instead of twice, whatever its
+ * direction, and the pair order is fixed by the note order.
+ */
+function collectPairs(view: GraphView, n: number): Int32Array {
+	const index = new Map<string, number>();
+	for (let i = 0; i < n; i++) index.set(view.sortedNotes[i]!, i);
+
+	const seen = new Set<number>();
+	const pairs: number[] = [];
+	for (const note of view.sortedNotes) {
+		const from = index.get(note)!;
+		for (const target of view.out(note)) {
+			const to = index.get(target);
+			if (to === undefined) continue;
+			const lo = from < to ? from : to;
+			const hi = from < to ? to : from;
+			const key = lo * n + hi;
+			if (seen.has(key)) continue;
+			seen.add(key);
+			pairs.push(lo, hi);
+		}
+	}
+	return Int32Array.from(pairs);
+}
+
+/**
+ * Builds the layout state: positions from one `mulberry32(seed)` stream in
+ * sorted-note order (a unit cube around the origin), one preallocated buffer
+ * per consumer, and the unique undirected pair list. Deterministic by
+ * construction: the same graph and seed always yield bit-identical arrays.
+ */
 export function createLayoutState(view: GraphView, options: LayoutOptions = {}): LayoutState {
 	const resolved = resolveOptions(options);
+	const n = view.sortedNotes.length;
+
+	const positions = new Float32Array(3 * n);
+	const random = mulberry32(resolved.seed);
+	for (let i = 0; i < positions.length; i++) positions[i] = random() - 0.5;
+
 	return {
 		view,
-		positions: new Float32Array(0),
-		displacements: new Float32Array(0),
+		positions,
+		displacements: new Float32Array(n),
 		alpha: resolved.alphaStart,
 		options: resolved,
-		octree: createOctreeScratch(view.sortedNotes.length),
-		pairs: new Int32Array(0),
+		octree: createOctreeScratch(n),
+		pairs: collectPairs(view, n),
 	};
 }
