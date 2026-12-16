@@ -194,6 +194,19 @@ describe('View3d mount', () => {
 		expect(harness.renderers[0]!.renders).toHaveLength(1);
 		expect(harness.view.contentEl.querySelectorAll('canvas')).toHaveLength(1);
 	});
+
+	it('renders the typed fallback instead of a scene when the canvas has no WebGL context', async () => {
+		// The harness injects `fakeCanvas('webgl2')` for every mount that expects a
+		// render; this mount deliberately passes the context-less canvas, so the
+		// two outcomes are asserted for opposite inputs and never contradict.
+		const harness = createHarness({ overrides: { createCanvas: () => fakeCanvas(null) } });
+		await harness.view.onOpen();
+
+		expect(harness.renderers).toHaveLength(0);
+		expect(harness.view.contentEl.querySelector('canvas')).toBeNull();
+		expect(harness.view.contentEl.textContent).toContain('2D graph dashboard');
+		expect(harness.raf.pending()).toBe(0);
+	});
 });
 
 describe('View3d disposal', () => {
@@ -309,7 +322,11 @@ describe('View3d stale async guard', () => {
 		const gate = new Promise<void>((resolve) => {
 			release = resolve;
 		});
-		const openSpy = vi.fn(async () => ({ focus: vi.fn(), dispose: vi.fn() }));
+		const openSpy = vi.fn(async () => ({
+			focus: vi.fn(),
+			dispose: vi.fn(),
+			reopen: vi.fn(async () => undefined),
+		}));
 		const harness = createHarness({
 			overrides: {
 				loadEntry: async () => {
@@ -338,7 +355,11 @@ describe('View3d stale async guard', () => {
 			mounted = resolve;
 		});
 		const dispose = vi.fn();
-		const handle: View3dHandle = { focus: vi.fn(), dispose };
+		const handle: View3dHandle = {
+			focus: vi.fn(),
+			dispose,
+			reopen: vi.fn(async () => undefined),
+		};
 		const harness = createHarness({
 			overrides: {
 				loadEntry: async () => ({

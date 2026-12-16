@@ -83,6 +83,8 @@ export interface View3dEntryModule {
 export interface View3dHandle {
 	focus(path?: string): void;
 	dispose(): void;
+	/** Re-mounts against a migrated (pop-out) window's document. */
+	reopen(win: Window): Promise<void>;
 }
 
 /** The entry's remembered tier: hysteresis needs the previous tier across opens. */
@@ -333,7 +335,7 @@ export async function openView3d(
 		renderer.render(scene, camera);
 		rafId = requestFrame(frame);
 
-		return { focus, dispose: cleanup };
+		return { focus, dispose: cleanup, reopen: async () => undefined };
 	} catch (error) {
 		cleanup();
 		throw error;

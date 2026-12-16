@@ -19,6 +19,11 @@ export const VIEW3D_VIEW_TYPE = 'sgh-3d-view';
 /** Prefix of the plain-text failure message; never markup (the container is host DOM). */
 const FAILURE_PREFIX = 'The 3D view could not start.';
 
+/** The contentEl surface pop-out migration needs, when the platform provides it. */
+interface WindowMigrationHost {
+	onWindowMigrated?: (listener: (win: Window) => unknown) => () => void;
+}
+
 /** One plain-text line for a failed mount; the detail is optional and never trusted as HTML. */
 function failureMessage(error: unknown): string {
 	const detail =
@@ -34,6 +39,8 @@ export class View3d extends ItemView {
 	private pendingFocus: string | undefined = undefined;
 	/** Bumped by every open and close; a completion from another epoch is discarded. */
 	private epoch = 0;
+	/** Unregisters the pop-out migration listener, when the platform provided one. */
+	private unregisterMigration: (() => void) | null = null;
 
 	constructor(
 		leaf: WorkspaceLeaf,
@@ -59,6 +66,7 @@ export class View3d extends ItemView {
 		// A second onOpen while mounted is a no-op: never mount twice into one contentEl.
 		if (this.handle !== null) return;
 		const epoch = ++this.epoch;
+		this.registerWindowMigration();
 		try {
 			const entry = await this.loadEntry();
 			// Closed (or reopened) while the lazy import was pending: never mount.
@@ -85,12 +93,42 @@ export class View3d extends ItemView {
 		// null the handle before disposing so a concurrent onOpen cannot no-op
 		// against a closing view. Finally empties even when dispose throws.
 		this.epoch += 1;
+		this.unregisterMigration?.();
+		this.unregisterMigration = null;
 		const handle = this.handle;
 		this.handle = null;
 		try {
 			handle?.dispose();
 		} finally {
 			this.contentEl.empty();
+		}
+	}
+
+	/** Registers the pop-out migration listener once, when the platform provides it. */
+	private registerWindowMigration(): void {
+		if (this.unregisterMigration !== null) return;
+		const host = this.contentEl as HTMLElement & WindowMigrationHost;
+		if (typeof host.onWindowMigrated !== 'function') return;
+		this.unregisterMigration = host.onWindowMigrated((win) => {
+			void this.handleWindowMigrated(win);
+		});
+	}
+
+	/**
+	 * Pop-out migration: the mount disposes its old-document renderer and
+	 * re-opens against the new window's document. Epoch-guarded like onOpen;
+	 * closed-during-remount disposes whatever the reopen installed.
+	 */
+	async handleWindowMigrated(win: Window): Promise<void> {
+		const epoch = this.epoch;
+		const handle = this.handle;
+		if (handle === null) return;
+		try {
+			await handle.reopen(win);
+			if (epoch !== this.epoch) handle.dispose();
+		} catch (error) {
+			if (epoch !== this.epoch) return;
+			this.renderFailure(error);
 		}
 	}
 
