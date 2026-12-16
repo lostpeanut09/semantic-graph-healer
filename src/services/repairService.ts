@@ -144,9 +144,9 @@ export interface RepairServiceDeps {
 	/** Per-kind batch gate threshold overrides; kinds absent here use the batch table default. */
 	readonly batchThresholds?: Readonly<Partial<Record<SuggestionKind, number>>>;
 	/**
-	 * Optional post-plan validators (service-level seam; Phase 10 registers the
-	 * AI tribunal/branch/tag validators here). Absent or empty = pass-through
-	 * no-op, and production wiring ships zero validators in this phase.
+	 * Optional post-plan validators (service-level seam). Absent or empty =
+	 * pass-through no-op; production registers the AI branch/tag validators
+	 * here only when a chat-capable provider is configured.
 	 */
 	readonly plannerValidators?: readonly RepairValidator[];
 	/**

@@ -120,7 +120,8 @@ import {
 	type RepairSummaryFile,
 } from './ui/repairConfirmationModal';
 import { ANALYSIS_WORKER_SOURCE } from './workers/workerSource';
-import { type AiProviderPort, type AiTransport } from './ai/port';
+import { DisabledAiPort, type AiProviderPort, type AiTransport } from './ai/port';
+import { buildAiValidators } from './ai/validators';
 import { buildEmbedPort, buildTribunalPorts, tribunalServiceFromPorts } from './ai/providerFactory';
 import { productionLoader } from './ai/inPluginEmbeddings';
 import { EmbeddingCache, embeddingDbName, openEmbeddingCache } from './ai/embeddingCache';
@@ -271,6 +272,10 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 	// in-plugin embedding route is enabled, otherwise the primary family port.
 	// Public so lifecycle/wiring guards can observe the construction.
 	aiEmbedPort: AiProviderPort | null = null;
+	// The primary family port (chat/embed): the same instance the tribunal
+	// composition builds, handed to the repair validators at registration.
+	// Public so lifecycle/wiring guards can observe the construction.
+	aiPrimaryPort: AiProviderPort | null = null;
 	// The device-local embedding cache instance, opened beside the index store.
 	embeddingCache: EmbeddingCache | null = null;
 	// The semantic-suggestions service (proximity + cross-thematic): built only
@@ -324,6 +329,7 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 		const tribunalPorts = buildTribunalPorts(this.settings.ai, this.aiTransport, (id) =>
 			this.keychain.get(id),
 		);
+		this.aiPrimaryPort = tribunalPorts.primary;
 		this.aiEmbedPort = buildEmbedPort(this.settings.ai, tribunalPorts.primary, productionLoader);
 		this.tribunalService = tribunalServiceFromPorts(this.settings.ai, tribunalPorts, (message) =>
 			this.logger.warn(message),
@@ -744,10 +750,14 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 			now: () => Date.now(),
 			log: (message) => this.logger.debug(message),
 		});
-		// No plannerValidators are wired until the AI phase lands its first
-		// validator (with its timeout budget); the seam is a no-op meanwhile.
+		// AI branch/tag validators register only when a chat-capable provider
+		// is configured - evaluated here, at construction from the live onload
+		// settings (re-registration on settings change is later automation
+		// territory). Unconfigured registers nothing: repair stays local-only
+		// and never blocks on AI; configured-but-failing rejects fail-closed.
 		this.repairService = new RepairService({
 			executor,
+			plannerValidators: buildAiValidators(this.settings.ai, () => this.aiPrimaryPort ?? new DisabledAiPort()),
 			planner: (suggestion, deps) => {
 				// Tag settings are read at plan time through the supplier the
 				// service forwards, so a settings change applies to the next plan

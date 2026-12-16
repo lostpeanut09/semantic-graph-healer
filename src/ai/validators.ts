@@ -355,3 +355,38 @@ export interface AiValidatorSettings {
 	readonly primaryTimeoutMs: number;
 	readonly validatorTimeoutMs: number;
 }
+
+/** Provider families that can answer a chat verdict; anything else stays local-only. */
+const CHAT_CAPABLE_PROVIDERS: ReadonlySet<string> = new Set(['ollama', 'openai']);
+
+/** A finite budget value, or the pinned fallback when settings carry junk. */
+function finiteOr(value: number, fallback: number): number {
+	return Number.isFinite(value) ? value : fallback;
+}
+
+/**
+ * The config-gated registry: `[branch, tag]` validators exactly when AI is
+ * enabled and the provider selects a chat-capable family, else `[]` - the
+ * port factory is not even invoked, so unconfigured means zero behavior
+ * change and local-only repair never blocks. Each validator's budget obeys
+ * the coordinator rule `max(validatorTimeoutMs, primaryTimeoutMs + 5000)`:
+ * the runner's race must outlast a healthy chat answer or every verdict
+ * would spuriously time out. Pure and re-callable; production evaluates it
+ * once at service construction (re-registration on settings change is
+ * later automation territory, never silently assumed live).
+ */
+export function buildAiValidators(
+	settings: AiValidatorSettings,
+	portFactory: () => AiProviderPort,
+): RepairValidator[] {
+	if (!settings.enabled || !CHAT_CAPABLE_PROVIDERS.has(settings.provider)) return [];
+	const timeoutMs = Math.max(
+		finiteOr(settings.validatorTimeoutMs, DEFAULT_CHAT_TIMEOUT_MS),
+		finiteOr(settings.primaryTimeoutMs, 10000) + 5000,
+	);
+	const port = portFactory();
+	return [
+		buildBranchValidator(port, { timeoutMs }),
+		buildTagValidator(port, { timeoutMs }),
+	];
+}

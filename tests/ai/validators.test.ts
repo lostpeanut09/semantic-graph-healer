@@ -8,7 +8,12 @@ import {
 	type ChatResult,
 } from '../../src/ai/port';
 import type { Result } from '../../src/model/errors';
-import { buildBranchValidator, buildTagValidator } from '../../src/ai/validators';
+import {
+	buildAiValidators,
+	buildBranchValidator,
+	buildTagValidator,
+	type AiValidatorSettings,
+} from '../../src/ai/validators';
 import type { Suggestion } from '../../src/core/detection/types';
 import type { RepairPlan } from '../../src/core/repair/repairPlan';
 import {
@@ -319,5 +324,95 @@ describe('kind scoping through the repair service', () => {
 		expect(own.ok).toBe(false);
 		if (!own.ok) expect(own.error.message).toContain('branch vetoed');
 		expect(port.chatCalls()).toBe(1);
+	});
+});
+
+describe('config-gated registration', () => {
+	const enabledOllama: AiValidatorSettings = {
+		enabled: true,
+		provider: 'ollama',
+		primaryTimeoutMs: 10000,
+		validatorTimeoutMs: 15000,
+	};
+
+	it('registers zero validators (and never touches the port factory) when unconfigured', async () => {
+		const port = stubPort(textReply('{"valid":false,"reason":"veto"}'));
+		let factoryCalls = 0;
+		const factory = (): AiProviderPort => {
+			factoryCalls += 1;
+			return port;
+		};
+		expect(buildAiValidators({ ...enabledOllama, enabled: false }, factory)).toEqual([]);
+		expect(buildAiValidators({ ...enabledOllama, provider: 'disabled' }, factory)).toEqual([]);
+		expect(buildAiValidators({ ...enabledOllama, provider: 'carrier-pigeon' }, factory)).toEqual([]);
+		expect(factoryCalls).toBe(0);
+
+		// Phase 08 behavior preserved byte-for-byte: no validators, zero chat calls.
+		const service = new RepairService({
+			executor: {} as unknown as RepairServiceDeps['executor'],
+			planner: async () => ({ ok: true as const, value: branchPlan() }),
+			memento: {} as unknown as RepairServiceDeps['memento'],
+			history: {} as unknown as RepairServiceDeps['history'],
+			ignore: { add: async () => undefined, has: () => false },
+			edges: () => [],
+			index: { whenIdle: async () => undefined },
+			plannerValidators: buildAiValidators({ ...enabledOllama, enabled: false }, factory),
+		});
+		const reviewed = await service.review(branchSuggestion());
+		expect(reviewed.ok).toBe(true);
+		expect(port.chatCalls()).toBe(0);
+	});
+
+	it('registers branch+tag validators over the coordinator-rule budget for chat families', () => {
+		const port = stubPort(textReply('VALID'));
+		for (const provider of ['ollama', 'openai']) {
+			const validators = buildAiValidators({ ...enabledOllama, provider }, () => port);
+			expect(validators.map((v) => v.kinds)).toEqual([['choose-branch'], ['propagate-tags']]);
+			for (const validator of validators) {
+				expect(validator.timeoutMs).toBeGreaterThanOrEqual(10000 + 5000);
+			}
+		}
+
+		// The arithmetic pinned against a second chat budget and a larger validator setting.
+		const slower = buildAiValidators({ ...enabledOllama, primaryTimeoutMs: 20000 }, () => port);
+		for (const validator of slower) {
+			expect(validator.timeoutMs).toBe(25000);
+		}
+		const roomy = buildAiValidators(
+			{ ...enabledOllama, primaryTimeoutMs: 10000, validatorTimeoutMs: 40000 },
+			() => port,
+		);
+		for (const validator of roomy) {
+			expect(validator.timeoutMs).toBe(40000);
+		}
+	});
+
+	it('fails closed on its own kinds when the configured provider is unreachable, others pass', async () => {
+		const port = stubPort(async () =>
+			errAi({ kind: 'unavailable', reason: 'provider disabled' }),
+		);
+		const service = new RepairService({
+			executor: {} as unknown as RepairServiceDeps['executor'],
+			planner: async () => ({ ok: true as const, value: branchPlan() }),
+			memento: {} as unknown as RepairServiceDeps['memento'],
+			history: {} as unknown as RepairServiceDeps['history'],
+			ignore: { add: async () => undefined, has: () => false },
+			edges: () => [],
+			index: { whenIdle: async () => undefined },
+			plannerValidators: buildAiValidators(enabledOllama, () => port),
+		});
+
+		const own = await service.review(branchSuggestion());
+		expect(own.ok).toBe(false);
+		if (!own.ok) expect(own.error.message).toContain('validator rejected choose-branch');
+
+		const callsAfterOwn = port.chatCalls();
+		expect(callsAfterOwn).toBeGreaterThan(0);
+		const other = await service.review({
+			kind: 'add-reciprocal',
+			payload: { from: 'A.md', to: 'B.md' },
+		});
+		expect(other.ok).toBe(true);
+		expect(port.chatCalls()).toBe(callsAfterOwn);
 	});
 });
