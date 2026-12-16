@@ -28,6 +28,18 @@ npm run test    # vitest with coverage
 4. Hot reload: the deploy touches `.hotreload` in the plugin folder when `hot-reload` is installed, and `hot-reload` reloads the plugin after 750 ms of silence. If the reload does not fire, fall back to reloading the plugin manually from the command palette.
 5. The deploy is worktree-safe: the repository root comes from the script location, not the current directory, so each worktree deploys its own build.
 
+## AI and network use
+
+Nothing leaves this device by default: with no provider configured, the plugin is fully local and deterministic and makes no network calls.
+
+When you configure a provider, prompts and bounded note excerpts go only to the endpoint you entered (Ollama, LocalAI, or an OpenAI-compatible API, localhost by default). Token counts are recorded per request. A cloud endpoint receives the same content only when you explicitly select one.
+
+The optional in-plugin embeddings CDN route fetches the pinned transformers.js build at `https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.web.js` and the default model `Xenova/all-MiniLM-L6-v2` only when you explicitly enable that route. The in-plugin path route instead loads the runtime from a folder you choose.
+
+The optional System-1 route calls the local Jev-compatible API at the endpoint you entered. Its probabilities are uncalibrated: they are not validated on your vault and may be wrong, and deterministic scoring remains authoritative.
+
+API keys are stored in the device keychain (SecretStorage), never in settings or logs. The plugin collects no telemetry.
+
 ## License
 
 This project is licensed under the **GPL-3.0-or-later** license. See [LICENSE](LICENSE) for details.
