@@ -185,10 +185,19 @@ export class OllamaAdapter implements AiProviderPort {
 		return { embed: true, chat: true, decide: false, models: [...this.probeModels] };
 	}
 
-	/** Converts wire vectors to typed arrays, or null when any value is non-finite. */
+	/**
+	 * Converts wire vectors to typed arrays, or null when the batch is
+	 * malformed: any non-finite entry, any empty vector, or mixed
+	 * dimensions within the batch (a length-0 or ragged row must never
+	 * reach the cache as a usable vector).
+	 */
 	protected toVectors(embeddings: readonly (readonly number[])[]): Float32Array[] | null {
 		const vectors: Float32Array[] = [];
+		let dims: number | undefined;
 		for (const embedding of embeddings) {
+			if (embedding.length === 0) return null;
+			dims ??= embedding.length;
+			if (embedding.length !== dims) return null;
 			if (!embedding.every((n) => Number.isFinite(n))) return null;
 			vectors.push(Float32Array.from(embedding));
 		}

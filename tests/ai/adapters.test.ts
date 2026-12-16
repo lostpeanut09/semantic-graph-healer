@@ -215,6 +215,34 @@ function makeOpenAiAdapter(
 	});
 }
 
+describe('vector integrity (malformed batches)', () => {
+	it('openai duplicate or out-of-range indices are malformed, never misaligned vectors', async () => {
+		for (const indices of [[0, 0], [1, 2], [-1, 0]]) {
+			const fake = new FakeTransport();
+			fake.route('/v1/models', { data: [{ id: 'test-model' }] });
+			fake.route('/v1/embeddings', {
+				data: indices.map((index, i) => ({ embedding: i === 0 ? [1, 0] : [0, 1], index })),
+			});
+			const adapter = makeOpenAiAdapter(fake);
+			const result = await adapter.embed(['first note', 'second note']);
+			expect(result.ok).toBe(false);
+			if (!result.ok) expect(result.error).toMatchObject({ kind: 'malformed' });
+		}
+	});
+
+	it('ollama empty and mixed-dimension vectors are malformed', async () => {
+		for (const embeddings of [[[], [1, 0]], [[1, 0], [1, 0, 0]]]) {
+			const fake = new FakeTransport();
+			fake.route('/api/tags', { models: [{ name: 'test-model' }] });
+			fake.route('/api/embed', { embeddings });
+			const adapter = makeAdapter(fake);
+			const result = await adapter.embed(['first note', 'second note']);
+			expect(result.ok).toBe(false);
+			if (!result.ok) expect(result.error).toMatchObject({ kind: 'malformed' });
+		}
+	});
+});
+
 describe('OpenAiAdapter embed', () => {
 	it('posts to /v1/embeddings and returns vectors by index order', async () => {
 		const fake = routedOpenAiFake();

@@ -68,6 +68,13 @@ describe('pairAnchorGate', () => {
 		expect(pairAnchorGate(a, b, 0.8).kind).toBe('reject');
 	});
 
+	it('skips (typed miss) on zero-norm vectors instead of rejecting on a fabricated 0', () => {
+		const decision = pairAnchorGate([0, 0], [1, 0]);
+		expect(decision.kind).toBe('skip');
+		if (decision.kind === 'skip') expect(decision.cosine).toBeNull();
+		expect(pairAnchorGate([1, 0], [0, 0]).kind).toBe('skip');
+	});
+
 	it('skips (typed miss) on mismatched dims instead of fabricating a score', () => {
 		const decision = pairAnchorGate([1, 0], [1, 0, 0]);
 		expect(decision.kind).toBe('skip');

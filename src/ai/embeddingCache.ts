@@ -67,6 +67,22 @@ function rowBytes(row: EmbeddingRow): number {
 	return row.key.length + row.modelId.length + row.vector.length * 8 + 64;
 }
 
+/**
+ * Whether a vector may enter or leave the cache: non-empty, every entry
+ * finite, and non-zero norm. An empty or zero-norm row is a poisoned entry
+ * (it would score cosine 0 as a manufactured REJECTED), never a usable hit.
+ */
+function isUsableVector(vector: ArrayLike<number>): boolean {
+	if (vector.length === 0) return false;
+	let norm = 0;
+	for (let index = 0; index < vector.length; index += 1) {
+		const entry = vector[index] as number;
+		if (!Number.isFinite(entry)) return false;
+		norm += entry * entry;
+	}
+	return norm > 0;
+}
+
 /** Raw row storage the cache validates over; IndexedDB and memory both fit. */
 export interface EmbeddingRowStore {
 	get(key: string): Promise<unknown>;
@@ -220,7 +236,10 @@ export class EmbeddingCache {
 		if (raw === undefined || raw === null) return null;
 		const parsed = embeddingRowSchema.safeParse(raw);
 		const corrupt =
-			!parsed.success || parsed.data.key !== key || parsed.data.vector.length !== parsed.data.dims;
+			!parsed.success ||
+			parsed.data.key !== key ||
+			parsed.data.vector.length !== parsed.data.dims ||
+			!isUsableVector(parsed.data.vector);
 		const dimsMismatch =
 			parsed.success && expectedDims !== undefined && parsed.data.dims !== expectedDims;
 		if (corrupt || dimsMismatch) {
@@ -234,7 +253,7 @@ export class EmbeddingCache {
 	/** Stores one vector, then evicts oldest-first until both caps hold. Never throws. */
 	async put(modelId: string, text: string, vector: Float32Array): Promise<void> {
 		if (this.statusValue === 'disabled') return;
-		if (![...vector].every((n) => Number.isFinite(n))) return;
+		if (!isUsableVector(vector)) return;
 		const row: EmbeddingRow = {
 			key: embeddingKey(modelId, text),
 			modelId,
@@ -323,6 +342,12 @@ export class EmbeddingCache {
 			if (!embedded.ok) return embedded;
 		}
 		if (embedded.value.length !== misses.length) {
+			return errAi({ kind: 'malformed', message: 'malformed provider response' });
+		}
+		// Empty/zero-norm/non-finite live vectors are a typed miss for the
+		// whole batch: refuse them (and cache none) instead of poisoning
+		// rows or manufacturing a semantic-unrelated verdict downstream.
+		if (!embedded.value.every((vector) => isUsableVector(vector))) {
 			return errAi({ kind: 'malformed', message: 'malformed provider response' });
 		}
 		for (let j = 0; j < misses.length; j += 1) {

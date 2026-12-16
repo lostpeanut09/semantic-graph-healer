@@ -61,6 +61,19 @@ export class OpenAiAdapter extends OllamaAdapter implements AiProviderPort {
 		if (!parsed.success || parsed.data.data.length !== texts.length) {
 			return errAi({ kind: 'malformed', message: MALFORMED });
 		}
+		// The index set must be exactly {0..n-1}: duplicate, missing,
+		// negative, or out-of-range indices would silently misalign
+		// vectors to texts after sorting.
+		const indices = new Set(parsed.data.data.map((entry) => entry.index));
+		if (
+			indices.size !== texts.length ||
+			parsed.data.data.some(
+				(entry) =>
+					!Number.isInteger(entry.index) || entry.index < 0 || entry.index >= texts.length,
+			)
+		) {
+			return errAi({ kind: 'malformed', message: MALFORMED });
+		}
 		const sorted = [...parsed.data.data].sort((a, b) => a.index - b.index);
 		const vectors = this.toVectors(sorted.map((entry) => entry.embedding));
 		if (vectors === null) return errAi({ kind: 'malformed', message: MALFORMED });

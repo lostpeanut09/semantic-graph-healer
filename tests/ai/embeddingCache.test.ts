@@ -10,7 +10,7 @@ import {
 	type EmbeddingRowStore,
 } from '../../src/ai/embeddingCache';
 import { fnv1aHex } from '../../src/model/hash';
-import type { AiProviderPort } from '../../src/ai/port';
+import { errAi, okAi, type AiProviderPort } from '../../src/ai/port';
 import { FakeTransport } from './fakeTransport';
 
 /**
@@ -28,7 +28,11 @@ async function deleteDb(name: string): Promise<void> {
 }
 
 function routedAdapter(fake: FakeTransport, model: string): OllamaAdapter {
-	fake.route('/api/tags', { models: [{ name: model }] });
+	// The probe lists every model id this file constructs adapters for, so
+	// the model-presence check passes for each of them.
+	fake.route('/api/tags', {
+		models: [{ name: model }, { name: 'model-a' }, { name: 'model-b' }, { name: 'embed-model' }],
+	});
 	fake.routeFixture('/api/embed', 'ollamaEmbed.json');
 	return new OllamaAdapter({ transport: fake.transport, endpoint: 'http://ollama.test:11434', model });
 }
@@ -115,6 +119,26 @@ describe('EmbeddingCache memory store', () => {
 		expect(cache.status).toBe('disabled');
 		expect(await cache.get('m1', 'hello')).toBeNull();
 		await expect(cache.put('m1', 'again', new Float32Array([3]))).resolves.toBeUndefined();
+	});
+
+	it('refuses zero-norm and empty vectors at put and getOrEmbed', async () => {
+		const cache = new EmbeddingCache(new MemoryEmbeddingStore());
+		await cache.put('m1', 'zero text', new Float32Array([0, 0]));
+		expect(await cache.get('m1', 'zero text')).toBeNull();
+		await cache.put('m1', 'empty text', new Float32Array([]));
+		expect(await cache.get('m1', 'empty text')).toBeNull();
+
+		const zeroPort: AiProviderPort = {
+			modelId: 'stub-model',
+			capabilities: async () => ({ embed: true, chat: false, decide: false, models: ['stub-model'] }),
+			embed: async () => okAi([Float32Array.from([0, 0])]),
+			chat: async () => errAi({ kind: 'unavailable', reason: 'stub has no chat' }),
+			decide: async () => okAi(null),
+		};
+		const result = await cache.getOrEmbed(zeroPort, ['zero text']);
+		expect(result.ok).toBe(false);
+		if (!result.ok) expect(result.error).toMatchObject({ kind: 'malformed' });
+		expect(await cache.get('stub-model', 'zero text')).toBeNull();
 	});
 
 	it('never returns the wrong text vector for a 32-bit hash collision pair', async () => {

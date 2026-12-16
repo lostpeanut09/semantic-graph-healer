@@ -52,6 +52,16 @@ export type AnchorDecision =
 	| { kind: 'proceed'; cosine: number; threshold: number }
 	| { kind: 'skip'; cosine: null; threshold: number };
 
+/** Whether a vector has no usable direction (empty handled by callers; zero norm here). */
+function hasZeroNorm(vector: ArrayLike<number>): boolean {
+	let norm = 0;
+	for (let i = 0; i < vector.length; i += 1) {
+		const entry = finiteOrZero(vector[i]);
+		norm += entry * entry;
+	}
+	return norm <= 0;
+}
+
 /** Decides whether a note pair may reach the tribunal models. */
 export function pairAnchorGate(
 	source: ArrayLike<number>,
@@ -59,7 +69,14 @@ export function pairAnchorGate(
 	threshold: number = ANCHOR_THRESHOLD_DEFAULT,
 ): AnchorDecision {
 	const resolved = Number.isFinite(threshold) ? threshold : ANCHOR_THRESHOLD_DEFAULT;
-	if (source.length !== target.length || source.length === 0) {
+	// Zero-norm vectors have no direction: cosine would fabricate 0 and
+	// manufacture a REJECTED verdict, so they skip like mismatched dims.
+	if (
+		source.length !== target.length ||
+		source.length === 0 ||
+		hasZeroNorm(source) ||
+		hasZeroNorm(target)
+	) {
 		return { kind: 'skip', cosine: null, threshold: resolved };
 	}
 	const cosine = cosineSimilarity(source, target);
