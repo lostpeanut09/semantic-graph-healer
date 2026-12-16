@@ -409,8 +409,7 @@ export async function runLayout(
 	state: LayoutState,
 	chunk: ChunkOptions & { shouldStop?: () => boolean } = {},
 ): Promise<Float32Array> {
-	const iterations: number[] = new Array(state.options.iterations);
-	for (let i = 0; i < iterations.length; i++) iterations[i] = i;
+	const iterations = Array.from({ length: state.options.iterations }, (_, index) => index);
 	let stopped = false;
 
 	await runChunked(
