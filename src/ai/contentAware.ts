@@ -7,7 +7,7 @@
  * is impossible by construction - {@link excerptFor} only ever touches the
  * one path it is handed.
  */
-import { fnv1aHex } from '../model/hash';
+import { contentDigestHex } from '../model/hash';
 import { redactSecretAssignments, type NoteFacts } from '../model/noteFacts';
 
 /** Maximum excerpt characters ever sent toward a provider or a cache key. */
@@ -30,9 +30,9 @@ export type ExcerptResult =
 	| { kind: 'skipped-oversized'; path: string }
 	| { kind: 'unavailable'; path: string; reason: string };
 
-/** Content hash of one text: the same FNV-1a the embedding cache keys on. */
+/** Content hash of one text: the same 128-bit digest the embedding cache keys on. */
 export function contentHashFor(text: string): string {
-	return fnv1aHex(text);
+	return contentDigestHex(text);
 }
 
 function redactBounded(raw: string): string {

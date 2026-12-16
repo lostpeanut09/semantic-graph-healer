@@ -9,6 +9,7 @@ import {
 	openEmbeddingCache,
 	type EmbeddingRowStore,
 } from '../../src/ai/embeddingCache';
+import { fnv1aHex } from '../../src/model/hash';
 import type { AiProviderPort } from '../../src/ai/port';
 import { FakeTransport } from './fakeTransport';
 
@@ -114,6 +115,37 @@ describe('EmbeddingCache memory store', () => {
 		expect(cache.status).toBe('disabled');
 		expect(await cache.get('m1', 'hello')).toBeNull();
 		await expect(cache.put('m1', 'again', new Float32Array([3]))).resolves.toBeUndefined();
+	});
+
+	it('never returns the wrong text vector for a 32-bit hash collision pair', async () => {
+		// Birthday-search a genuine FNV-1a-32 collision pair over seeded
+		// random strings (sequential strings barely collide under FNV).
+		let seed = 0x2f6e2b1;
+		const random = (): number => {
+			seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+			return seed / 0x100000000;
+		};
+		const alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789';
+		const randomText = (): string =>
+			Array.from({ length: 12 }, () => alphabet[Math.floor(random() * alphabet.length)]).join('');
+		const seen = new Map<string, string>();
+		let pair: [string, string] | null = null;
+		for (let i = 0; i < 500_000 && pair === null; i += 1) {
+			const text = randomText();
+			const hash = fnv1aHex(text);
+			const prior = seen.get(hash);
+			if (prior !== undefined && prior !== text) pair = [prior, text];
+			else seen.set(hash, text);
+		}
+		if (pair === null) throw new Error('no collision pair found in search bound');
+		const [first, second] = pair;
+		expect(fnv1aHex(first)).toBe(fnv1aHex(second));
+		expect(embeddingKey('m1', first)).not.toBe(embeddingKey('m1', second));
+		const cache = new EmbeddingCache(new MemoryEmbeddingStore());
+		await cache.put('m1', first, new Float32Array([1, 0]));
+		await cache.put('m1', second, new Float32Array([0, 1]));
+		expect(Array.from((await cache.get('m1', first)) ?? [])).toEqual([1, 0]);
+		expect(Array.from((await cache.get('m1', second)) ?? [])).toEqual([0, 1]);
 	});
 
 	it('drops and reports a corrupt persisted row on read', async () => {

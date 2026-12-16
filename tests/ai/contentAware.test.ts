@@ -9,7 +9,7 @@ import {
 	type ExcerptReader,
 } from '../../src/ai/contentAware';
 import { embeddingKey } from '../../src/ai/embeddingCache';
-import { fnv1aHex } from '../../src/model/hash';
+import { contentDigestHex } from '../../src/model/hash';
 import type { NoteFacts } from '../../src/model/noteFacts';
 import { createVaultReadSpy } from './fakeTransport';
 
@@ -58,7 +58,7 @@ describe('excerptFor', () => {
 		expect(result.kind).toBe('ok');
 		if (result.kind !== 'ok') return;
 		expect(result.text).toHaveLength(EXCERPT_MAX_CHARS);
-		expect(result.contentHash).toBe(fnv1aHex(result.text));
+		expect(result.contentHash).toBe(contentDigestHex(result.text));
 		expect(spy.countFor('notes/a.md')).toBe(1);
 		expect(spy.countFor('notes/b.md')).toBe(0);
 		expect(spy.countFor('notes/c.md')).toBe(0);

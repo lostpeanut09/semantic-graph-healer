@@ -9,7 +9,7 @@
  */
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import * as z from 'zod/mini';
-import { fnv1aHex, vaultIdentity } from '../model/hash';
+import { contentDigestHex, fnv1aHex, vaultIdentity } from '../model/hash';
 import { raceOpenTimeout } from '../infra/openTimeout';
 import type { Result } from '../model/errors';
 import {
@@ -53,9 +53,14 @@ export function embeddingDbName(basePath: string, isWindows: boolean): string {
 	return EMBEDDINGS_DB_PREFIX + fnv1aHex(vaultIdentity(basePath, isWindows));
 }
 
-/** The exact cache key for one text under one model. */
+/**
+ * The exact cache key for one text under one model. The digest is the
+ * 128-bit {@link contentDigestHex}: a 32-bit key over up to 50,000 rows
+ * collides with probability ~25% at cap, silently returning another
+ * text's vector - rows from the 32-bit era simply miss and re-embed.
+ */
 export function embeddingKey(modelId: string, text: string): string {
-	return `${modelId}:${fnv1aHex(text)}`;
+	return `${modelId}:${contentDigestHex(text)}`;
 }
 
 function rowBytes(row: EmbeddingRow): number {
@@ -233,7 +238,7 @@ export class EmbeddingCache {
 		const row: EmbeddingRow = {
 			key: embeddingKey(modelId, text),
 			modelId,
-			contentHash: fnv1aHex(text),
+			contentHash: contentDigestHex(text),
 			dims: vector.length,
 			vector: [...vector],
 			updatedAt: this.now(),
