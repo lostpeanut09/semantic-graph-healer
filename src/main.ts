@@ -317,6 +317,18 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 		this.tribunalService = tribunalServiceFromPorts(this.settings.ai, tribunalPorts, (message) =>
 			this.logger.warn(message),
 		);
+		// Semantic-anchor production binding (late-bound pieces): the embed port
+		// is the split built above, facts read through the metadata source built
+		// just below (the closure runs at reason time, after assignment), and
+		// the embedding cache attaches in setupIndexPipeline once it opens.
+		// Warming and Re-reason both flow through reasonAbout, so both gain the gate.
+		this.tribunalService?.attachSemanticAnchor({
+			...(this.aiEmbedPort === null ? {} : { embedPort: this.aiEmbedPort }),
+			factsFor: (path) => {
+				const facts = this.metadataSource.factsForPath(path);
+				return facts.ok ? facts.value : undefined;
+			},
+		});
 		if (migrated) {
 			this.logger.info('Moved a legacy plaintext key into the device credential store');
 		}
@@ -531,6 +543,10 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 					log: (message) => this.logger.warn(message),
 				})
 			: EmbeddingCache.memory();
+		// Anchor cache binding: the tribunal gate embeds cache-first from here on.
+		this.tribunalService?.attachSemanticAnchor({
+			...(this.embeddingCache === null ? {} : { embeddingCache: this.embeddingCache }),
+		});
 		const fileCount = this.app.vault.getMarkdownFiles().length;
 		this.workerModeNoteCount = fileCount;
 		this.graphRunner = routeGraphRunner(

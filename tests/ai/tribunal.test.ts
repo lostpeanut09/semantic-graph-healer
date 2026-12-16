@@ -479,3 +479,135 @@ describe('tribunal completion (10-04 Task 2)', () => {
 		expect(on?.consensus).toBe('none');
 	});
 });
+
+/** Stub embed port (zero network): returns fixed vectors and records batches. */
+interface EmbedStubPort extends AiProviderPort {
+	embedCalls: string[][];
+}
+function embedStubPort(
+	vectors: readonly Float32Array[],
+	fail = false,
+): EmbedStubPort {
+	const port: EmbedStubPort = {
+		modelId: 'embed-model',
+		embedCalls: [],
+		async capabilities() {
+			return { embed: true, chat: false, decide: false, models: ['embed-model'] };
+		},
+		async embed(texts) {
+			port.embedCalls.push([...texts]);
+			return fail
+				? errAi({ kind: 'unavailable', reason: 'stub embed down' })
+				: okAi(vectors);
+		},
+		async chat() {
+			return errAi({ kind: 'unavailable', reason: 'stub embed port' });
+		},
+		async decide() {
+			return okAi(null);
+		},
+	};
+	return port;
+}
+
+function anchorFacts(path: string): import('../../src/model/noteFacts').NoteFacts | undefined {
+	const facts = (name: string, tags: string[], scalars: Record<string, string>) => ({
+		path,
+		name,
+		folder: 'notes',
+		tags,
+		frontmatter: { multiValueKeys: [], scalars },
+		mtime: 0,
+	});
+	if (path === 'notes/A.md') return facts('Alpha', ['cats'], { topic: 'dogs' });
+	if (path === 'notes/B.md') return facts('Beta', ['birds'], { topic: 'fish' });
+	return undefined;
+}
+
+const ORTHOGONAL = [new Float32Array([1, 0]), new Float32Array([0, 1])] as const;
+const IDENTICAL = [new Float32Array([1, 0]), new Float32Array([1, 0])] as const;
+
+describe('semantic-anchor pre-filter (10-04 Task 3)', () => {
+	it('short-circuits an unrelated pair to REJECTED/none naming the cosine, with zero chat calls', async () => {
+		const embedPort = embedStubPort(ORTHOGONAL);
+		const primary = stubPort('m-p', textReply(STABLE_JSON, 'm-p'));
+		const secondary = stubPort('m-s', textReply(STABLE_JSON, 'm-s'));
+		const service = new TribunalService({ primary, secondary, embedPort, factsFor: anchorFacts });
+		const finding = makeFinding();
+		const rationale = await service.reasonAbout(finding);
+		expect(rationale?.verdict).toBe('REJECTED');
+		expect(rationale?.consensus).toBe('none');
+		expect(rationale?.models[0]?.rationale).toContain('0.000');
+		expect(primary.chatCalls).toBe(0);
+		expect(secondary.chatCalls).toBe(0);
+		// Pair texts derive from facts: name + tags + frontmatter scalar values.
+		expect(embedPort.embedCalls).toHaveLength(1);
+		expect(embedPort.embedCalls[0]?.[0]).toContain('Alpha');
+		expect(embedPort.embedCalls[0]?.[0]).toContain('cats');
+		expect(embedPort.embedCalls[0]?.[0]).toContain('dogs');
+		expect(service.rationaleFor(finding.id)?.verdict).toBe('REJECTED');
+	});
+
+	it('proceeds to the models at or above the anchor threshold', async () => {
+		const embedPort = embedStubPort(IDENTICAL);
+		const primary = stubPort('m-p', textReply(STABLE_JSON, 'm-p'));
+		const service = new TribunalService({ primary, secondary: null, embedPort, factsFor: anchorFacts });
+		const rationale = await service.reasonAbout(makeFinding());
+		expect(embedPort.embedCalls).toHaveLength(1);
+		expect(primary.chatCalls).toBe(1);
+		expect(rationale?.verdict).toBe('STABLE');
+		expect(rationale?.consensus).toBe('SINGLE_VERIFIED');
+	});
+
+	it('skips the gate when anchor deps are absent or partial, and models are called', async () => {
+		const plain = stubPort('m-p', textReply(STABLE_JSON, 'm-p'));
+		const plainService = new TribunalService({ primary: plain, secondary: null });
+		await plainService.reasonAbout(makeFinding());
+		expect(plain.chatCalls).toBe(1);
+
+		const embedPort = embedStubPort(ORTHOGONAL);
+		const partial = stubPort('m-p', textReply(STABLE_JSON, 'm-p'));
+		const partialService = new TribunalService({ primary: partial, secondary: null, embedPort });
+		await partialService.reasonAbout(makeFinding());
+		expect(embedPort.embedCalls).toHaveLength(0);
+		expect(partial.chatCalls).toBe(1);
+	});
+
+	it('skips the gate for findings with fewer than two notes', async () => {
+		const embedPort = embedStubPort(ORTHOGONAL);
+		const primary = stubPort('m-p', textReply(STABLE_JSON, 'm-p'));
+		const service = new TribunalService({ primary, secondary: null, embedPort, factsFor: anchorFacts });
+		const rationale = await service.reasonAbout(makeFinding({ notes: ['notes/A.md'] }));
+		expect(embedPort.embedCalls).toHaveLength(0);
+		expect(primary.chatCalls).toBe(1);
+		expect(rationale?.verdict).toBe('STABLE');
+	});
+
+	it('serves repeat anchor checks from the embedding cache without re-embedding', async () => {
+		const { EmbeddingCache } = await import('../../src/ai/embeddingCache');
+		const embedPort = embedStubPort(ORTHOGONAL);
+		const primary = stubPort('m-p', textReply(STABLE_JSON, 'm-p'));
+		const service = new TribunalService({
+			primary,
+			secondary: null,
+			embedPort,
+			embeddingCache: EmbeddingCache.memory(),
+			factsFor: anchorFacts,
+		});
+		const finding = makeFinding();
+		await service.reasonAbout(finding);
+		await service.reasonAbout(finding);
+		expect(embedPort.embedCalls).toHaveLength(1);
+		expect(primary.chatCalls).toBe(0);
+		expect(service.rationaleFor(finding.id)?.verdict).toBe('REJECTED');
+	});
+
+	it('proceeds to the models when embedding fails (never fabricates vectors)', async () => {
+		const embedPort = embedStubPort(ORTHOGONAL, true);
+		const primary = stubPort('m-p', textReply(STABLE_JSON, 'm-p'));
+		const service = new TribunalService({ primary, secondary: null, embedPort, factsFor: anchorFacts });
+		const rationale = await service.reasonAbout(makeFinding());
+		expect(primary.chatCalls).toBe(1);
+		expect(rationale?.verdict).toBe('STABLE');
+	});
+});

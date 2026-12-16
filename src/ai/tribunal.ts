@@ -11,10 +11,13 @@
  */
 import { clamp01, finiteOrZero } from '../core/detection/constants';
 import type { Finding } from '../core/detection/types';
-import { fnv1aHex } from '../model/hash';
+import { compareCodeUnits, fnv1aHex } from '../model/hash';
+import type { NoteFacts } from '../model/noteFacts';
 import type { TribunalModelEntry, TribunalRationale } from '../ui/graphDetail';
+import type { EmbeddingCache } from './embeddingCache';
 import { parseModelReply } from './outputFilter';
 import { raceWithTimeout, type AiProviderPort } from './port';
+import { ANCHOR_THRESHOLD_DEFAULT, pairAnchorGate } from './similarity';
 
 /** One model's parsed answer inside a vote. */
 export interface ModelAnswer {
@@ -26,8 +29,16 @@ export interface ModelAnswer {
 	completionTokens?: number;
 }
 
+/** The semantic-anchor supplier surface `reasonAbout` gates on (all optional). */
+export interface SemanticAnchorDeps {
+	embedPort?: AiProviderPort;
+	embeddingCache?: EmbeddingCache;
+	factsFor?: (path: string) => NoteFacts | undefined;
+	anchorThreshold?: number;
+}
+
 /** Dependencies for {@link runTribunal} and {@link TribunalService}. */
-export interface TribunalDeps {
+export interface TribunalDeps extends SemanticAnchorDeps {
 	primary: AiProviderPort;
 	secondary: AiProviderPort | null;
 	primaryTimeoutMs?: number;
@@ -174,6 +185,21 @@ export async function runTribunal(
 }
 
 /**
+ * The embedding text for one anchor note: name + tags + frontmatter scalar
+ * values (key-ordered for determinism), or the bare path when no facts are
+ * available. Sanitized facts only - secrets were redacted upstream.
+ */
+function anchorText(path: string, factsFor: (path: string) => NoteFacts | undefined): string {
+	const facts = factsFor(path);
+	if (facts === undefined) return path;
+	const scalarValues = Object.keys(facts.frontmatter.scalars)
+		.sort(compareCodeUnits)
+		.map((key) => facts.frontmatter.scalars[key] ?? '');
+	const parts = [facts.name, ...facts.tags, ...scalarValues].filter((part) => part.trim() !== '');
+	return parts.length > 0 ? parts.join(' ') : path;
+}
+
+/**
  * Tribunal service over the pinned supplier contract: a bounded synchronous
  * cache (`rationaleFor`, bound as an arrow so it can be handed over unbound)
  * plus the async `reasonAbout` populate/replace path. When neither port was
@@ -185,8 +211,84 @@ export class TribunalService {
 	/** Bounded rationale cache keyed finding + prompt hash + both model ids. */
 	readonly cache = new Map<string, TribunalRationale>();
 	private readonly latestKeyByFinding = new Map<string, string>();
+	/** Late-bound anchor deps (composition order: cache/facts may land after construction). */
+	private attachedAnchor: SemanticAnchorDeps = {};
 
 	constructor(private readonly deps: TribunalDeps) {}
+
+	/**
+	 * Binds anchor deps that composition could not supply at construction
+	 * (the embedding cache opens later than the service). Defined fields
+	 * overlay the constructor deps field-by-field.
+	 */
+	attachSemanticAnchor(deps: SemanticAnchorDeps): void {
+		this.attachedAnchor = {
+			...(this.attachedAnchor.embedPort === undefined && deps.embedPort === undefined
+				? {}
+				: { embedPort: deps.embedPort ?? this.attachedAnchor.embedPort }),
+			...(deps.embeddingCache === undefined && this.attachedAnchor.embeddingCache === undefined
+				? {}
+				: { embeddingCache: deps.embeddingCache ?? this.attachedAnchor.embeddingCache }),
+			...(deps.factsFor === undefined && this.attachedAnchor.factsFor === undefined
+				? {}
+				: { factsFor: deps.factsFor ?? this.attachedAnchor.factsFor }),
+			...(deps.anchorThreshold === undefined && this.attachedAnchor.anchorThreshold === undefined
+				? {}
+				: { anchorThreshold: deps.anchorThreshold ?? this.attachedAnchor.anchorThreshold }),
+		};
+	}
+
+	private effectiveAnchorDeps(): SemanticAnchorDeps {
+		return {
+			...(this.deps.embedPort === undefined && this.attachedAnchor.embedPort === undefined
+				? {}
+				: { embedPort: this.attachedAnchor.embedPort ?? this.deps.embedPort }),
+			...(this.deps.embeddingCache === undefined && this.attachedAnchor.embeddingCache === undefined
+				? {}
+				: { embeddingCache: this.attachedAnchor.embeddingCache ?? this.deps.embeddingCache }),
+			...(this.deps.factsFor === undefined && this.attachedAnchor.factsFor === undefined
+				? {}
+				: { factsFor: this.attachedAnchor.factsFor ?? this.deps.factsFor }),
+			...(this.deps.anchorThreshold === undefined && this.attachedAnchor.anchorThreshold === undefined
+				? {}
+				: { anchorThreshold: this.attachedAnchor.anchorThreshold ?? this.deps.anchorThreshold }),
+		};
+	}
+
+	/**
+	 * The pair-anchor pre-filter: embeds the finding's first two notes
+	 * cache-first and returns the REJECTED rationale when their cosine falls
+	 * below the threshold - before either chat model is called. Absent deps,
+	 * fewer than two notes, or any embedding failure skip the gate (vectors
+	 * are never fabricated); a dimension miss skips the same way.
+	 */
+	private async anchorRejection(finding: Finding): Promise<TribunalRationale | null> {
+		const { embedPort, embeddingCache, factsFor, anchorThreshold } = this.effectiveAnchorDeps();
+		if (embedPort === undefined || factsFor === undefined) return null;
+		if (finding.notes.length < 2) return null;
+		const texts = [anchorText(finding.notes[0] as string, factsFor), anchorText(finding.notes[1] as string, factsFor)];
+		const embedded =
+			embeddingCache === undefined ? await embedPort.embed(texts) : await embeddingCache.getOrEmbed(embedPort, texts);
+		if (!embedded.ok || embedded.value.length !== 2) return null;
+		const decision = pairAnchorGate(
+			embedded.value[0] as Float32Array,
+			embedded.value[1] as Float32Array,
+			anchorThreshold ?? ANCHOR_THRESHOLD_DEFAULT,
+		);
+		if (decision.kind !== 'reject') return null;
+		return {
+			verdict: 'REJECTED',
+			models: [
+				{
+					model: 'semantic-anchor',
+					verdict: 'REJECTED',
+					rationale: `Cosine similarity ${decision.cosine.toFixed(3)} is below the anchor threshold ${decision.threshold.toFixed(3)}`,
+					confidence: clamp01(finiteOrZero(decision.cosine)),
+				},
+			],
+			consensus: 'none',
+		};
+	}
 
 	/** The synchronous `RationaleSupplier` read over the cache. */
 	readonly rationaleFor = (findingId: string): TribunalRationale | null => {
@@ -221,6 +323,11 @@ export class TribunalService {
 
 	async reasonAbout(finding: Finding, contextText?: string): Promise<TribunalRationale | null> {
 		try {
+			const rejected = await this.anchorRejection(finding);
+			if (rejected !== null) {
+				this.storeRationale(finding, contextText, rejected);
+				return rejected;
+			}
 			const result = await runTribunal(this.deps, finding, contextText);
 			if (!result.attemptedPrimary && !result.attemptedSecondary) return null;
 			this.storeRationale(finding, contextText, result.rationale);
