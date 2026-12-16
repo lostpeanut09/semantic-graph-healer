@@ -33,6 +33,7 @@ const facts: NoteFacts = {
 	name: 'a',
 	folder: '',
 	tags: ['topic'],
+	headings: [],
 	frontmatter: { multiValueKeys: [{ key: 'aliases', values: ['A'] }], scalars: { title: 'A' } },
 	mtime: 42,
 };

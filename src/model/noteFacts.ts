@@ -23,6 +23,8 @@ export interface NoteFacts {
 	readonly folder: string;
 	/** Tags with '#' stripped, deduped and sorted. */
 	readonly tags: readonly string[];
+	/** Heading names only (no levels), in document order, bounded and redacted. */
+	readonly headings: readonly string[];
 	readonly frontmatter: FrontmatterFacts;
 	/** TFile.stat.mtime. */
 	readonly mtime: number;
@@ -38,6 +40,7 @@ export const FACT_LIMITS = Object.freeze({
 	maxValuesPerKey: 20,
 	maxStringLength: 200,
 	maxTags: 100,
+	maxHeadings: 50,
 });
 
 /** Keys that would tamper with an object's prototype if they were ever assigned. */
@@ -113,6 +116,50 @@ export function sanitizeFrontmatter(raw: unknown): FrontmatterFacts {
  * enforces the tag caps: a pathological tag list never crosses the worker boundary
  * unbounded (IN-07).
  */
+/**
+ * Secret-assignment redaction for free text crossing toward a provider: an
+ * `api-key`/`token`/`secret`/`password` assignment value (after `:` or `=`)
+ * becomes `[redacted]`, in the same key-pattern family as
+ * {@link sanitizeFrontmatter}. Ordinary prose mentioning those words without
+ * an assignment is untouched.
+ */
+const SECRET_ASSIGNMENT_PATTERN = /(api[-_]?key|token|secret|password)(\s*[:=]\s*)\S+/gi;
+
+export function redactSecretAssignments(text: string): string {
+	return text.replace(SECRET_ASSIGNMENT_PATTERN, '$1$2[redacted]');
+}
+
+/** One raw headings-cache entry; Obsidian spells the text field `heading`. */
+export interface HeadingEntryLike {
+	readonly heading: string;
+	readonly level: number;
+}
+
+/**
+ * Heading names only, in document order: malformed entries (non-string name,
+ * negative or non-finite level, non-object) drop per-entry without touching
+ * siblings, names are secret-redacted, trimmed, truncated to
+ * {@link FACT_LIMITS.maxStringLength}, deduped in first-seen order and capped
+ * at {@link FACT_LIMITS.maxHeadings} - the same trust discipline as tags.
+ */
+export function normalizeHeadings(raw: readonly HeadingEntryLike[]): string[] {
+	const headings: string[] = [];
+	const seen = new Set<string>();
+	for (const entry of raw) {
+		if (headings.length >= FACT_LIMITS.maxHeadings) break;
+		if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) continue;
+		const heading = (entry as { heading?: unknown }).heading;
+		const level = (entry as { level?: unknown }).level;
+		if (typeof heading !== 'string') continue;
+		if (typeof level !== 'number' || !Number.isFinite(level) || level < 0) continue;
+		const name = redactSecretAssignments(heading).trim().slice(0, FACT_LIMITS.maxStringLength);
+		if (name.length === 0 || seen.has(name)) continue;
+		seen.add(name);
+		headings.push(name);
+	}
+	return headings;
+}
+
 export function normalizeTags(raw: readonly string[]): string[] {
 	const tags = new Set<string>();
 	for (const tag of raw) {

@@ -533,6 +533,7 @@ function supplierFacts(
 		name: path.replace(/\.md$/, '').split('/').pop() ?? path,
 		folder,
 		tags: [...mergedTags],
+		headings: [],
 		frontmatter: {
 			multiValueKeys:
 				frontmatterTags.length > 0 ? [{ key: 'tags', values: [...frontmatterTags] }] : [],

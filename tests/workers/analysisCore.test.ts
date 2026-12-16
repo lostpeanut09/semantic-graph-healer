@@ -32,6 +32,7 @@ const facts = (path: string, over: Partial<NoteFacts> = {}): NoteFacts => ({
 	frontmatter: { multiValueKeys: [], scalars: {} },
 	mtime: 1,
 	...over,
+	headings: over.headings ?? [],
 });
 
 describe('analysis core', () => {

@@ -116,6 +116,7 @@ describe('canonical report', () => {
 			name: path.replace(/\.md$/, ''),
 			folder: '',
 			tags: [],
+			headings: [],
 			frontmatter: { multiValueKeys: [], scalars: {} },
 			mtime: 1,
 		});

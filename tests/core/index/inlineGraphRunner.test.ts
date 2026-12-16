@@ -27,6 +27,7 @@ const facts = (path: string, over: Partial<NoteFacts> = {}): NoteFacts => ({
 	frontmatter: { multiValueKeys: [], scalars: {} },
 	mtime: 1,
 	...over,
+	headings: over.headings ?? [],
 });
 
 /** A stand-in worker runner: the routing tests only care which factory ran. */

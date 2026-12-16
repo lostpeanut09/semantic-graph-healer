@@ -14,6 +14,7 @@ function facts(path: string, tags: readonly string[] = []): NoteFacts {
 		name: path.replace(/\.md$/, ''),
 		folder: '',
 		tags: [...tags],
+		headings: [],
 		frontmatter: { multiValueKeys: [], scalars: {} },
 		mtime: 0,
 	};

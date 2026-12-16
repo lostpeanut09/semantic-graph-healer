@@ -190,7 +190,50 @@ describe('NativeMetadataSource', () => {
 			expect(JSON.stringify(result.value)).not.toContain('sk-test');
 		});
 
-		it('merges frontmatter tags with inline tags', () => {
+		it('carries heading names from the same validated cache read, bounded and redacted', () => {
+		const app = appFor();
+		seedCache(app, 'notes/alpha.md', {
+			frontmatter: { title: 'Alpha' },
+			headings: [
+				{ heading: 'Alpha', level: 1 },
+				{ heading: 'OAuth token: sk-live-12345', level: 2 },
+				{ heading: 'x'.repeat(400), level: 2 },
+				...Array.from({ length: 60 }, (_, i) => ({ heading: `H${i}`, level: 3 })),
+			],
+		});
+		const result = new NativeMetadataSource(app).factsForPath('notes/alpha.md');
+		if (!result.ok) throw new Error('expected facts');
+		expect(result.value.headings).toHaveLength(50);
+		expect(result.value.headings[0]).toBe('Alpha');
+		expect(result.value.headings[1]).toBe('OAuth token: [redacted]');
+		expect(result.value.headings[2]).toHaveLength(200);
+		expect(JSON.stringify(result.value)).not.toContain('sk-live-12345');
+	});
+
+	it('drops malformed heading entries per-entry without failing the facts read', () => {
+		const app = appFor();
+		seedCache(app, 'notes/alpha.md', {
+			headings: [
+				{ heading: 'Kept', level: 1 },
+				{ heading: 42, level: 1 },
+				{ heading: 'Negative level', level: -2 },
+				null,
+				'not an entry',
+				{ heading: 'Sibling kept', level: 2 },
+			],
+		});
+		const result = new NativeMetadataSource(app).factsForPath('notes/alpha.md');
+		if (!result.ok) throw new Error('expected facts');
+		expect(result.value.headings).toEqual(['Kept', 'Sibling kept']);
+	});
+
+	it('returns empty headings for a cache without headings', () => {
+		const result = sourceFor().factsForPath('data/plain.txt');
+		if (!result.ok) throw new Error('expected facts');
+		expect(result.value.headings).toEqual([]);
+	});
+
+	it('merges frontmatter tags with inline tags', () => {
 			const app = appFor();
 			seedCache(app, 'notes/beta.md', {
 				tags: [{ tag: '#shared' }],

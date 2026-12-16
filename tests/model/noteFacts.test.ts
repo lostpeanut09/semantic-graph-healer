@@ -3,7 +3,9 @@ import { DEFAULT_CONSTANTS } from '../../src/core/detection/constants';
 import {
 	FACT_LIMITS,
 	isSecretShapedKey,
+	normalizeHeadings,
 	normalizeTags,
+	redactSecretAssignments,
 	sanitizeFrontmatter,
 } from '../../src/model/noteFacts';
 
@@ -179,11 +181,75 @@ describe('normalizeTags', () => {
 		expect(normalizeTags([])).toEqual([]);
 	});
 
+	it('pins the heading cap beside the other fact limits', () => {
+		expect(FACT_LIMITS.maxHeadings).toBe(50);
+	});
+
 	it('caps the tag count and each tag length (IN-07)', () => {
 		const many = Array.from({ length: 500 }, (_, position) => `t${String(position).padStart(3, '0')}`);
 		const normalized = normalizeTags(many);
 		expect(normalized).toHaveLength(FACT_LIMITS.maxTags);
 		expect(normalized[0]).toBe('t000');
 		expect(normalizeTags(['x'.repeat(1000)])[0]).toHaveLength(FACT_LIMITS.maxStringLength);
+	});
+});
+
+describe('normalizeHeadings', () => {
+	it('keeps names only in document order, deduped without sorting', () => {
+		expect(
+			normalizeHeadings([
+				{ heading: 'Zebra', level: 1 },
+				{ heading: 'Alpha', level: 2 },
+				{ heading: 'Zebra', level: 3 },
+				{ heading: '  Beta  ', level: 1 },
+			]),
+		).toEqual(['Zebra', 'Alpha', 'Beta']);
+	});
+
+	it('caps at 50 entries and truncates each name to 200 chars', () => {
+		const many = Array.from({ length: 80 }, (_, i) => ({ heading: `H${i}`, level: 1 }));
+		const normalized = normalizeHeadings([{ heading: 'x'.repeat(500), level: 1 }, ...many]);
+		expect(normalized).toHaveLength(50);
+		expect(normalized[0]).toHaveLength(200);
+		expect(normalized[1]).toBe('H0');
+	});
+
+	it('drops malformed entries per-entry without touching siblings', () => {
+		const malformed = [
+			{ heading: 'Good', level: 1 },
+			{ heading: 42, level: 1 },
+			{ heading: 'Negative', level: -1 },
+			null,
+			{ heading: '', level: 2 },
+			{ heading: 'Also good', level: 3 },
+		] as unknown as { heading: string; level: number }[];
+		expect(normalizeHeadings(malformed)).toEqual(['Good', 'Also good']);
+		expect(normalizeHeadings([])).toEqual([]);
+	});
+
+	it('redacts secret-shaped assignments inside heading text', () => {
+		const normalized = normalizeHeadings([
+			{ heading: 'OAuth token: sk-live-12345', level: 2 },
+			{ heading: 'Token handling guide', level: 1 },
+			{ heading: 'apiKey=hunter2', level: 1 },
+			{ heading: 'Password rotation policy', level: 1 },
+		]);
+		expect(normalized).toEqual([
+			'OAuth token: [redacted]',
+			'Token handling guide',
+			'apiKey=[redacted]',
+			'Password rotation policy',
+		]);
+		expect(normalized.join(' ')).not.toContain('sk-live-12345');
+		expect(normalized.join(' ')).not.toContain('hunter2');
+	});
+
+	it('shares the redaction policy with free-text excerpts', () => {
+		expect(redactSecretAssignments('my secret is x but password: p1 and token=t1 end')).toBe(
+			'my secret is x but password: [redacted] and token=[redacted] end',
+		);
+		expect(redactSecretAssignments('ordinary prose about tokens and passwords in general')).toBe(
+			'ordinary prose about tokens and passwords in general',
+		);
 	});
 });

@@ -516,6 +516,7 @@ function anchorFacts(path: string): import('../../src/model/noteFacts').NoteFact
 		name,
 		folder: 'notes',
 		tags,
+		headings: [],
 		frontmatter: { multiValueKeys: [], scalars },
 		mtime: 0,
 	});

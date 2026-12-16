@@ -140,6 +140,7 @@ function noteFacts(
 		name: path.replace(/\.md$/, '').split('/').pop() ?? path,
 		folder,
 		tags: [...tags],
+		headings: [],
 		frontmatter: { multiValueKeys: [], scalars: {} },
 		mtime: 0,
 	};

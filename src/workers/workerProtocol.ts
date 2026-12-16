@@ -44,6 +44,7 @@ export const noteFactsSchema = z.object({
 	name: z.string(),
 	folder: z.string(),
 	tags: z.array(z.string()),
+	headings: z.array(z.string()),
 	frontmatter: frontmatterFactsSchema,
 	mtime: z.number(),
 });

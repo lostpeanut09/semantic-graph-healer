@@ -48,6 +48,7 @@ function facts(path: string): NoteFacts {
 		name: path.slice(slash + 1).replace(/\.md$/, ''),
 		folder: slash === -1 ? '' : path.slice(0, slash),
 		tags: [],
+		headings: [],
 		frontmatter: { multiValueKeys: [], scalars: {} },
 		mtime: 1,
 	};

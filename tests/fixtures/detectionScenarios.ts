@@ -16,6 +16,7 @@ export interface NoteFactsLike {
 	readonly name: string;
 	readonly folder: string;
 	readonly tags: readonly string[];
+	readonly headings: readonly string[];
 	readonly frontmatter: {
 		readonly multiValueKeys: readonly { readonly key: string; readonly values: readonly string[] }[];
 		readonly scalars: Readonly<Record<string, string>>;
@@ -106,6 +107,7 @@ function noteFacts(path: string, extra: Partial<NoteFactsLike> = {}): NoteFactsL
 		frontmatter: { multiValueKeys: [], scalars: {} },
 		mtime: 0,
 		...extra,
+		headings: extra.headings ?? [],
 	};
 }
 

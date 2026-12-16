@@ -3,7 +3,7 @@ import { TFile } from 'obsidian';
 import * as z from 'zod/mini';
 import { err, ok, type Result } from '../model/errors';
 import { classifyUnresolved, type TypedEdge } from '../model/graph';
-import { normalizeTags, sanitizeFrontmatter, type NoteFacts } from '../model/noteFacts';
+import { normalizeHeadings, normalizeTags, sanitizeFrontmatter, type NoteFacts } from '../model/noteFacts';
 import { cachedMetadataShapeSchema, edgeCandidateSchema } from '../model/schemas';
 import type { DirtySet, IMetadataSource } from '../ports/metadataSource';
 import { linktextPath, resolveLinkpath } from './linkPaths';
@@ -74,6 +74,7 @@ export class NativeMetadataSource implements IMetadataSource {
 		// levelOf counts path segments, so '/' would count as two levels (WR-02).
 		const parentPath = file.parent?.path ?? '';
 		let tags: string[] = [];
+		let headings: string[] = [];
 		if (cache !== null) {
 			// The same boundary validation edgesForPath does: a malformed cache shape is a
 			// vault-side failure converted to Result::Err, never a TypeError (IN-06).
@@ -82,12 +83,15 @@ export class NativeMetadataSource implements IMetadataSource {
 				return err({ kind: 'parse', path, issues: shape.error.issues.map((issue) => issue.message) });
 			}
 			tags = this.allTagsFor(shape.data.tags, cache.frontmatter);
+			// Headings ride the same single validated cache read - no new I/O.
+			headings = normalizeHeadings(shape.data.headings ?? []);
 		}
 		return ok({
 			path: file.path,
 			name: file.basename,
 			folder: parentPath === '/' ? '' : parentPath,
 			tags: normalizeTags(tags),
+			headings,
 			// cache.frontmatter is untyped user YAML: it only ever leaves through the sanitizer.
 			frontmatter: sanitizeFrontmatter(cache === null ? undefined : cache.frontmatter),
 			mtime: file.stat.mtime,

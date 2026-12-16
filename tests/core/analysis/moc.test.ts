@@ -56,6 +56,7 @@ function notesOf(entries: readonly (readonly [string, string])[]): Map<string, N
 				name: path.replace(/\.md$/, ''),
 				folder,
 				tags: [],
+				headings: [],
 				frontmatter: { multiValueKeys: [], scalars: {} },
 				mtime: 0,
 			},

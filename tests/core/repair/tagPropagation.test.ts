@@ -27,6 +27,7 @@ function facts(
 		name: path.replace(/\.md$/, ''),
 		folder: '',
 		tags: [...mergedTags],
+		headings: [],
 		frontmatter: {
 			multiValueKeys:
 				frontmatterTags.length > 0 ? [{ key: 'tags', values: [...frontmatterTags] }] : [],

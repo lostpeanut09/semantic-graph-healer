@@ -56,6 +56,7 @@ function facts(path: string, extra: Partial<NoteFacts> = {}): NoteFacts {
 		frontmatter: { multiValueKeys: [], scalars: {} },
 		mtime: 0,
 		...extra,
+		headings: extra.headings ?? [],
 	};
 }
 

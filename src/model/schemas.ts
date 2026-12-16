@@ -218,6 +218,26 @@ export const cachedMetadataShapeSchema = z.object({
 	embeds: z.optional(z.array(cachedReferenceShape)),
 	frontmatterLinks: z.optional(z.array(z.extend(cachedReferenceShape, { key: z.string() }))),
 	tags: z.optional(z.array(z.object({ tag: z.string() }))),
+	// HeadingCache entries carry `{ heading, level }` (a `name` spelling is
+	// tolerated too). Per-entry tolerance like the settings lists above: one
+	// malformed entry (non-string name, negative level, non-object) drops
+	// without failing the whole cache shape, so siblings survive.
+	headings: z.optional(
+		z.pipe(
+			z.transform((value: unknown) =>
+				(Array.isArray(value) ? value : []).flatMap((entry) => {
+					if (typeof entry !== 'object' || entry === null) return [];
+					const record = entry as Record<string, unknown>;
+					const heading = record['heading'] ?? record['name'];
+					const level = record['level'];
+					if (typeof heading !== 'string') return [];
+					if (typeof level !== 'number' || !Number.isFinite(level) || level < 0) return [];
+					return [{ heading, level }];
+				}),
+			),
+			z.array(z.object({ heading: z.string(), level: z.number() })),
+		),
+	),
 });
 
 /** D-01/REP-17: confidence is bounded at the boundary rather than by convention. */

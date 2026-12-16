@@ -12,6 +12,7 @@ const FACTS: NoteFacts = {
 	name: 'a',
 	folder: '',
 	tags: ['topic'],
+	headings: [],
 	frontmatter: { multiValueKeys: [], scalars: { title: 'A' } },
 	mtime: 1,
 };

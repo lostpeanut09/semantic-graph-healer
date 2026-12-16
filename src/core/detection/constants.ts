@@ -30,6 +30,7 @@ export interface DetectionConstants {
 		readonly maxValuesPerKey: number;
 		readonly maxStringLength: number;
 		readonly maxTags: number;
+		readonly maxHeadings: number;
 	};
 }
 
@@ -95,7 +96,13 @@ export const DEFAULT_CONSTANTS: DetectionConstants = Object.freeze({
 	allowMultiValue: Object.freeze(['aliases', 'tags', 'cssclasses']),
 	freshnessHorizonDays: 90,
 	maxCanvasBytes: 5 * 1024 * 1024,
-	factLimits: Object.freeze({ maxKeys: 100, maxValuesPerKey: 20, maxStringLength: 200, maxTags: 100 }),
+	factLimits: Object.freeze({
+		maxKeys: 100,
+		maxValuesPerKey: 20,
+		maxStringLength: 200,
+		maxTags: 100,
+		maxHeadings: 50,
+	}),
 });
 
 /** Hostile input is not a score: a missing or non-finite number coerces to 0. */
