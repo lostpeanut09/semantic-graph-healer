@@ -169,28 +169,106 @@ function edgeEndpoints(
 	return [source, target];
 }
 
-/** Mean position per community bucket; a bucket whose members all lack positions is absent. */
+/**
+ * Mean position per community bucket over the given paths, one bucket for
+ * null/unknown members. A bucket whose members all lack a finite position is
+ * absent - never the origin - so no aggregate is ever placed at a fake point.
+ */
 export function communityCentroids(
-	_paths: readonly string[],
-	_communityByPath: ReadonlyMap<string, number | null>,
-	_positionOf: (path: string) => readonly [number, number, number] | undefined,
+	paths: readonly string[],
+	communityByPath: ReadonlyMap<string, number | null>,
+	positionOf: (path: string) => readonly [number, number, number] | undefined,
 ): ReadonlyMap<number | null, readonly [number, number, number]> {
-	return new Map();
+	const sums = new Map<number | null, { x: number; y: number; z: number; count: number }>();
+	for (const path of paths) {
+		const position = finitePosition(positionOf(path));
+		if (position === undefined) continue;
+		const community = communityByPath.get(path) ?? null;
+		const bucket = sums.get(community);
+		if (bucket === undefined) {
+			sums.set(community, { x: position[0], y: position[1], z: position[2], count: 1 });
+		} else {
+			bucket.x += position[0];
+			bucket.y += position[1];
+			bucket.z += position[2];
+			bucket.count += 1;
+		}
+	}
+
+	const centroids = new Map<number | null, readonly [number, number, number]>();
+	for (const [community, { x, y, z, count }] of sums) {
+		centroids.set(community, [x / count, y / count, z / count]);
+	}
+	return centroids;
 }
 
-/** Community buckets as renderable nodes; an aggregate with no centroid is skipped. */
+/**
+ * Community buckets as renderable nodes: the bucket key is the path, the
+ * member count the degree, and the community centroid the position. An
+ * aggregate without a centroid is skipped (its members were never placed).
+ */
 export function aggregatesToVisualNodes(
-	_aggregates: readonly AggregateNode[],
-	_centroids: ReadonlyMap<number | null, readonly [number, number, number]>,
+	aggregates: readonly AggregateNode[],
+	centroids: ReadonlyMap<number | null, readonly [number, number, number]>,
 ): VisualNode[] {
-	return [];
+	const nodes: VisualNode[] = [];
+	for (const aggregate of aggregates) {
+		const position = centroids.get(aggregate.community);
+		if (position === undefined) continue;
+		nodes.push({
+			path: aggregate.key,
+			position,
+			degree: aggregate.memberCount,
+			community: aggregate.community,
+		});
+	}
+	return nodes;
 }
 
-/** One segment per aggregated edge, both vertices in the neutral aggregate color. */
+/**
+ * One segment per aggregated edge, both vertices in the same neutral color
+ * (an aggregated edge has no kind or confidence left to style). An edge whose
+ * endpoint has no position is skipped, exactly like buildEdgeSegments.
+ */
 export function buildAggregateEdgeSegments(
-	_edges: readonly AggregateEdge[],
-	_positionOf: (key: string) => readonly [number, number, number] | undefined,
-	_color: Rgb,
+	edges: readonly AggregateEdge[],
+	positionOf: (key: string) => readonly [number, number, number] | undefined,
+	color: Rgb,
 ): EdgeBuffers {
-	return { positions: new Float32Array(0), colors: new Float32Array(0), count: 0 };
+	let count = 0;
+	for (const edge of edges) {
+		if (
+			finitePosition(positionOf(edge.source)) !== undefined &&
+			finitePosition(positionOf(edge.target)) !== undefined
+		) {
+			count += 1;
+		}
+	}
+
+	const positions = new Float32Array(count * 6);
+	const colors = new Float32Array(count * 6);
+
+	let cursor = 0;
+	for (const edge of edges) {
+		const source = finitePosition(positionOf(edge.source));
+		const target = finitePosition(positionOf(edge.target));
+		if (source === undefined || target === undefined) continue;
+
+		const base = cursor * 6;
+		positions[base] = source[0];
+		positions[base + 1] = source[1];
+		positions[base + 2] = source[2];
+		positions[base + 3] = target[0];
+		positions[base + 4] = target[1];
+		positions[base + 5] = target[2];
+
+		for (let vertex = 0; vertex < 2; vertex++) {
+			colors[base + vertex * 3] = color.r;
+			colors[base + vertex * 3 + 1] = color.g;
+			colors[base + vertex * 3 + 2] = color.b;
+		}
+		cursor += 1;
+	}
+
+	return { positions, colors, count: cursor };
 }

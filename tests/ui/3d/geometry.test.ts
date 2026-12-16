@@ -12,7 +12,7 @@ import {
 	type VisualEdge,
 	type VisualNode,
 } from '../../../src/ui/3d/geometry';
-import type { AggregateEdge, AggregateNode } from '../../../src/ui/3d/lod';
+import type { AggregateNode } from '../../../src/ui/3d/lod';
 import { communityColor, ghostColor, type EdgeColorFn } from '../../../src/ui/3d/palette';
 
 const GEOMETRY = THREE_D_CONSTANTS.geometry;

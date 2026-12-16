@@ -29,12 +29,22 @@ import type { TopologicalMetricRecord } from '../../core/detection/types';
 import type { ChunkOptions } from '../../core/index/yieldToMain';
 import type { TypedEdge } from '../../model/graph';
 import { THREE_D_CONSTANTS, type ThreeDConstants } from './constants';
-import { buildEdgeSegments, buildNodeInstances, type VisualEdge, type VisualNode } from './geometry';
+import {
+	aggregatesToVisualNodes,
+	buildAggregateEdgeSegments,
+	buildEdgeSegments,
+	buildNodeInstances,
+	communityCentroids,
+	type EdgeBuffers,
+	type NodeBuffers,
+	type VisualEdge,
+	type VisualNode,
+} from './geometry';
 import { communityByPath, type LoadedGraph } from './graphData';
 import { collectGhosts, placeGhosts } from './ghosts';
 import { recordLazyEntryEvaluation } from './lazyState';
 import { createLayoutState, runLayout, type LayoutOptions } from './layout3d';
-import { planLod, type LodTier } from './lod';
+import { aggregateByCommunity, planLod, sampleEdges, type LodTier } from './lod';
 import { defaultEdgeColor, rankCommunities } from './palette';
 import type { RendererFactory } from './rendererPort';
 import { createThreeRenderer } from './threeRenderer';
@@ -201,27 +211,55 @@ export async function openView3d(
 		const allEdges: TypedEdge[] = [];
 		for (const path of view.sortedNotes) allEdges.push(...view.edgesFrom(path));
 
-		const visiblePaths = view.sortedNotes.slice(0, plan.nodeLimit);
-		const nodes: VisualNode[] = visiblePaths.map((path) => ({
-			path,
-			position: positionOf(path),
-			degree: view.outDegree(path) + view.inDegree(path),
-			community: communityOf.get(path) ?? null,
-		}));
-		for (const ghost of ghosts) {
-			const position = ghostPositions.get(ghost.linktext);
-			if (position === undefined) continue;
-			nodes.push({
-				path: ghost.linktext,
-				position,
-				degree: 0,
-				community: null,
-				ghost: true,
-			});
+		// Every plan output is consumed here: `aggregate` switches the whole
+		// visual vocabulary, `nodeLimit`/`edgeLimit` bound both branches.
+		let nodeBuffers: NodeBuffers;
+		let edgeBuffers: EdgeBuffers;
+		if (plan.aggregate) {
+			const aggregates = aggregateByCommunity(
+				view.sortedNotes,
+				allEdges,
+				communityOf,
+				plan.edgeLimit,
+				constants.lod,
+			);
+			const centroids = communityCentroids(view.sortedNotes, communityOf, positionOf);
+			nodeBuffers = buildNodeInstances(
+				aggregatesToVisualNodes(aggregates.nodes, centroids),
+				ranks,
+				constants.geometry,
+			);
+			edgeBuffers = buildAggregateEdgeSegments(
+				aggregates.edges,
+				positionOf,
+				constants.palette.neutralTail,
+			);
+		} else {
+			const visiblePaths = view.sortedNotes.slice(0, plan.nodeLimit);
+			const nodes: VisualNode[] = visiblePaths.map((path) => ({
+				path,
+				position: positionOf(path),
+				degree: view.outDegree(path) + view.inDegree(path),
+				community: communityOf.get(path) ?? null,
+			}));
+			for (const ghost of ghosts) {
+				const position = ghostPositions.get(ghost.linktext);
+				if (position === undefined) continue;
+				nodes.push({
+					path: ghost.linktext,
+					position,
+					degree: 0,
+					community: null,
+					ghost: true,
+				});
+			}
+			nodeBuffers = buildNodeInstances(nodes, ranks, constants.geometry);
+			edgeBuffers = buildEdgeSegments(
+				sampleEdges(allEdges, plan.edgeLimit).map(toVisualEdge),
+				positionOf,
+				defaultEdgeColor,
+			);
 		}
-
-		const nodeBuffers = buildNodeInstances(nodes, ranks, constants.geometry);
-		const edgeBuffers = buildEdgeSegments(allEdges.map(toVisualEdge), positionOf, defaultEdgeColor);
 
 		const scene = new Scene();
 		const background = constants.palette.background;
