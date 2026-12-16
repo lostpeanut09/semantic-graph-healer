@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createGraphView, type GraphView, type GraphSource } from '../../../src/core/detection/graphView';
 import type { TypedEdge } from '../../../src/model/graph';
-import { createLayoutState } from '../../../src/ui/3d/layout3d';
+import { createLayoutState, layoutStep, type LayoutState } from '../../../src/ui/3d/layout3d';
 
 function edge(source: string, target: string): TypedEdge {
 	return {
@@ -44,6 +44,17 @@ function graphOf(notes: readonly string[], links: ReadonlyArray<readonly [string
 	}
 	const source: GraphSource = { noteEdges, outAdjacency: out, inAdjacency: incoming };
 	return createGraphView(source);
+}
+
+function positionAt(state: LayoutState, note: string): [number, number, number] {
+	const i = state.view.sortedNotes.indexOf(note);
+	return [state.positions[i * 3]!, state.positions[i * 3 + 1]!, state.positions[i * 3 + 2]!];
+}
+
+function distanceBetween(state: LayoutState, a: string, b: string): number {
+	const p = positionAt(state, a);
+	const q = positionAt(state, b);
+	return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
 }
 
 describe('createLayoutState', () => {
@@ -113,5 +124,126 @@ describe('createLayoutState', () => {
 		expect(state.octree.com.length).toBe(state.octree.capacity * 3);
 		expect(state.octree.half.length).toBe(state.octree.capacity);
 		expect(state.octree.center.length).toBe(state.octree.capacity * 3);
+	});
+});
+
+describe('layoutStep', () => {
+	it('pulls linked neighbors closer than unlinked pairs after iterations', () => {
+		const notes = ['a1.md', 'a2.md', 'a3.md', 'b1.md', 'b2.md', 'b3.md'];
+		const links: Array<[string, string]> = [
+			['a1.md', 'a2.md'],
+			['a2.md', 'a3.md'],
+			['a1.md', 'a3.md'],
+			['b1.md', 'b2.md'],
+			['b2.md', 'b3.md'],
+			['b1.md', 'b3.md'],
+		];
+		const view = graphOf(notes, links);
+		const state = createLayoutState(view, { iterations: 80, alphaMin: 0 });
+		for (let step = 0; step < 80; step++) layoutStep(state);
+
+		const linkedKeys = new Set<string>();
+		const linked: number[] = [];
+		for (const note of view.sortedNotes) {
+			for (const target of view.out(note)) {
+				const key = [note, target].sort().join('|');
+				if (linkedKeys.has(key)) continue;
+				linkedKeys.add(key);
+				linked.push(distanceBetween(state, note, target));
+			}
+		}
+		const unlinked: number[] = [];
+		for (let i = 0; i < notes.length; i++) {
+			for (let j = i + 1; j < notes.length; j++) {
+				const key = [notes[i]!, notes[j]!].sort().join('|');
+				if (!linkedKeys.has(key)) unlinked.push(distanceBetween(state, notes[i]!, notes[j]!));
+			}
+		}
+
+		expect(linked).toHaveLength(6);
+		expect(Math.max(...linked)).toBeLessThan(Math.min(...unlinked));
+	});
+
+	it('repels two coincident nodes apart without a division by zero', () => {
+		const view = graphOf(['a.md', 'b.md', 'c.md'], []);
+		const state = createLayoutState(view, { alphaMin: 0 });
+		for (let i = 0; i < 2; i++) {
+			state.positions[i * 3] = 0.1;
+			state.positions[i * 3 + 1] = 0.1;
+			state.positions[i * 3 + 2] = 0.1;
+		}
+
+		layoutStep(state);
+
+		const distance = distanceBetween(state, 'a.md', 'b.md');
+		expect(distance).toBeGreaterThan(0);
+		expect(Number.isFinite(distance)).toBe(true);
+		expect(state.positions.every(Number.isFinite)).toBe(true);
+	});
+
+	it('decays alpha by alphaDecay and goes exactly idle below alphaMin', () => {
+		const state = createLayoutState(graphOf(['a.md', 'b.md'], [['a.md', 'b.md']]), {
+			alphaStart: 0.5,
+			alphaDecay: 0.1,
+			alphaMin: 0.2,
+		});
+
+		const before = state.alpha;
+		layoutStep(state);
+		expect(state.alpha).toBeCloseTo(before * (1 - 0.1), 10);
+
+		while (state.alpha >= 0.2) layoutStep(state);
+		const snapshot = [...state.positions];
+		layoutStep(state);
+
+		expect([...state.positions]).toEqual(snapshot);
+		expect(state.displacements.every((value) => value === 0)).toBe(true);
+	});
+
+	it('never applies more than maxDisplacement per step, even under extreme repulsion', () => {
+		const notes = Array.from({ length: 8 }, (_, i) => `n${i}.md`);
+		const links: Array<[string, string]> = [];
+		for (let i = 0; i < notes.length; i++) {
+			for (let j = i + 1; j < notes.length; j++) links.push([notes[i]!, notes[j]!]);
+		}
+		const state = createLayoutState(graphOf(notes, links), {
+			repulsion: 1e6,
+			maxDisplacement: 0.5,
+			alphaStart: 1,
+			alphaMin: 0,
+		});
+
+		for (let step = 0; step < 5; step++) {
+			const before = [...state.positions];
+			layoutStep(state);
+			for (let i = 0; i < notes.length; i++) {
+				const delta = Math.hypot(
+					state.positions[i * 3]! - before[i * 3]!,
+					state.positions[i * 3 + 1]! - before[i * 3 + 1]!,
+					state.positions[i * 3 + 2]! - before[i * 3 + 2]!,
+				);
+				expect(delta).toBeLessThanOrEqual(0.5 + 1e-6);
+			}
+			expect(state.positions.every(Number.isFinite)).toBe(true);
+		}
+	});
+
+	it('leaves a lone node in place and pushes an isolated node only away from others', () => {
+		const lone = createLayoutState(graphOf(['a.md'], []), { alphaMin: 0 });
+		const loneBefore = [...lone.positions];
+		layoutStep(lone);
+		expect([...lone.positions]).toEqual(loneBefore);
+
+		const pair = createLayoutState(graphOf(['a.md', 'b.md'], []), { alphaMin: 0 });
+		const a = positionAt(pair, 'a.md');
+		const b = positionAt(pair, 'b.md');
+		const away: [number, number, number] = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+
+		layoutStep(pair);
+
+		const after = positionAt(pair, 'a.md');
+		const moved: [number, number, number] = [after[0] - a[0], after[1] - a[1], after[2] - a[2]];
+		expect(moved[0] * away[0] + moved[1] * away[1] + moved[2] * away[2]).toBeGreaterThan(0);
+		expect(pair.positions.every(Number.isFinite)).toBe(true);
 	});
 });

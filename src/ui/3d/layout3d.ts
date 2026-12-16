@@ -48,6 +48,11 @@ export interface LayoutState {
 	readonly pairs: Int32Array;
 }
 
+/** One Barnes-Hut force iteration over the preallocated state buffers. */
+export function layoutStep(_state: LayoutState): void {
+	// skeleton: the octree walk lands in the next commit
+}
+
 const LAYOUT = THREE_D_CONSTANTS.layout;
 
 /** Traversal stack slots: a depth-first walk pushes up to seven siblings per level. */
