@@ -338,9 +338,11 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 			this.keychain.get(id),
 		);
 		this.aiPrimaryPort = tribunalPorts.primary;
-		this.system1Port = buildSystem1Port(this.settings.ai, this.aiTransport, (id) =>
-			this.keychain.get(id),
-		);
+		// The AI kill-switch gates System-1 too: with AI off, no route is built.
+		this.system1Port =
+			this.settings.ai.enabled === false
+				? null
+				: buildSystem1Port(this.settings.ai, this.aiTransport, (id) => this.keychain.get(id));
 		this.aiEmbedPort = buildEmbedPort(this.settings.ai, tribunalPorts.primary, productionLoader);
 		this.tribunalService = tribunalServiceFromPorts(this.settings.ai, tribunalPorts, (message) =>
 			this.logger.warn(message),
@@ -474,7 +476,7 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 				name: 'Link closest semantically related note',
 				emptyMessage: 'No semantically close notes found',
 				loadSuggestion: async () => {
-					if (this.semanticSuggestions === null) return null;
+					if (this.settings.ai.enabled === false || this.semanticSuggestions === null) return null;
 					const active = this.app.workspace.getActiveFile();
 					if (active === null) return null;
 					const candidates = await this.semanticSuggestions.proximityFor(active.path);
@@ -490,7 +492,7 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 				name: 'Link related communities',
 				emptyMessage: 'No related communities found',
 				loadSuggestion: async () => {
-					if (this.semanticSuggestions === null || this.detectionService === null) return null;
+					if (this.settings.ai.enabled === false || this.semanticSuggestions === null || this.detectionService === null) return null;
 					const analyzed = await this.detectionService.analyze();
 					if (!analyzed.ok) return null;
 					const candidates = await this.semanticSuggestions.crossThematicCandidates(analyzed.value);
@@ -702,6 +704,9 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 		// The service's synchronous rationaleFor is the supplier the dashboard
 		// reasoning view reads (handed through its props by the view seam).
 		this.detectionService.addEventListener(DETECTION_REPORT_EVENT, (event) => {
+			// Live kill-switch backstop: a setting flipped mid-session stops
+			// warming egress even before the composition rebuild lands.
+			if (this.settings.ai.enabled === false) return;
 			const report = (event as CustomEvent<DetectionReport>).detail;
 			void this.tribunalService
 				?.warmReport(report.findings)
@@ -1083,6 +1088,7 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 	 * writes. Failures are redacted-logged; the view never spins forever.
 	 */
 	private async reReasonFinding(findingId: string): Promise<void> {
+		if (this.settings.ai.enabled === false) return;
 		const finding = this.detectionService
 			?.getLastReport()
 			?.findings.find((candidate) => candidate.id === findingId);

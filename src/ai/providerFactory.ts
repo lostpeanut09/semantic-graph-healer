@@ -58,6 +58,8 @@ export function buildSecondaryPort(
 
 /** The embedding-route settings leaves the embed-port split reads. */
 export interface EmbedRouteSettings {
+	/** AI kill-switch; exactly `false` disables every route (absent keeps legacy construction). */
+	enabled?: boolean;
 	embeddingRoute: string;
 	inPluginEmbeddingsEnabled: boolean;
 	inPluginEmbeddingsPath: string;
@@ -74,6 +76,7 @@ export function buildEmbedPort(
 	familyPort: AiProviderPort,
 	loader?: InPluginLoader,
 ): AiProviderPort {
+	if (settings.enabled === false) return new DisabledAiPort();
 	const route = settings.embeddingRoute;
 	if (
 		settings.inPluginEmbeddingsEnabled &&
@@ -93,6 +96,8 @@ export function buildEmbedPort(
 
 /** The settings tuple the AI tribunal composition reads (ids only, never secret values). */
 export interface AiTribunalSettings {
+	/** AI kill-switch; exactly `false` builds disabled ports only (absent keeps legacy construction). */
+	enabled?: boolean;
 	provider: string;
 	endpoint: string;
 	model: string;
@@ -122,6 +127,9 @@ export function buildTribunalPorts(
 	transport: AiTransport,
 	getApiKey: GetApiKey,
 ): TribunalPorts {
+	if (settings.enabled === false) {
+		return { primary: new DisabledAiPort(), secondary: null };
+	}
 	const primary = buildFamilyPort(
 		settings.provider,
 		{ endpoint: settings.endpoint, model: settings.model, secretId: settings.apiKeySecretId },

@@ -2,7 +2,12 @@ import { describe, expect, it, vi } from 'vitest';
 import { OllamaAdapter } from '../../src/ai/ollamaAdapter';
 import { OpenAiAdapter } from '../../src/ai/openAiAdapter';
 import { DisabledAiPort } from '../../src/ai/port';
-import { buildFamilyPort, buildSecondaryPort, buildTribunalPorts } from '../../src/ai/providerFactory';
+import {
+	buildEmbedPort,
+	buildFamilyPort,
+	buildSecondaryPort,
+	buildTribunalPorts,
+} from '../../src/ai/providerFactory';
 import { FakeTransport, loadAiFixture } from './fakeTransport';
 
 /**
@@ -454,5 +459,34 @@ describe('providerFactory single-family selection', () => {
 		expect(primary).toBeInstanceOf(OpenAiAdapter);
 		expect(secondary).toBeInstanceOf(OpenAiAdapter);
 		expect(secondary).not.toBe(primary);
+	});
+
+	it('builds only disabled ports when AI is switched off, with zero transport requests', async () => {
+		const fake = routedFake();
+		const settings = {
+			enabled: false,
+			provider: 'ollama',
+			endpoint: ENDPOINT,
+			model: 'test-model',
+			apiKeySecretId: '',
+			secondaryEndpoint: ENDPOINT,
+			secondaryModel: 'other-model',
+			secondaryApiKeySecretId: '',
+			primaryTimeoutMs: 10000,
+			secondaryTimeoutMs: 20000,
+			strictOutputFilterEnabled: true,
+		};
+		const { primary, secondary } = buildTribunalPorts(settings, fake.transport, async () => null);
+		expect(primary).toBeInstanceOf(DisabledAiPort);
+		expect(secondary).toBeNull();
+		const embedPort = buildEmbedPort(
+			{ enabled: false, embeddingRoute: 'in-plugin-cdn', inPluginEmbeddingsEnabled: true, inPluginEmbeddingsPath: '', inPluginModelId: '' },
+			primary,
+		);
+		expect(embedPort).toBeInstanceOf(DisabledAiPort);
+		await primary.capabilities();
+		await primary.embed(['note']);
+		await primary.chat({ prompt: 'x' });
+		expect(fake.requests).toHaveLength(0);
 	});
 });
