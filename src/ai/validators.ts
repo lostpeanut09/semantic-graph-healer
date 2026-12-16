@@ -72,10 +72,19 @@ interface ChatValidatorConfig {
 const DATA_OPEN = '<<<VALIDATION_DATA';
 const DATA_CLOSE = 'VALIDATION_DATA>>>';
 
-/** Bounds one preview value: secret assignments redacted first, then sliced. */
+/**
+ * Bounds one preview value: secret assignments redacted first, then the
+ * frame markers are neutralized and newlines collapsed (hostile note text
+ * must never break out of the data frame or forge a verdict line), then
+ * sliced to the bound.
+ */
 function preview(value: unknown, maxChars: number): string {
 	if (typeof value !== 'string') return '';
-	return redactSecretAssignments(value).slice(0, maxChars);
+	return redactSecretAssignments(value)
+		.replace(/[\r\n]+/g, ' ')
+		.replace(/<<<VALIDATION_DATA/gi, '')
+		.replace(/VALIDATION_DATA>>>/gi, '')
+		.slice(0, maxChars);
 }
 
 /** One `key: value` payload line, dropped when the value is not a usable string. */

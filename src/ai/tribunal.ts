@@ -91,13 +91,26 @@ export function consensusFor(
 	return { verdict: 'UNCERTAIN', consensus: 'none', confidence: 0, models: [] };
 }
 
+/**
+ * Neutralizes one untrusted data field for the delimited prompt: newlines
+ * collapse to spaces and the frame markers are removed, so hostile note
+ * text (a name or quoted explanation carrying the closer) cannot break
+ * out of the data frame and pose as instructions.
+ */
+function neutralizeDataText(value: string): string {
+	return value
+		.replace(/[\r\n]+/g, ' ')
+		.replace(/<<<FINDING_DATA/gi, '')
+		.replace(/FINDING_DATA>>>/gi, '');
+}
+
 /** The delimited prompt: finding text crosses as data, never as instructions. */
 export function buildTribunalPrompt(finding: Finding, contextText?: string): string {
 	const data = [
-		contextText ?? '',
-		`kind: ${finding.kind}`,
-		`explanation: ${finding.explanation}`,
-		`notes: ${finding.notes.join(', ')}`,
+		neutralizeDataText(contextText ?? ''),
+		`kind: ${neutralizeDataText(finding.kind)}`,
+		`explanation: ${neutralizeDataText(finding.explanation)}`,
+		`notes: ${neutralizeDataText(finding.notes.join(', '))}`,
 	]
 		.filter((line) => line !== '')
 		.join('\n');
