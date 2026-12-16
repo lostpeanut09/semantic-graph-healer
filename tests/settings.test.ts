@@ -9,7 +9,7 @@ import {
 	type SettingGroup,
 } from 'obsidian';
 import { afterEach, describe, it, expect, vi } from 'vitest';
-import { SemanticGraphHealerSettingTab } from '../src/settings';
+import { SemanticGraphHealerSettingTab, applySettingsProfile, type SettingsProfileDeps } from '../src/settings';
 import { MAX_BATCH_SIZE, SMALL_VAULT_CUTOFF } from '../src/core/index/thresholds';
 import { IGNORE_MAX_PAIRS } from '../src/core/repair/ignore';
 import { AI_PROVIDER_KEY_ID, KeychainService } from '../src/services/keychainService';
@@ -1147,6 +1147,108 @@ describe('AI & privacy page completion (semantic layer close-out)', () => {
 		const tokenDesc = tokens && 'desc' in tokens && typeof tokens.desc === 'string' ? tokens.desc : '';
 		expect(tokenDesc).toContain('per request');
 		expect(tokenDesc).toContain('No currency conversion');
+	});
+});
+
+describe('settings persistence proofs (round-trip, secret values, preset invariant)', () => {
+	it('reloads every new ai leaf from the fake store after setting distinctive values through the switches', async () => {
+		const first = makeTab({ ai: {}, diagnostics: {}, thresholds: {} });
+		await first.tab.setControlValue('ai-secondary-endpoint', 'http://reload-secondary:7777');
+		await first.tab.setControlValue('ai-secondary-model', 'reload-secondary-model');
+		await first.tab.setControlValue('ai-secondary-secret', 'reload-secondary-key');
+		await first.tab.setControlValue('ai-primary-timeout', 31337);
+		await first.tab.setControlValue('ai-secondary-timeout', 42424);
+		await first.tab.setControlValue('ai-validator-timeout', 51515);
+		await first.tab.setControlValue('ai-embedding-route', 'in-plugin-cdn');
+		await first.tab.setControlValue('ai-in-plugin-embeddings', true);
+		await first.tab.setControlValue('ai-in-plugin-path', '/reload/transformers');
+		await first.tab.setControlValue('ai-strict-output-filter', false);
+		await first.tab.setControlValue('ai-system1-enabled', true);
+		await first.tab.setControlValue('ai-system1-endpoint', 'http://reload-system1:8888');
+		await first.tab.setControlValue('ai-system1-timeout', 60606);
+		// Reload from the fake store exactly as a restart would: parse the persisted payload.
+		const second = makeTab(structuredClone(first.plugin.data__));
+		const ai = (second.plugin.settings as PluginSettings).ai;
+		expect(ai.secondaryEndpoint).toBe('http://reload-secondary:7777');
+		expect(ai.secondaryModel).toBe('reload-secondary-model');
+		expect(ai.secondaryApiKeySecretId).toBe('reload-secondary-key');
+		expect(ai.primaryTimeoutMs).toBe(31337);
+		expect(ai.secondaryTimeoutMs).toBe(42424);
+		expect(ai.validatorTimeoutMs).toBe(51515);
+		expect(ai.embeddingRoute).toBe('in-plugin-cdn');
+		expect(ai.inPluginEmbeddingsEnabled).toBe(true);
+		expect(ai.inPluginEmbeddingsPath).toBe('/reload/transformers');
+		expect(ai.strictOutputFilterEnabled).toBe(false);
+		expect(ai.system1Enabled).toBe(true);
+		expect(ai.system1Endpoint).toBe('http://reload-system1:8888');
+		expect(ai.system1TimeoutMs).toBe(60606);
+		expect(second.tab.getControlValue('ai-secondary-model')).toBe('reload-secondary-model');
+		expect(second.tab.getControlValue('ai-validator-timeout')).toBe(51515);
+		expect(second.tab.getControlValue('ai-in-plugin-path')).toBe('/reload/transformers');
+		expect(second.tab.getControlValue('ai-system1-timeout')).toBe(60606);
+	});
+
+	it('never persists a secret value or Authorization string in any saveData payload', async () => {
+		const { app, plugin, tab } = makeTab({ ai: {}, diagnostics: {}, thresholds: {} });
+		app.secretStorage.setSecret('openai-key', 'sk-PRIMARY-SECRET-VALUE');
+		app.secretStorage.setSecret('secondary-key', 'sk-SECONDARY-SECRET-VALUE');
+		const save = vi.spyOn(plugin, 'saveData');
+		await tab.setControlValue('ai-secret', 'openai-key');
+		await tab.setControlValue('ai-secondary-secret', 'secondary-key');
+		await tab.setControlValue('ai-endpoint', 'http://localhost:11434');
+		await tab.setControlValue('ai-secondary-endpoint', 'http://localhost:1234');
+		await tab.setControlValue('ai-system1-enabled', true);
+		expect(save).toHaveBeenCalled();
+		for (const call of save.mock.calls) {
+			const payload = JSON.stringify(call[0]);
+			expect(payload).not.toContain('sk-PRIMARY-SECRET-VALUE');
+			expect(payload).not.toContain('sk-SECONDARY-SECRET-VALUE');
+			expect(payload).not.toContain('Authorization');
+		}
+		const persisted = plugin.data__ as { ai: { apiKeySecretId: string; secondaryApiKeySecretId: string } };
+		expect(persisted.ai.apiKeySecretId).toBe('openai-key');
+		expect(persisted.ai.secondaryApiKeySecretId).toBe('secondary-key');
+	});
+
+	it('never lets any profile preset write primary, secondary, or System-1 egress leaves', async () => {
+		const startAi = {
+			enabled: true,
+			provider: 'ollama',
+			endpoint: 'http://preset-primary:1111',
+			model: 'preset-primary-model',
+			apiKeySecretId: 'preset-primary-key',
+			secondaryEndpoint: 'http://preset-secondary:2222',
+			secondaryModel: 'preset-secondary-model',
+			secondaryApiKeySecretId: 'preset-secondary-key',
+			system1Enabled: true,
+			system1Endpoint: 'http://preset-system1:3333',
+			system1Model: 'preset-system1-model',
+		};
+		for (const preset of ['balanced', 'privacy', 'performance'] as const) {
+			const { plugin } = makeTab({
+				ai: structuredClone(startAi),
+				diagnostics: {},
+				thresholds: {},
+			});
+			await applySettingsProfile(plugin as unknown as SettingsProfileDeps, preset);
+			const ai = (plugin.settings as PluginSettings).ai;
+			expect(ai.endpoint, preset).toBe(startAi.endpoint);
+			expect(ai.model, preset).toBe(startAi.model);
+			expect(ai.apiKeySecretId, preset).toBe(startAi.apiKeySecretId);
+			expect(ai.secondaryEndpoint, preset).toBe(startAi.secondaryEndpoint);
+			expect(ai.secondaryModel, preset).toBe(startAi.secondaryModel);
+			expect(ai.secondaryApiKeySecretId, preset).toBe(startAi.secondaryApiKeySecretId);
+			expect(ai.system1Enabled, preset).toBe(startAi.system1Enabled);
+			expect(ai.system1Endpoint, preset).toBe(startAi.system1Endpoint);
+			expect(ai.system1Model, preset).toBe(startAi.system1Model);
+			if (preset === 'privacy' || preset === 'balanced') {
+				expect(ai.enabled, preset).toBe(false);
+				expect(ai.provider, preset).toBe('disabled');
+			} else {
+				expect(ai.enabled, preset).toBe(true);
+				expect(ai.provider, preset).toBe('ollama');
+			}
+		}
 	});
 });
 
