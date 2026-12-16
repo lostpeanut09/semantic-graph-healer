@@ -20,6 +20,13 @@ import type { TypedEdge } from '../../../src/model/graph';
 import { THREE_D_CONSTANTS, type LodConstants, type ThreeDConstants } from '../../../src/ui/3d/constants';
 import { loadGraphData, type LoadedGraph } from '../../../src/ui/3d/graphData';
 import { planLod } from '../../../src/ui/3d/lod';
+import {
+	applyOrbit,
+	attachOrbit,
+	cameraPosition,
+	focusTween,
+	type OrbitState,
+} from '../../../src/ui/3d/orbitControls';
 import { defaultEdgeColor } from '../../../src/ui/3d/palette';
 import { View3d } from '../../../src/ui/3d/view3d';
 import {
@@ -488,5 +495,158 @@ describe('LOD consumption', () => {
 				);
 			}
 		});
+	});
+});
+
+describe('orbit controls', () => {
+	const limits = {
+		minDistance: 10,
+		maxDistance: 100,
+		minPolar: 0.1,
+		rotateSpeed: 0.01,
+		zoomSpeed: 0.01,
+	};
+	const base: OrbitState = { azimuth: 0, polar: Math.PI / 2, distance: 50, target: [0, 0, 0] };
+
+	it('rotates on drag with polar clamped and azimuth wrapped to (-PI, PI]', () => {
+		const rotated = applyOrbit(base, { type: 'drag', dx: 100, dy: 50 }, limits);
+		expect(rotated.azimuth).toBeCloseTo(1);
+		expect(rotated.polar).toBeGreaterThan(base.polar);
+
+		const low = applyOrbit({ ...base, polar: 0.11 }, { type: 'drag', dx: 0, dy: -1000 }, limits);
+		expect(low.polar).toBe(limits.minPolar);
+		const high = applyOrbit(
+			{ ...base, polar: Math.PI - 0.11 },
+			{ type: 'drag', dx: 0, dy: 1000 },
+			limits,
+		);
+		expect(high.polar).toBeCloseTo(Math.PI - limits.minPolar);
+
+		const wrapped = applyOrbit(
+			{ ...base, azimuth: Math.PI - 0.001 },
+			{ type: 'drag', dx: 1000, dy: 0 },
+			limits,
+		);
+		expect(wrapped.azimuth).toBeGreaterThan(-Math.PI);
+		expect(wrapped.azimuth).toBeLessThanOrEqual(Math.PI);
+	});
+
+	it('zooms multiplicatively and stays inside the distance bounds after a hundred wheel events', () => {
+		const one = applyOrbit(base, { type: 'wheel', delta: 10 }, limits);
+		expect(one.distance).toBeCloseTo(base.distance * Math.exp(10 * limits.zoomSpeed));
+
+		let state = base;
+		for (let index = 0; index < 100; index++)
+			state = applyOrbit(state, { type: 'wheel', delta: 100 }, limits);
+		expect(state.distance).toBe(limits.maxDistance);
+		for (let index = 0; index < 100; index++)
+			state = applyOrbit(state, { type: 'wheel', delta: -100 }, limits);
+		expect(state.distance).toBe(limits.minDistance);
+	});
+
+	it('is deterministic and ignores non-finite input', () => {
+		const once = applyOrbit(base, { type: 'drag', dx: 5, dy: 7 }, limits);
+		const twice = applyOrbit(
+			applyOrbit(base, { type: 'drag', dx: 2, dy: 3 }, limits),
+			{ type: 'drag', dx: 3, dy: 4 },
+			limits,
+		);
+		expect(twice).toEqual(once);
+		expect(applyOrbit(base, { type: 'drag', dx: Number.NaN, dy: 1 }, limits)).toBe(base);
+		expect(applyOrbit(base, { type: 'wheel', delta: Number.POSITIVE_INFINITY }, limits)).toBe(
+			base,
+		);
+	});
+
+	it('pans the target in the camera plane without changing distance', () => {
+		const panned = applyOrbit(base, { type: 'pan', dx: 10, dy: 5 }, limits);
+		expect(panned.distance).toBe(base.distance);
+		expect(panned.target).not.toEqual(base.target);
+
+		const camera = cameraPosition(base);
+		const forward = [
+			camera[0] - base.target[0],
+			camera[1] - base.target[1],
+			camera[2] - base.target[2],
+		];
+		const offset = [
+			panned.target[0] - base.target[0],
+			panned.target[1] - base.target[1],
+			panned.target[2] - base.target[2],
+		];
+		const dot = forward[0]! * offset[0]! + forward[1]! * offset[1]! + forward[2]! * offset[2]!;
+		expect(Math.abs(dot)).toBeLessThan(1e-9);
+	});
+
+	it('tweens focus monotonically and lands exactly on the target at t = 1', () => {
+		const from: [number, number, number] = [0, 0, 0];
+		const to: [number, number, number] = [10, -4, 6];
+		expect(focusTween(from, to, 0)).toEqual(from);
+		const half = focusTween(from, to, 0.5);
+		expect(half).toEqual([5, -2, 3]);
+		expect(focusTween(from, to, 0.25)[0]).toBeLessThan(half[0]);
+		expect(focusTween(from, to, 1)).toEqual(to);
+		// Out-of-range t is clamped, never extrapolated.
+		expect(focusTween(from, to, 2)).toEqual(to);
+	});
+
+	it('attaches listeners and detaches exactly those', () => {
+		const element = createDiv();
+		const added: string[] = [];
+		const removed: string[] = [];
+		const add = element.addEventListener.bind(element);
+		const remove = element.removeEventListener.bind(element);
+		element.addEventListener = ((
+			type: string,
+			listener: EventListenerOrEventListenerObject,
+			options?: boolean | AddEventListenerOptions,
+		) => {
+			added.push(type);
+			add(type, listener, options);
+		}) as typeof element.addEventListener;
+		element.removeEventListener = ((
+			type: string,
+			listener: EventListenerOrEventListenerObject,
+			options?: boolean | EventListenerOptions,
+		) => {
+			removed.push(type);
+			remove(type, listener, options);
+		}) as typeof element.removeEventListener;
+
+		let changes = 0;
+		const detach = attachOrbit(
+			element,
+			base,
+			() => {
+				changes += 1;
+			},
+			limits,
+		);
+		element.dispatchEvent(new WheelEvent('wheel', { deltaY: -50 }));
+		expect(changes).toBe(1);
+
+		detach();
+		expect(removed).toEqual(added);
+		element.dispatchEvent(new WheelEvent('wheel', { deltaY: -50 }));
+		expect(changes).toBe(1);
+	});
+});
+
+describe('orbit wiring', () => {
+	it('moves the mounted camera on wheel input and detaches on close', async () => {
+		const harness = createHarness();
+		await harness.view.onOpen();
+		const renderer = harness.renderers[0]!;
+		const camera = renderer.renders[0]!.camera as PerspectiveCamera;
+		const canvas = harness.view.contentEl.querySelector('canvas')!;
+		const beforeZ = camera.position.z;
+
+		canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: 100 }));
+		expect(camera.position.z).toBeGreaterThan(beforeZ);
+
+		await harness.view.onClose();
+		const afterClose = camera.position.z;
+		canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: 100 }));
+		expect(camera.position.z).toBe(afterClose);
 	});
 });
