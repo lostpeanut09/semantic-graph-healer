@@ -486,6 +486,49 @@ describe('providerFactory single-family selection', () => {
 		}
 	});
 
+	it('reuses the primary key for the secondary route only when its own reference is empty', async () => {
+		const fake = new FakeTransport();
+		fake.route('primary.test/api/tags', { models: [{ name: 'test-model' }] });
+		fake.route('secondary.test/api/tags', { models: [{ name: 'other-model' }] });
+		const getApiKey = async (id: string): Promise<string | null> =>
+			id === 'primary-key' ? 'primary-secret' : id === 'secondary-key' ? 'secondary-secret' : null;
+		const base = {
+			enabled: true,
+			provider: 'ollama',
+			endpoint: 'http://primary.test',
+			model: 'test-model',
+			apiKeySecretId: 'primary-key',
+			secondaryEndpoint: 'http://secondary.test',
+			secondaryModel: 'other-model',
+			primaryTimeoutMs: 10000,
+			secondaryTimeoutMs: 20000,
+			strictOutputFilterEnabled: true,
+		};
+		const reused = buildTribunalPorts(
+			{ ...base, secondaryApiKeySecretId: '' },
+			fake.transport,
+			getApiKey,
+		);
+		if (reused.secondary === null) throw new Error('expected a secondary port');
+		await reused.secondary.capabilities();
+		const secondaryProbe = fake.requests.find((r) => r.url.startsWith('http://secondary.test'));
+		expect(secondaryProbe?.headers?.['Authorization']).toBe('Bearer primary-secret');
+		// Nothing was sent to the primary endpoint by the secondary probe.
+		expect(fake.requests.some((r) => r.url.startsWith('http://primary.test'))).toBe(false);
+
+		const explicit = buildTribunalPorts(
+			{ ...base, secondaryApiKeySecretId: 'secondary-key' },
+			fake.transport,
+			getApiKey,
+		);
+		if (explicit.secondary === null) throw new Error('expected a secondary port');
+		await explicit.secondary.capabilities();
+		const explicitProbes = fake.requests.filter((r) => r.url.startsWith('http://secondary.test'));
+		expect(explicitProbes[explicitProbes.length - 1]?.headers?.['Authorization']).toBe(
+			'Bearer secondary-secret',
+		);
+	});
+
 	it('builds only disabled ports when AI is switched off, with zero transport requests', async () => {
 		const fake = routedFake();
 		const settings = {

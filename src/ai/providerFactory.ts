@@ -136,6 +136,13 @@ export function buildTribunalPorts(
 		transport,
 		getApiKey,
 	);
+	// Documented reuse: an empty secondary reference reuses the PRIMARY key
+	// (same family, deliberate settings promise) - never across families,
+	// which the single-family construction already prevents.
+	const secondarySecretId =
+		settings.secondaryApiKeySecretId.trim() === ''
+			? settings.apiKeySecretId
+			: settings.secondaryApiKeySecretId.trim();
 	const secondary =
 		settings.endpoint.trim() === ''
 			? null
@@ -144,7 +151,7 @@ export function buildTribunalPorts(
 					{
 						endpoint: settings.secondaryEndpoint,
 						model: settings.secondaryModel,
-						secretId: settings.secondaryApiKeySecretId,
+						secretId: secondarySecretId,
 					},
 					transport,
 					getApiKey,
