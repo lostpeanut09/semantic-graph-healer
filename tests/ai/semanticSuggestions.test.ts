@@ -14,6 +14,7 @@ import {
 	type System1Decision,
 	type System1Request,
 } from '../../src/ai/port';
+import { planForSuggestion } from '../../src/core/repair/planner';
 import type { AnalysisReport } from '../../src/core/analysis/types';
 import type { TopologicalMetricRecord } from '../../src/core/detection/types';
 import type { NoteFacts } from '../../src/model/noteFacts';
@@ -325,6 +326,68 @@ describe('buildSemanticSuggestionsService', () => {
 		expect(buildSemanticSuggestionsService(null)).toBeNull();
 		// The builders were never constructed or called: zero embed transport work.
 		expect(h.port.embedCalls).toEqual([]);
+	});
+});
+
+describe('planner seam (builder output plans through the real registry)', () => {
+	it('plans a proximity suggestion into one append-link step', async () => {
+		const facts = new Map<string, NoteFacts>([
+			['notes/active.md', factsFor('notes/active.md', ['Alpha'], 'notes')],
+			['notes/close.md', factsFor('notes/close.md', ['Alpha'], 'notes')],
+		]);
+		const report = reportOf([
+			metric('notes/active.md', { community: 1, pageRank: 0.9 }),
+			metric('notes/close.md', { community: 1, pageRank: 0.8 }),
+		]);
+		const vectors = new Map<string, readonly number[]>([
+			[textOf(['Alpha'], 'active body'), [1, 0]],
+			[textOf(['Alpha'], 'close body'), [1, 0]],
+		]);
+		const h = harness(
+			facts,
+			{ 'notes/active.md': 'active body', 'notes/close.md': 'close body' },
+			report,
+			vectors,
+		);
+		const service = buildSemanticSuggestionsService(h.deps(h.port));
+		const candidates = await service?.proximityFor('notes/active.md');
+		const suggestion = candidates?.[0]?.suggestion;
+		expect(suggestion).toBeDefined();
+		const planned = await planForSuggestion(suggestion as NonNullable<typeof suggestion>);
+		expect(planned.ok).toBe(true);
+		if (planned.ok) {
+			expect(planned.value.steps).toEqual([
+				{ kind: 'append-link', file: 'notes/active.md', linktext: 'notes/close' },
+			]);
+		}
+	});
+
+	it('plans a cross-thematic suggestion into one append-link step on the bridge note', async () => {
+		const metrics = [
+			metric('a/one.md', { community: 1 }),
+			metric('b/one.md', { community: 2 }),
+		];
+		const facts = new Map<string, NoteFacts>([
+			['a/one.md', factsFor('a/one.md', ['Alpha group'], 'a')],
+			['b/one.md', factsFor('b/one.md', ['Beta group'], 'b')],
+		]);
+		const report = reportOf(metrics, [{ path: 'b/one.md', betweenness: 0.9, closenessHarmonic: 0 }]);
+		const vectors = new Map<string, readonly number[]>([
+			[textOf(['Alpha group'], 'a body'), [1, 0]],
+			[textOf(['Beta group'], 'b body'), [1, 0.2]],
+		]);
+		const h = harness(facts, { 'a/one.md': 'a body', 'b/one.md': 'b body' }, report, vectors);
+		const service = buildSemanticSuggestionsService(h.deps(h.port));
+		const candidates = await service?.crossThematicCandidates(report);
+		const suggestion = candidates?.[0]?.suggestion;
+		expect(suggestion).toBeDefined();
+		const planned = await planForSuggestion(suggestion as NonNullable<typeof suggestion>);
+		expect(planned.ok).toBe(true);
+		if (planned.ok) {
+			expect(planned.value.steps).toEqual([
+				{ kind: 'append-link', file: 'b/one.md', linktext: 'a/one' },
+			]);
+		}
 	});
 });
 

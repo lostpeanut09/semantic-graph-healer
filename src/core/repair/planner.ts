@@ -452,6 +452,117 @@ const reconnectOrphan: Planner = {
 	},
 };
 
+/** The only payload the add-outgoing-links planner trusts: a note plus sampled inbound neighbours. */
+const addOutgoingLinksPayloadSchema = z.object({
+	note: z.string(),
+	inboundSample: z.array(z.string()),
+});
+
+/**
+ * add-outgoing-links: append one link from the sink/semantic source note to
+ * its first sampled neighbour. The payload is re-validated here; a missing
+ * or self sample refuses typed instead of planning a self-link.
+ */
+const addOutgoingLinks: Planner = {
+	kind: 'add-outgoing-links',
+	plan(suggestion, deps) {
+		const refuse = (message: string): Result<RepairPlan, RepairError> =>
+			err({ kind: 'unknown_suggestion', suggestionKind: suggestion.kind, message });
+		const payload = addOutgoingLinksPayloadSchema.safeParse(suggestion.payload);
+		if (!payload.success) {
+			return refuse('the add-outgoing-links payload lacks note/inboundSample paths');
+		}
+		const target = payload.data.inboundSample.find(
+			(entry) => entry.trim() !== '' && entry !== payload.data.note,
+		);
+		if (payload.data.note.trim() === '' || target === undefined) {
+			return refuse('the add-outgoing-links payload carries no distinct target note');
+		}
+		return {
+			ok: true,
+			value: repairPlanSchema.parse({
+				id: deps?.ids?.id ?? nextRepairId('plan'),
+				batchId: deps?.ids?.batchId ?? nextRepairId('batch'),
+				reason: { suggestionKind: suggestion.kind },
+				steps: [
+					{
+						kind: 'append-link',
+						file: payload.data.note,
+						linktext: linktextForPath(target),
+					},
+				],
+			}),
+		};
+	},
+};
+
+/** Reads one non-empty string field from an untrusted suggestion payload. */
+function payloadString(payload: Readonly<Record<string, unknown>>, key: string): string | null {
+	const value = payload[key];
+	return typeof value === 'string' && value.trim() !== '' ? value : null;
+}
+
+/**
+ * strengthen-bridge: append one link on the bridge note (or the payload
+ * note) to a member of the other community. The target comes from the
+ * payload (`target`/`to`/first inbound sample) or, when the planner
+ * snapshot carries communities, from the lexicographically first member of
+ * the paired community - never invented when neither source names one.
+ */
+const strengthenBridge: Planner = {
+	kind: 'strengthen-bridge',
+	plan(suggestion, deps) {
+		const refuse = (message: string): Result<RepairPlan, RepairError> =>
+			err({ kind: 'unknown_suggestion', suggestionKind: suggestion.kind, message });
+		const payload = suggestion.payload;
+		const source = payloadString(payload, 'bridgeNote') ?? payloadString(payload, 'note');
+		if (source === null) {
+			return refuse('the strengthen-bridge payload lacks a note/bridgeNote path');
+		}
+		let target =
+			payloadString(payload, 'target') ??
+			payloadString(payload, 'to') ??
+			(Array.isArray(payload['inboundSample'])
+				? (payload['inboundSample'] as unknown[]).find(
+						(entry): entry is string => typeof entry === 'string' && entry.trim() !== '',
+					) ?? null
+				: null);
+		if (target === null && deps?.communities !== undefined && Array.isArray(payload['communities'])) {
+			const communities = (payload['communities'] as unknown[]).filter(
+				(entry): entry is number => typeof entry === 'number',
+			);
+			const sourceCommunity = deps.communities.get(source);
+			const other =
+				communities.find((entry) => entry !== sourceCommunity) ?? communities[0];
+			if (other !== undefined) {
+				const candidates = [...deps.communities.entries()]
+					.filter(([path, community]) => community === other && path !== source)
+					.map(([path]) => path)
+					.sort(compareCodeUnits);
+				target = candidates[0] ?? null;
+			}
+		}
+		if (target === null || target === source) {
+			return refuse('the strengthen-bridge payload carries no distinct target note');
+		}
+		return {
+			ok: true,
+			value: repairPlanSchema.parse({
+				id: deps?.ids?.id ?? nextRepairId('plan'),
+				batchId: deps?.ids?.batchId ?? nextRepairId('batch'),
+				reason: { suggestionKind: suggestion.kind },
+				steps: [
+					{
+						kind: 'append-link',
+						file: source,
+						linktext: linktextForPath(target),
+					},
+				],
+			}),
+		};
+	},
+};
+
 /** The frozen registration order; a later repair kind appends exactly one entry here. */
 export const REPAIR_PLANNERS: readonly Planner[] = Object.freeze([
 	addReciprocal,
@@ -460,6 +571,8 @@ export const REPAIR_PLANNERS: readonly Planner[] = Object.freeze([
 	propagateTags,
 	createMoc,
 	reconnectOrphan,
+	addOutgoingLinks,
+	strengthenBridge,
 ]);
 
 /** Kind -> planner. A duplicate kind would keep the first; a test pins uniqueness. */

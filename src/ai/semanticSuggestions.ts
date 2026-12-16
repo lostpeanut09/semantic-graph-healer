@@ -290,6 +290,12 @@ export class SemanticSuggestionsService {
 					const score = round3(clamp01(finiteOrZero(cosine)));
 					const bridgeNote = bridgeFor(a, b);
 					const firstMember = (groups.get(a) as string[])[0] as string;
+					const membersA = groups.get(a) as string[];
+					const membersB = groups.get(b) as string[];
+					const source = bridgeNote ?? firstMember;
+					const targetPool =
+						bridgeNote !== null && membersB.includes(bridgeNote) ? membersA : membersB;
+					const target = targetPool.find((path) => path !== source) ?? source;
 					results.push({
 						raw: cosine,
 						candidate: {
@@ -304,6 +310,7 @@ export class SemanticSuggestionsService {
 								kind: 'strengthen-bridge' as const,
 								payload: {
 									note: bridgeNote ?? firstMember,
+									target,
 									components: [a, b],
 									communities: [a, b],
 									score,

@@ -27,6 +27,14 @@ const SAMPLES: Partial<Record<SuggestionKind, Suggestion>> = {
 		kind: 'create-moc',
 		payload: { community: 1, title: 'MOC - Notes', members: ['notes/A.md'] },
 	},
+	'add-outgoing-links': {
+		kind: 'add-outgoing-links',
+		payload: { note: 'notes/A.md', inboundSample: ['notes/B.md'] },
+	},
+	'strengthen-bridge': {
+		kind: 'strengthen-bridge',
+		payload: { note: 'notes/A.md', target: 'notes/B.md', communities: [1, 2] },
+	},
 };
 
 /**
