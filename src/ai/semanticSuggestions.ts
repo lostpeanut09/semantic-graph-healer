@@ -317,18 +317,25 @@ export class SemanticSuggestionsService {
 			const communities = [...groups.keys()].sort((a, b) => a - b);
 			for (const members of groups.values()) members.sort(compareCodeUnits);
 
-			// Member vectors, cache-first, under one deterministic budget.
-			const memberTexts = new Map<string, string>();
-			let budget = SEMANTIC_CANDIDATE_CAP;
-			for (const community of communities) {
-				for (const path of groups.get(community) as string[]) {
-					if (budget <= 0) break;
-					const text = await this.textFor(path, this.deps.factsByPath(path));
-					if (text === '') continue;
-					memberTexts.set(path, text);
-					budget -= 1;
+			// Member selection under one deterministic budget, allocated
+			// ROUND-ROBIN: one member per community per pass, so every
+			// community gets a centroid sample before any community gets a
+			// second member. Community-by-community spending starved every
+			// later community on vaults where early ones exceed the budget.
+			const selected: string[] = [];
+			const maxMembers = Math.max(0, ...communities.map((community) => (groups.get(community) as string[]).length));
+			roundRobin: for (let pass = 0; pass < maxMembers; pass += 1) {
+				for (const community of communities) {
+					if (selected.length >= SEMANTIC_CANDIDATE_CAP) break roundRobin;
+					const path = (groups.get(community) as string[])[pass];
+					if (path !== undefined) selected.push(path);
 				}
-				if (budget <= 0) break;
+			}
+			const selectedTexts = await this.boundedTexts(selected);
+			const memberTexts = new Map<string, string>();
+			for (let index = 0; index < selected.length; index += 1) {
+				const text = selectedTexts[index] as string;
+				if (text !== '') memberTexts.set(selected[index] as string, text);
 			}
 			if (memberTexts.size === 0) {
 				this.lastCrossThematicEmptyReason = 'no-candidates';

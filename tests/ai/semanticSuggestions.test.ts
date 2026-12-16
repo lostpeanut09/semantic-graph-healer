@@ -413,6 +413,32 @@ describe('crossThematicCandidates', () => {
 		});
 	});
 
+	it('allocates the member budget round-robin so later communities still get centroids', async () => {
+		const manyPaths = Array.from({ length: 600 }, (_, i) => `a/m${String(i).padStart(3, '0')}.md`);
+		const facts = new Map<string, NoteFacts>();
+		for (const path of manyPaths) facts.set(path, factsFor(path, ['Group zero'], 'a'));
+		facts.set('b/one.md', factsFor('b/one.md', ['Group one'], 'b'));
+		facts.set('c/one.md', factsFor('c/one.md', ['Group two'], 'c'));
+		const excerpts: Record<string, string> = { 'b/one.md': 'b body', 'c/one.md': 'c body' };
+		for (const path of manyPaths) excerpts[path] = 'a body';
+		const report = reportOf([
+			...manyPaths.map((path) => metric(path, { community: 0 })),
+			metric('b/one.md', { community: 1 }),
+			metric('c/one.md', { community: 2 }),
+		]);
+		const vectors = new Map<string, readonly number[]>([
+			[textOf(['Group zero'], 'a body'), [1, 0]],
+			[textOf(['Group one'], 'b body'), [1, 0]],
+			[textOf(['Group two'], 'c body'), [-1, 0]],
+		]);
+		const h = harness(facts, excerpts, report, vectors);
+		const service = buildSemanticSuggestionsService(h.deps(h.port));
+		const result = await service?.crossThematicCandidates(report);
+		// Community 0 alone blows the 512 budget community-by-community;
+		// round-robin still samples communities 1 and 2, so [0, 1] pairs.
+		expect(result?.map((entry) => entry.communities)).toContainEqual([0, 1]);
+	});
+
 	it('returns an empty list with no vectors, no communities, or embedding failure', async () => {
 		const { facts, excerpts, report, vectors, metrics } = thematicHarness();
 		const h = harness(facts, excerpts, report, vectors);
