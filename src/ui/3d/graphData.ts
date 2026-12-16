@@ -10,6 +10,7 @@
  */
 import { compareCodeUnits } from '../../core/detection/id';
 import { createGraphView, type GraphView } from '../../core/detection/graphView';
+import type { TopologicalMetricRecord } from '../../core/detection/types';
 import { runChunked, type ChunkOptions } from '../../core/index/yieldToMain';
 import type { Result } from '../../model/errors';
 import type { TypedEdge } from '../../model/graph';
@@ -83,6 +84,14 @@ export async function loadGraphData(deps: GraphDataDeps): Promise<LoadedGraph> {
 		skippedPaths,
 		truncatedNotes,
 	};
+}
+
+/** Path -> community id from the last detection report; empty when none has run. */
+export function communityByPath(
+	metrics: readonly TopologicalMetricRecord[] | null | undefined,
+): ReadonlyMap<string, number | null> {
+	void metrics;
+	return new Map();
 }
 
 /** The string paths the file list yields; a malformed or throwing list reads as empty. */

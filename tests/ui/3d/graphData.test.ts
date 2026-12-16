@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { GraphView } from '../../../src/core/detection/graphView';
+import type { TopologicalMetricRecord } from '../../../src/core/detection/types';
 import { err, ok, type Result } from '../../../src/model/errors';
 import type { EdgeKind, TypedEdge } from '../../../src/model/graph';
-import { loadGraphData, type GraphDataDeps } from '../../../src/ui/3d/graphData';
+import { communityByPath, loadGraphData, type GraphDataDeps } from '../../../src/ui/3d/graphData';
+import { rankCommunities } from '../../../src/ui/3d/palette';
 
 function edge(source: string, target: string | null, kind: EdgeKind = 'explicit'): TypedEdge {
 	return {
@@ -165,5 +167,42 @@ describe('loadGraphData', () => {
 		expect(loaded.view.isNote('missing.md')).toBe(false);
 		expect(loaded.view.edgesFrom('a.md')).toHaveLength(4);
 		expect(loaded.view.stats.unresolved).toBe(1);
+	});
+});
+
+describe('communityByPath', () => {
+	function metric(path: string, community: number | null): TopologicalMetricRecord {
+		return { path, inDegree: 0, outDegree: 0, degree: 0, community };
+	}
+
+	it('maps each path to its community, the last row winning and null preserved', () => {
+		const lookup = communityByPath([metric('a.md', 3), metric('b.md', null), metric('a.md', 7)]);
+
+		expect(lookup.get('a.md')).toBe(7);
+		expect(lookup.get('b.md')).toBeNull();
+		expect(lookup.size).toBe(2);
+	});
+
+	it('returns an empty map for an empty, null or undefined report', () => {
+		expect(communityByPath([]).size).toBe(0);
+		expect(communityByPath(null).size).toBe(0);
+		expect(communityByPath(undefined).size).toBe(0);
+	});
+
+	it('leaves paths absent from the metrics absent, never zero-filled', () => {
+		const lookup = communityByPath([metric('a.md', 0)]);
+
+		expect(lookup.has('z.md')).toBe(false);
+		expect(lookup.get('z.md')).toBeUndefined();
+		expect(lookup.get('a.md')).toBe(0);
+	});
+
+	it('feeds rankCommunities unchanged: the larger community ranks first', () => {
+		const ranks = rankCommunities(
+			communityByPath([metric('a.md', 1), metric('b.md', 1), metric('c.md', 2)]),
+		);
+
+		expect(ranks.get(1)).toBe(0);
+		expect(ranks.get(2)).toBe(1);
 	});
 });
