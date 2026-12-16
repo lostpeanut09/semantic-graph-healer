@@ -351,6 +351,48 @@ describe('buildTribunalPrompt delimiter containment', () => {
 	});
 });
 
+describe('rationale cache key context, TTL and pruning', () => {
+	it('keys rationales by endpoint/provider/strict context, not model ids alone', async () => {
+		const build = (cacheKeyContext: string): TribunalService =>
+			new TribunalService({
+				primary: stubPort('m-p', textReply(STABLE_JSON, 'm-p')),
+				secondary: null,
+				cacheKeyContext,
+			});
+		const a = build('ollama:http://a.test');
+		const b = build('ollama:http://b.test');
+		await a.reasonAbout(makeFinding());
+		await b.reasonAbout(makeFinding());
+		const keyA = [...a.cache.keys()][0] as string;
+		const keyB = [...b.cache.keys()][0] as string;
+		expect(keyA).toBeDefined();
+		expect(keyB).toBeDefined();
+		expect(keyA).not.toBe(keyB);
+	});
+
+	it('expires rationales after the TTL and prunes superseded keys on re-store', async () => {
+		let nowMs = 0;
+		const primary = stubPort('m-p', textReply(STABLE_JSON, 'm-p'));
+		const service = new TribunalService({
+			primary,
+			secondary: null,
+			cacheTtlMs: 1000,
+			now: () => nowMs,
+		});
+		const finding = makeFinding();
+		await service.reasonAbout(finding);
+		expect(service.rationaleFor(finding.id)?.verdict).toBe('STABLE');
+		nowMs = 1001;
+		expect(service.rationaleFor(finding.id)).toBeNull();
+		// Expired entries do not satisfy a warm pass: it votes again.
+		await service.warmReport([finding]);
+		expect(primary.chatCalls).toBe(2);
+		// A changed prompt supersedes the old key instead of accumulating both.
+		await service.reasonAbout({ ...finding, explanation: 'completely different explanation' });
+		expect(service.cache.size).toBe(1);
+	});
+});
+
 describe('token accounting', () => {
 	it('logs per-request token counts when the vote stores a rationale', async () => {
 		const logs: string[] = [];

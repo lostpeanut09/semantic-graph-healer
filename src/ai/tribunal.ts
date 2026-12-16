@@ -45,6 +45,17 @@ export interface TribunalDeps extends SemanticAnchorDeps {
 	secondaryTimeoutMs?: number;
 	strictOutputFilter?: boolean;
 	log?: (message: string) => void;
+	/**
+	 * Route context hashed into rationale cache keys (provider family +
+	 * endpoints, supplied by the factory): a rationale stored against one
+	 * endpoint must never resurface for a different server answering to the
+	 * same model id after a recomposition.
+	 */
+	cacheKeyContext?: string;
+	/** Rationale cache lifetime (ms); defaults to the pinned 5-minute TTL. */
+	cacheTtlMs?: number;
+	/** Clock for cache expiry; injected by tests, defaults to `Date.now`. */
+	now?: () => number;
 }
 
 /** The internal run result: the contract rationale plus accounting. */
@@ -59,6 +70,8 @@ export interface TribunalRunResult {
 const DEFAULT_PRIMARY_TIMEOUT_MS = 10000;
 const DEFAULT_SECONDARY_TIMEOUT_MS = 20000;
 const CACHE_MAX_ENTRIES = 200;
+/** Pinned rationale lifetime (the RESEARCH 5-minute shape), alongside the entry bound. */
+const CACHE_TTL_MS = 5 * 60 * 1000;
 const WARM_LIMIT = 20;
 /** Findings voted concurrently per warm chunk (each still races both models). */
 const WARM_CHUNK_SIZE = 4;
@@ -239,6 +252,8 @@ export class TribunalService {
 	/** Bounded rationale cache keyed finding + prompt hash + both model ids. */
 	readonly cache = new Map<string, TribunalRationale>();
 	private readonly latestKeyByFinding = new Map<string, string>();
+	/** Expiry instant per cache key on the injected clock (TTL alongside the bound). */
+	private readonly expiryByKey = new Map<string, number>();
 	/** In-flight votes by finding id, shared by warming and Re-reason (one vote per finding at a time). */
 	private readonly inFlight = new Map<string, Promise<TribunalRationale | null>>();
 	/** Store listeners (the reasoning view re-reads the supplier when one fires). */
@@ -345,21 +360,65 @@ export class TribunalService {
 		};
 	}
 
-	/** The synchronous `RationaleSupplier` read over the cache. */
-	readonly rationaleFor = (findingId: string): TribunalRationale | null => {
-		const key = this.latestKeyByFinding.get(findingId);
-		return key === undefined ? null : (this.cache.get(key) ?? null);
-	};
-
-	/** The cache key a rationale for this finding/context would be stored under. */
-	private storeKeyFor(finding: Finding, contextText: string | undefined): string {
-		const promptHash = fnv1aHex(buildTribunalPrompt(finding, contextText));
-		return `${finding.id}:${promptHash}:${this.deps.primary.modelId}:${this.deps.secondary?.modelId ?? ''}`;
+	/** Current clock reading for expiry (injected in tests). */
+	private nowMs(): number {
+		return this.deps.now?.() ?? Date.now();
 	}
 
-	/** Whether the cache already holds the rationale this finding would store now. */
+	/** Whether a cache key exists and has not passed its TTL. */
+	private isFresh(key: string): boolean {
+		const expiresAt = this.expiryByKey.get(key);
+		return expiresAt !== undefined && this.nowMs() < expiresAt && this.cache.has(key);
+	}
+
+	/** Drops one cache key and any latest-pointer still aimed at it. */
+	private dropKey(key: string): void {
+		this.cache.delete(key);
+		this.expiryByKey.delete(key);
+		for (const [findingId, latestKey] of this.latestKeyByFinding) {
+			if (latestKey === key) this.latestKeyByFinding.delete(findingId);
+		}
+	}
+
+	/** The synchronous `RationaleSupplier` read over the cache (expired entries read as absent and are pruned). */
+	readonly rationaleFor = (findingId: string): TribunalRationale | null => {
+		const key = this.latestKeyByFinding.get(findingId);
+		if (key === undefined) return null;
+		if (!this.isFresh(key)) {
+			this.dropKey(key);
+			return null;
+		}
+		return this.cache.get(key) ?? null;
+	};
+
+	/**
+	 * The cache key a rationale for this finding/context would be stored
+	 * under: finding + prompt hash + a digest of BOTH model ids, the route
+	 * context (provider family + endpoints), and the strict-filter flag -
+	 * model ids alone would resurrect a stale rationale from a different
+	 * server answering to the same model name.
+	 */
+	private storeKeyFor(finding: Finding, contextText: string | undefined): string {
+		const promptHash = fnv1aHex(buildTribunalPrompt(finding, contextText));
+		const routeHash = fnv1aHex(
+			JSON.stringify({
+				primary: this.deps.primary.modelId,
+				secondary: this.deps.secondary?.modelId ?? '',
+				context: this.deps.cacheKeyContext ?? '',
+				strict: this.deps.strictOutputFilter ?? true,
+			}),
+		);
+		return `${finding.id}:${promptHash}:${routeHash}`;
+	}
+
+	/** Whether the cache already holds a fresh rationale this finding would store now. */
 	private hasCurrentRationale(finding: Finding): boolean {
-		return this.cache.has(this.storeKeyFor(finding, undefined));
+		const key = this.storeKeyFor(finding, undefined);
+		if (!this.isFresh(key)) {
+			if (this.cache.has(key)) this.dropKey(key);
+			return false;
+		}
+		return true;
 	}
 
 	/**
@@ -374,16 +433,18 @@ export class TribunalService {
 		rationale: TribunalRationale,
 	): void {
 		const key = this.storeKeyFor(finding, contextText);
+		// Prune the finding's superseded key (changed prompt/context) so
+		// orphaned rationales never accumulate beside the latest one.
+		const superseded = this.latestKeyByFinding.get(finding.id);
+		if (superseded !== undefined && superseded !== key) this.dropKey(superseded);
 		this.cache.delete(key);
 		this.cache.set(key, rationale);
+		this.expiryByKey.set(key, this.nowMs() + (this.deps.cacheTtlMs ?? CACHE_TTL_MS));
 		this.latestKeyByFinding.set(finding.id, key);
 		while (this.cache.size > CACHE_MAX_ENTRIES) {
 			const oldest = this.cache.keys().next();
 			if (oldest.done) break;
-			this.cache.delete(oldest.value);
-			for (const [findingId, latestKey] of this.latestKeyByFinding) {
-				if (latestKey === oldest.value) this.latestKeyByFinding.delete(findingId);
-			}
+			this.dropKey(oldest.value);
 		}
 		for (const listener of [...this.rationaleListeners]) {
 			try {

@@ -171,6 +171,9 @@ export function tribunalServiceFromPorts(
 		primaryTimeoutMs: clampBudgetMs(settings.primaryTimeoutMs, 10000),
 		secondaryTimeoutMs: clampBudgetMs(settings.secondaryTimeoutMs, 20000),
 		strictOutputFilter: settings.strictOutputFilterEnabled,
+		// Route context for rationale cache keys: endpoint/family changes
+		// must not resurrect rationales stored against the previous route.
+		cacheKeyContext: `${settings.provider}:${settings.endpoint}:${settings.secondaryEndpoint}`,
 		...(log === undefined ? {} : { log }),
 	});
 }
