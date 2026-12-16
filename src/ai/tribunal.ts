@@ -125,34 +125,47 @@ async function askModel(
 	strict: boolean,
 ): Promise<AskOutcome> {
 	if (port === null) return { answer: null, attempted: false };
-	let caps: Awaited<ReturnType<AiProviderPort['capabilities']>> | null = null;
-	try {
-		caps = await port.capabilities();
-	} catch {
-		caps = null;
-	}
-	if (caps === null || !caps.chat) return { answer: null, attempted: false };
-	const raced = await raceWithTimeout(port.chat({ prompt }), timeoutMs);
-	// raceWithTimeout wraps the port's own Result envelope: unwrap both layers.
-	if (!raced.ok || !raced.value.ok) return { answer: null, attempted: true };
-	const chat = raced.value.value;
-	const tokens = {
-		...(chat.promptTokens === undefined ? {} : { promptTokens: chat.promptTokens }),
-		...(chat.completionTokens === undefined ? {} : { completionTokens: chat.completionTokens }),
-	};
-	const parsed = parseModelReply(chat.text, { strict });
-	if (parsed === null) return { answer: null, attempted: true, ...tokens };
-	return {
-		attempted: true,
-		...tokens,
-		answer: {
-			model: chat.model !== '' ? chat.model : port.modelId,
-			verdict: parsed.verdict,
-			confidence: parsed.confidence,
-			rationale: parsed.rationale,
+	// The budget races the WHOLE unit - capabilities probe plus chat - so a
+	// hung probe leg frees the vote exactly like a hung chat leg does.
+	const unit = (async (): Promise<AskOutcome> => {
+		let caps: Awaited<ReturnType<AiProviderPort['capabilities']>> | null = null;
+		try {
+			caps = await port.capabilities();
+		} catch {
+			caps = null;
+		}
+		if (caps === null || !caps.chat) return { answer: null, attempted: false };
+		let chatResult: Awaited<ReturnType<AiProviderPort['chat']>>;
+		try {
+			chatResult = await port.chat({ prompt });
+		} catch {
+			return { answer: null, attempted: true };
+		}
+		if (!chatResult.ok) return { answer: null, attempted: true };
+		const chat = chatResult.value;
+		const tokens = {
+			...(chat.promptTokens === undefined ? {} : { promptTokens: chat.promptTokens }),
+			...(chat.completionTokens === undefined ? {} : { completionTokens: chat.completionTokens }),
+		};
+		const parsed = parseModelReply(chat.text, { strict });
+		if (parsed === null) return { answer: null, attempted: true, ...tokens };
+		return {
+			attempted: true,
 			...tokens,
-		},
-	};
+			answer: {
+				model: chat.model !== '' ? chat.model : port.modelId,
+				verdict: parsed.verdict,
+				confidence: parsed.confidence,
+				rationale: parsed.rationale,
+				...tokens,
+			},
+		};
+	})();
+	const raced = await raceWithTimeout(unit, timeoutMs);
+	// A budget expiry anywhere in the unit (probe or chat) is an attempted
+	// vote with no answer - the consensus matrix rows stay exactly as pinned.
+	if (!raced.ok) return { answer: null, attempted: true };
+	return raced.value;
 }
 
 /** Runs one vote over both ports (null secondary takes the single-answer rows). */
@@ -267,9 +280,17 @@ export class TribunalService {
 		if (embedPort === undefined || factsFor === undefined) return null;
 		if (finding.notes.length < 2) return null;
 		const texts = [anchorText(finding.notes[0] as string, factsFor), anchorText(finding.notes[1] as string, factsFor)];
-		const embedded =
-			embeddingCache === undefined ? await embedPort.embed(texts) : await embeddingCache.getOrEmbed(embedPort, texts);
-		if (!embedded.ok || embedded.value.length !== 2) return null;
+		// The embed leg races the primary budget too: a hung embed (or cache
+		// read) skips the gate instead of wedging the whole vote.
+		const budget = this.deps.primaryTimeoutMs ?? DEFAULT_PRIMARY_TIMEOUT_MS;
+		const raced = await raceWithTimeout(
+			embeddingCache === undefined
+				? embedPort.embed(texts)
+				: embeddingCache.getOrEmbed(embedPort, texts, budget),
+			budget,
+		);
+		if (!raced.ok || !raced.value.ok || raced.value.value.length !== 2) return null;
+		const embedded = raced.value;
 		const decision = pairAnchorGate(
 			embedded.value[0] as Float32Array,
 			embedded.value[1] as Float32Array,

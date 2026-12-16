@@ -212,6 +212,8 @@ export class System1Adapter implements AiProviderPort {
 	private readonly timeoutMs: number;
 	private probeState: 'unknown' | 'ok' | 'failed' = 'unknown';
 	private probePromise: Promise<void> | null = null;
+	/** Bumped whenever a probe leg is timed out; stale legs stop mutating state. */
+	private probeGeneration = 0;
 	private probeModels: string[] = [];
 	private probeReason: string | undefined;
 
@@ -240,17 +242,25 @@ export class System1Adapter implements AiProviderPort {
 		return { kind: 'unavailable', reason: this.probeReason ?? UNAVAILABLE_REASON };
 	}
 
-	/** Runs the `GET /v1/models` probe once (memoized, failure included). */
+	/**
+	 * Runs the `GET /v1/models` probe once (memoized, failure included). The
+	 * leg races the route budget: a hung transport resolves `failed` inside
+	 * the budget, and the generation bump keeps the late leg from
+	 * overwriting that verdict.
+	 */
 	private ensureProbe(): Promise<void> {
 		if (this.probeState !== 'unknown') return Promise.resolve();
 		if (this.probePromise !== null) return this.probePromise;
-		this.probePromise = (async (): Promise<void> => {
+		const generation = ++this.probeGeneration;
+		const current = (): boolean => generation === this.probeGeneration;
+		const work = (async (): Promise<void> => {
 			try {
 				const res = await this.deps.transport({
 					url: `${this.endpoint}/v1/models`,
 					method: 'GET',
 					headers: await this.authHeaders(),
 				});
+				if (!current()) return;
 				if (res.status < 200 || res.status >= 300) {
 					this.probeState = 'failed';
 					this.probeReason = UNAVAILABLE_REASON;
@@ -265,8 +275,18 @@ export class System1Adapter implements AiProviderPort {
 				this.probeModels = (parsed.data.data ?? []).map((m) => m.id);
 				this.probeState = 'ok';
 			} catch {
+				if (!current()) return;
 				this.probeState = 'failed';
 				this.probeReason = UNAVAILABLE_REASON;
+			}
+		})();
+		this.probePromise = (async (): Promise<void> => {
+			const raced = await raceWithTimeout(work, this.timeoutMs);
+			if (!current()) return;
+			if (!raced.ok) {
+				this.probeState = 'failed';
+				this.probeReason = UNAVAILABLE_REASON;
+				this.probeGeneration += 1;
 			}
 		})();
 		return this.probePromise;
@@ -305,10 +325,14 @@ export class System1Adapter implements AiProviderPort {
 	}
 
 	async decide(req: System1Request): Promise<Result<System1Decision | null, AiError>> {
-		await this.ensureProbe();
-		if (this.probeState !== 'ok') return errAi(this.unavailable());
-		// The raced work already resolves to a `Result`; unwrap one envelope.
-		const raced = await raceWithTimeout(this.postDecide(req), this.timeoutMs);
+		// Probe plus POST race as ONE unit inside the route budget: neither
+		// leg can wedge the caller past the total.
+		const work = async (): Promise<Result<System1Decision | null, AiError>> => {
+			await this.ensureProbe();
+			if (this.probeState !== 'ok') return errAi(this.unavailable());
+			return this.postDecide(req);
+		};
+		const raced = await raceWithTimeout(work(), this.timeoutMs);
 		return raced.ok ? raced.value : raced;
 	}
 

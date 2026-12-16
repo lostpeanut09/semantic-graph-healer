@@ -461,6 +461,31 @@ describe('providerFactory single-family selection', () => {
 		expect(secondary).not.toBe(primary);
 	});
 
+	it('times out a hung probe leg instead of wedging capabilities forever', async () => {
+		vi.useFakeTimers();
+		try {
+			const baseline = vi.getTimerCount();
+			const fake = new FakeTransport();
+			fake.deferRoute('/api/tags');
+			const adapter = makeAdapter(fake, { probeTimeoutMs: 3000 });
+			const promise = adapter.capabilities();
+			let settled = false;
+			void promise.then(() => {
+				settled = true;
+			});
+			await vi.advanceTimersByTimeAsync(2999);
+			expect(settled).toBe(false);
+			await vi.advanceTimersByTimeAsync(1);
+			const caps = await promise;
+			expect(settled).toBe(true);
+			expect(caps.embed).toBe(false);
+			expect(caps.chat).toBe(false);
+			expect(vi.getTimerCount()).toBe(baseline);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it('builds only disabled ports when AI is switched off, with zero transport requests', async () => {
 		const fake = routedFake();
 		const settings = {

@@ -370,6 +370,34 @@ describe('tribunal completion (10-04 Task 2)', () => {
 		}
 	});
 
+	it('times out when the capabilities probe itself hangs, inside the same budget', async () => {
+		vi.useFakeTimers();
+		try {
+			const baseline = vi.getTimerCount();
+			const hanging = stubPort('m-p', textReply(STABLE_JSON, 'm-p'));
+			hanging.capabilities = () => new Promise(() => undefined);
+			const service = new TribunalService({
+				primary: hanging,
+				secondary: null,
+				primaryTimeoutMs: 3000,
+			});
+			const promise = service.reasonAbout(makeFinding());
+			let settled = false;
+			void promise.then(() => {
+				settled = true;
+			});
+			await vi.advanceTimersByTimeAsync(2999);
+			expect(settled).toBe(false);
+			await vi.advanceTimersByTimeAsync(1);
+			const rationale = await promise;
+			expect(settled).toBe(true);
+			expect(rationale?.verdict).toBe('UNCERTAIN');
+			expect(vi.getTimerCount()).toBe(baseline);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it('treats a primary error string as no answer (CR-01), never a parsed verdict', async () => {
 		const { primary, secondary } = twoPortRig(
 			'Status: ERROR WINNER: [[Home]] | SCORE: 82% | WHY: decoy',

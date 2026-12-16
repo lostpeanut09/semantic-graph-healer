@@ -202,6 +202,39 @@ describe('InPluginEmbeddingsAdapter failure degradation', () => {
 	});
 });
 
+describe('InPluginEmbeddingsAdapter hung loader (embed budget)', () => {
+	it('times out when the module loader never resolves', async () => {
+		vi.useFakeTimers();
+		try {
+			const baseline = vi.getTimerCount();
+			const loader = vi.fn(() => new Promise<unknown>(() => undefined));
+			const adapter = new InPluginEmbeddingsAdapter({
+				enabled: true,
+				route: 'in-plugin-path',
+				path: USER_PATH,
+				modelId: 'Xenova/all-MiniLM-L6-v2',
+				loader,
+				timeoutMs: 3000,
+			});
+			const promise = adapter.embed(['a']);
+			let settled = false;
+			void promise.then(() => {
+				settled = true;
+			});
+			await vi.advanceTimersByTimeAsync(2999);
+			expect(settled).toBe(false);
+			await vi.advanceTimersByTimeAsync(1);
+			const result = await promise;
+			expect(settled).toBe(true);
+			expect(result.ok).toBe(false);
+			if (!result.ok) expect(result.error.kind).toBe('timeout');
+			expect(vi.getTimerCount()).toBe(baseline);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+});
+
 describe('providerFactory.buildEmbedPort', () => {
 	const familyPort = new DisabledAiPort();
 

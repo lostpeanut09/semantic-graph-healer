@@ -21,7 +21,7 @@ import { compareCodeUnits } from '../model/hash';
 import type { NoteFacts } from '../model/noteFacts';
 import { buildEmbeddingText } from './contentAware';
 import type { EmbeddingCache } from './embeddingCache';
-import type { AiProviderPort } from './port';
+import { clampBudgetMs, raceWithTimeout, type AiProviderPort } from './port';
 import {
 	SEMANTIC_CANDIDATE_CAP,
 	centroidOf,
@@ -36,6 +36,9 @@ export const CROSS_THEMATIC_THRESHOLD = 0.5;
 /** Default proximity list length returned to the surfacing command. */
 export const PROXIMITY_DEFAULT_K = 5;
 
+/** Default embed-leg budget (ms) for one builder batch when deps name none. */
+export const EMBED_TIMEOUT_MS = 30000;
+
 /** Dependencies bound by name at composition (see main.ts wiring). */
 export interface SemanticSuggestionsDeps {
 	/** The embed port (chat/embed split); `modelId === ''` means unconfigured. */
@@ -48,6 +51,8 @@ export interface SemanticSuggestionsDeps {
 	excerptText: (path: string) => Promise<string>;
 	/** The latest analysis report supplier (hub anchors, communities, betweenness). */
 	metricsSupplier: () => Promise<AnalysisReport | null>;
+	/** Embed-leg budget (ms) for one batch; clamped, absent uses {@link EMBED_TIMEOUT_MS}. */
+	embedTimeoutMs?: number;
 }
 
 /** One proximity hit for the active note. */
@@ -94,12 +99,18 @@ export class SemanticSuggestionsService {
 
 	private async embedTexts(texts: readonly string[]): Promise<Float32Array[] | null> {
 		if (texts.length === 0) return [];
-		const embedded =
+		// The whole embed leg (cache reads plus miss batches) races one
+		// budget: a hung provider resolves an empty builder result, never a
+		// wedged command.
+		const budget = clampBudgetMs(this.deps.embedTimeoutMs, EMBED_TIMEOUT_MS);
+		const raced = await raceWithTimeout(
 			this.cache === null
-				? await this.deps.port.embed(texts)
-				: await this.cache.getOrEmbed(this.deps.port, texts);
-		if (!embedded.ok || embedded.value.length !== texts.length) return null;
-		return [...embedded.value];
+				? this.deps.port.embed(texts)
+				: this.cache.getOrEmbed(this.deps.port, texts, budget),
+			budget,
+		);
+		if (!raced.ok || !raced.value.ok || raced.value.value.length !== texts.length) return null;
+		return [...raced.value.value];
 	}
 
 	private async textFor(path: string, facts: NoteFacts | undefined): Promise<string> {

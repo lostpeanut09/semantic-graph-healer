@@ -12,7 +12,14 @@ import * as z from 'zod/mini';
 import { fnv1aHex, vaultIdentity } from '../model/hash';
 import { raceOpenTimeout } from '../infra/openTimeout';
 import type { Result } from '../model/errors';
-import { DISABLED_REASON, errAi, okAi, type AiError, type AiProviderPort } from './port';
+import {
+	DISABLED_REASON,
+	errAi,
+	okAi,
+	raceWithTimeout,
+	type AiError,
+	type AiProviderPort,
+} from './port';
 
 export const EMBEDDINGS_DB_PREFIX = 'sgh-embeddings::';
 export const EMBEDDING_SCHEMA_VERSION = 1;
@@ -256,12 +263,22 @@ export class EmbeddingCache {
 	/**
 	 * Embeds `texts` through `port`, serving cache hits without a transport
 	 * call and sending one batch for the misses. Cached vectors whose dims
-	 * disagree with the batch are dropped and re-embedded once.
+	 * disagree with the batch are dropped and re-embedded once. When
+	 * `timeoutMs` is given, each miss batch races that budget so a hung
+	 * provider resolves a typed timeout instead of wedging the caller.
 	 */
 	async getOrEmbed(
 		port: AiProviderPort,
 		texts: readonly string[],
+		timeoutMs?: number,
 	): Promise<Result<readonly Float32Array[], AiError>> {
+		const embedOnce = async (
+			batch: readonly string[],
+		): Promise<Result<readonly Float32Array[], AiError>> => {
+			if (timeoutMs === undefined) return port.embed(batch);
+			const raced = await raceWithTimeout(port.embed(batch), timeoutMs);
+			return raced.ok ? raced.value : raced;
+		};
 		const modelId = port.modelId;
 		if (modelId === '') return errAi({ kind: 'unavailable', reason: DISABLED_REASON });
 		const results: (Float32Array | null)[] = texts.map(() => null);
@@ -281,7 +298,7 @@ export class EmbeddingCache {
 			}
 		}
 		if (misses.length === 0) return okAi(results as Float32Array[]);
-		let embedded = await port.embed(misses.map((m) => m.text));
+		let embedded = await embedOnce(misses.map((m) => m.text));
 		if (!embedded.ok) return embedded;
 		if (
 			expectedDims !== undefined &&
@@ -297,7 +314,7 @@ export class EmbeddingCache {
 				}
 			}
 			misses = texts.map((text, index) => ({ index, text }));
-			embedded = await port.embed(texts);
+			embedded = await embedOnce(texts);
 			if (!embedded.ok) return embedded;
 		}
 		if (embedded.value.length !== misses.length) {

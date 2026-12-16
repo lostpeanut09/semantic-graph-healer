@@ -10,8 +10,10 @@
 import * as z from 'zod/mini';
 import type { Result } from '../model/errors';
 import {
+	clampBudgetMs,
 	errAi,
 	okAi,
+	raceWithTimeout,
 	type AiCapabilities,
 	type AiError,
 	type AiProviderPort,
@@ -38,6 +40,8 @@ export interface OllamaAdapterDeps {
 	model: string;
 	apiKeySecretId?: string;
 	getApiKey?: (secretId: string) => Promise<string | null>;
+	/** Probe-leg budget (ms); clamped, absent uses the 10000 ms default. */
+	probeTimeoutMs?: number;
 }
 
 /** The two pinned wire failure messages (never carry headers or key material). */
@@ -49,6 +53,8 @@ export class OllamaAdapter implements AiProviderPort {
 	protected readonly endpoint: string;
 	protected probeState: 'unknown' | 'ok' | 'failed' = 'unknown';
 	protected probePromise: Promise<void> | null = null;
+	/** Bumped whenever a probe leg is superseded/timed out; stale legs stop mutating state. */
+	protected probeGeneration = 0;
 	protected probeModels: string[] = [];
 	protected probeReason: string | undefined;
 
@@ -87,17 +93,25 @@ export class OllamaAdapter implements AiProviderPort {
 		return parsed.success ? (parsed.data.models ?? []).map((m) => m.name) : null;
 	}
 
-	/** Runs the probe once (memoized, failure included) and records its outcome. */
+	/**
+	 * Runs the probe once (memoized, failure included) and records its
+	 * outcome. The leg races the probe budget: a hung transport resolves
+	 * `failed` inside the budget instead of wedging every caller, and the
+	 * generation bump keeps the late leg from overwriting that verdict.
+	 */
 	protected ensureProbe(): Promise<void> {
 		if (this.probeState !== 'unknown') return Promise.resolve();
 		if (this.probePromise !== null) return this.probePromise;
-		this.probePromise = (async (): Promise<void> => {
+		const generation = ++this.probeGeneration;
+		const current = (): boolean => generation === this.probeGeneration;
+		const work = (async (): Promise<void> => {
 			try {
 				const res = await this.deps.transport({
 					url: `${this.endpoint}${this.probePath()}`,
 					method: 'GET',
 					headers: await this.authHeaders(),
 				});
+				if (!current()) return;
 				if (res.status < 200 || res.status >= 300) {
 					this.probeState = 'failed';
 					this.probeReason = UNAVAILABLE_REASON;
@@ -112,8 +126,19 @@ export class OllamaAdapter implements AiProviderPort {
 				this.probeModels = models;
 				this.probeState = 'ok';
 			} catch {
+				if (!current()) return;
 				this.probeState = 'failed';
 				this.probeReason = UNAVAILABLE_REASON;
+			}
+		})();
+		this.probePromise = (async (): Promise<void> => {
+			const raced = await raceWithTimeout(work, clampBudgetMs(this.deps.probeTimeoutMs, 10000));
+			if (!current()) return;
+			if (!raced.ok) {
+				this.probeState = 'failed';
+				this.probeReason = UNAVAILABLE_REASON;
+				// Invalidate the still-running leg so its late settle is ignored.
+				this.probeGeneration += 1;
 			}
 		})();
 		return this.probePromise;

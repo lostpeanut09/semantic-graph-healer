@@ -10,8 +10,10 @@
 import * as z from 'zod/mini';
 import type { Result } from '../model/errors';
 import {
+	clampBudgetMs,
 	errAi,
 	okAi,
+	raceWithTimeout,
 	type AiCapabilities,
 	type AiError,
 	type AiProviderPort,
@@ -43,6 +45,8 @@ export interface InPluginEmbeddingsDeps {
 	path: string;
 	modelId: string;
 	loader?: InPluginLoader;
+	/** Whole-embed budget (ms) covering load plus extraction; clamped, absent uses 60000. */
+	timeoutMs?: number;
 }
 
 const UNAVAILABLE = 'in-plugin unavailable';
@@ -130,21 +134,27 @@ export class InPluginEmbeddingsAdapter implements AiProviderPort {
 			return errAi({ kind: 'unavailable', reason: UNAVAILABLE });
 		}
 		if (texts.length === 0) return okAi([]);
-		const extractor = await this.ensureExtractor();
-		if (extractor === null) return errAi({ kind: 'unavailable', reason: UNAVAILABLE });
-		const vectors: Float32Array[] = [];
-		for (const text of texts) {
-			let out: unknown;
-			try {
-				out = await extractor(text, { pooling: 'mean', normalize: true });
-			} catch {
-				return errAi({ kind: 'unavailable', reason: UNAVAILABLE });
+		// Load plus extraction race one budget: a hung loader or extractor
+		// resolves a typed timeout instead of wedging the caller forever.
+		const work = async (): Promise<Result<readonly Float32Array[], AiError>> => {
+			const extractor = await this.ensureExtractor();
+			if (extractor === null) return errAi({ kind: 'unavailable', reason: UNAVAILABLE });
+			const vectors: Float32Array[] = [];
+			for (const text of texts) {
+				let out: unknown;
+				try {
+					out = await extractor(text, { pooling: 'mean', normalize: true });
+				} catch {
+					return errAi({ kind: 'unavailable', reason: UNAVAILABLE });
+				}
+				const vector = extractVector(out);
+				if (vector === null) return errAi({ kind: 'malformed', message: MALFORMED });
+				vectors.push(Float32Array.from(vector));
 			}
-			const vector = extractVector(out);
-			if (vector === null) return errAi({ kind: 'malformed', message: MALFORMED });
-			vectors.push(Float32Array.from(vector));
-		}
-		return okAi(vectors);
+			return okAi(vectors);
+		};
+		const raced = await raceWithTimeout(work(), clampBudgetMs(this.deps.timeoutMs, 60000));
+		return raced.ok ? raced.value : raced;
 	}
 
 	async chat(_req: TribunalChatRequest): Promise<Result<ChatResult, AiError>> {

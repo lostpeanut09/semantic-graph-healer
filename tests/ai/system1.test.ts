@@ -331,6 +331,34 @@ describe('buildSystem1Port construction', () => {
 		expect(fake.requests).toHaveLength(0);
 	});
 
+	it('times out when the models probe hangs, inside the decide budget', async () => {
+		vi.useFakeTimers();
+		try {
+			const baseline = vi.getTimerCount();
+			const fake = new FakeTransport();
+			fake.deferRoute('/v1/models');
+			fake.routeFixture('/v1/systemone', 'rizzoSystemone.json');
+			const port = makePort(fake, { system1TimeoutMs: 3000 });
+			const promise = port.decide(REQ);
+			let settled = false;
+			void promise.then(() => {
+				settled = true;
+			});
+			await vi.advanceTimersByTimeAsync(2999);
+			expect(settled).toBe(false);
+			await vi.advanceTimersByTimeAsync(1);
+			const result = await promise;
+			expect(settled).toBe(true);
+			expect(result.ok).toBe(false);
+			// Either the outer unit race or the inner probe race wins the tie;
+			// both are typed failures that free the caller at the budget.
+			if (!result.ok) expect(['timeout', 'unavailable']).toContain(result.error.kind);
+			expect(vi.getTimerCount()).toBe(baseline);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it('sends Authorization only from the injected keychain dep', async () => {
 		const fake = routedFake();
 		const port = buildSystem1Port(

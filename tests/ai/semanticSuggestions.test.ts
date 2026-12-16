@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
 	CROSS_THEMATIC_THRESHOLD,
 	buildSemanticSuggestionsService,
@@ -31,6 +31,7 @@ class StubEmbedPort implements AiProviderPort {
 	readonly modelId = 'stub-model';
 	embedCalls: string[][] = [];
 	failEmbed = false;
+	hangEmbed = false;
 
 	constructor(private readonly vectors: ReadonlyMap<string, readonly number[]>) {}
 
@@ -40,6 +41,7 @@ class StubEmbedPort implements AiProviderPort {
 
 	async embed(texts: readonly string[]) {
 		this.embedCalls.push([...texts]);
+		if (this.hangEmbed) return new Promise<never>(() => undefined);
 		if (this.failEmbed) return errAi({ kind: 'transport', message: 'down' });
 		return okAi(texts.map((text) => Float32Array.from(this.vectors.get(text) ?? [0, 1])));
 	}
@@ -240,6 +242,38 @@ describe('proximityFor', () => {
 		const ok = harness(facts, excerpts, report, vectors);
 		const okService = buildSemanticSuggestionsService(ok.deps(ok.port));
 		await expect(okService?.proximityFor('notes/missing.md')).resolves.toEqual([]);
+	});
+});
+
+describe('embed budget (hung provider)', () => {
+	it('times out a hung embed leg instead of wedging proximity forever', async () => {
+		vi.useFakeTimers();
+		try {
+			const facts = new Map<string, NoteFacts>([
+				['notes/active.md', factsFor('notes/active.md', ['Alpha'], 'notes')],
+			]);
+			const report = reportOf([metric('notes/active.md', { community: 1, pageRank: 0.9 })]);
+			const h = harness(facts, { 'notes/active.md': 'active body' }, report, new Map());
+			h.port.hangEmbed = true;
+			const service = buildSemanticSuggestionsService({
+				...h.deps(h.port),
+				cache: null,
+				embedTimeoutMs: 3000,
+			});
+			const promise = service?.proximityFor('notes/active.md');
+			let settled = false;
+			void promise?.then(() => {
+				settled = true;
+			});
+			await vi.advanceTimersByTimeAsync(2999);
+			expect(settled).toBe(false);
+			await vi.advanceTimersByTimeAsync(1);
+			await expect(promise).resolves.toEqual([]);
+			expect(settled).toBe(true);
+			expect(vi.getTimerCount()).toBe(0);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });
 
