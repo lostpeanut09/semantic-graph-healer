@@ -65,6 +65,27 @@ describe('parseModelReply strict mode', () => {
 });
 
 describe('parseModelReply loose mode (strict filter off)', () => {
+	it('scales WINNER-shape scores as percents unconditionally (1% is 0.01, not 100%)', () => {
+		expect(parseModelReply('WINNER: [[A]] | SCORE: 1% | WHY: sure')?.confidence).toBeCloseTo(0.01);
+		expect(parseModelReply('WINNER: [[A]] | SCORE: 85 | WHY: sure')?.confidence).toBeCloseTo(0.85);
+	});
+
+	it('ignores stray numbers and anchors the loose score to its label', () => {
+		expect(parseModelReply('STABLE because 3 links were added', { strict: false })).toBeNull();
+		const parsed = parseModelReply('STABLE 3 links were added (score 1%) because intact', {
+			strict: false,
+		});
+		expect(parsed?.confidence).toBeCloseTo(0.01);
+	});
+
+	it('removes the matched score by index, keeping earlier identical numbers in the rationale', () => {
+		const parsed = parseModelReply(
+			'STABLE 0.7 was the count in the old note (confidence 0.7) because links intact',
+			{ strict: false },
+		);
+		expect(parsed?.confidence).toBeCloseTo(0.7);
+		expect(parsed?.rationale).toContain('0.7 was the count');
+	});
 	it('accepts a prose verdict line that strict mode rejects', () => {
 		const prose = 'Verdict: STABLE because the links look intact (confidence 0.7)';
 		expect(parseModelReply(prose)).toBeNull();

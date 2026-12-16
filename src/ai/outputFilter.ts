@@ -102,27 +102,41 @@ function tryWinnerShape(text: string): ParsedModelReply | null {
 	const score = Number(match[2]);
 	const rationale = cleanRationale(match[3] ?? '');
 	if (winner === '' || rationale === '' || !Number.isFinite(score)) return null;
-	const confidence = clampConfidence(score);
+	// WINNER-shape scores are percents by format: scale by /100
+	// unconditionally (1% is 0.01 - clampConfidence's <=1 shortcut would
+	// fabricate 100% confidence from it).
+	const confidence = Math.min(1, Math.max(0, score / 100));
 	if (Number.isNaN(confidence)) return null;
 	return { verdict: winner, winner, confidence, rationale };
 }
 
 const LOOSE_VERDICT_RE = /\b(STABLE|CONFLICT|UNCERTAIN|REJECTED)\b/i;
-const LOOSE_SCORE_RE = /(\d+(?:\.\d+)?)\s*(%|confidence)?/i;
+/**
+ * The loose score must be LABELLED (`score`/`confidence`): the first stray
+ * number after the verdict (a date, a count, "3 links") is never confidence.
+ */
+const LOOSE_SCORE_RE = /(?:score|confidence)\s*[:=]?\s*(\d+(?:\.\d+)?)\s*(%)?/i;
 
 function tryLoose(text: string): ParsedModelReply | null {
 	const verdictMatch = LOOSE_VERDICT_RE.exec(text);
 	if (verdictMatch === null) return null;
 	// Toggle OFF relaxes the strict shape only: an in-enum verdict (regex
-	// above) plus a numeric score are still required - never a guessed 0.5.
-	const scoreMatch = LOOSE_SCORE_RE.exec(text.slice(verdictMatch.index + verdictMatch[0].length));
+	// above) plus a labelled numeric score are still required - never a
+	// guessed 0.5 and never a fabricated score from stray numbers.
+	const verdictEnd = verdictMatch.index + verdictMatch[0].length;
+	const scoreMatch = LOOSE_SCORE_RE.exec(text.slice(verdictEnd));
 	if (scoreMatch === null) return null;
-	const confidence = clampConfidence(Number(scoreMatch[1]));
+	const rawScore = Number(scoreMatch[1]);
+	const confidence =
+		scoreMatch[2] === '%' ? Math.min(1, Math.max(0, rawScore / 100)) : clampConfidence(rawScore);
 	if (Number.isNaN(confidence)) return null;
+	// Remove the verdict and the matched score BY INDEX (later range
+	// first), so identical numbers elsewhere in the rationale survive.
+	const scoreStart = verdictEnd + scoreMatch.index;
+	const scoreEnd = scoreStart + scoreMatch[0].length;
+	const withoutScore = text.slice(0, scoreStart) + text.slice(scoreEnd);
 	const rationale = cleanRationale(
-		text
-			.replace(verdictMatch[0], '')
-			.replace(scoreMatch[0].trim(), '')
+		(withoutScore.slice(0, verdictMatch.index) + withoutScore.slice(verdictEnd))
 			.replace(/\bconfidence\b/gi, '')
 			.replace(/\bscore\b/gi, ''),
 	);
