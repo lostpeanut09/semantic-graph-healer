@@ -6,6 +6,10 @@ import { canonicalizeLearnedWeights } from './core/repair/learning';
 
 /** Mirrors the planner/schema tag-propagation defaults (this file stays off the planner import). */
 const DEFAULT_TAG_EXCLUSIONS: readonly string[] = ['moc', 'index', 'dashboard'];
+
+/** System-1 calibration warning: static always-rendered text (never toggle-conditional). */
+const SYSTEM1_UNCALIBRATED_WARNING =
+	'Uncalibrated decisions. Probabilities are not validated on your vault and may be wrong. Deterministic scoring remains authoritative.';
 import {
 	PluginSettings,
 	DEFAULT_SETTINGS,
@@ -400,6 +404,139 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 								});
 						},
 					},
+					{
+						name: 'Secondary endpoint',
+						desc: 'Secondary tribunal endpoint in the same provider family; leave empty to stay single-model.',
+						control: {
+							type: 'text',
+							key: 'ai-secondary-endpoint',
+						},
+					},
+					{
+						name: 'Secondary model',
+						desc: 'Model identifier for the secondary tribunal endpoint.',
+						control: {
+							type: 'text',
+							key: 'ai-secondary-model',
+						},
+					},
+					{
+						// Mirrors the primary secret row: the stored value is the secret NAME
+						// only. An empty secondary reference reuses the primary provider key.
+						name: 'Secondary AI provider key',
+						desc: 'Key name saved in settings; value stays in your device keychain. Leave empty to reuse the primary provider key.',
+						render: (setting) => {
+							const secret = new SecretComponent(this.app, setting.controlEl);
+							secret
+								.setValue(
+									((this.plugin.settings as PluginSettings | undefined)?.ai
+										.secondaryApiKeySecretId) ?? '',
+								)
+								.onChange((value) => {
+									void this.setControlValue('ai-secondary-secret', value ?? '');
+								});
+						},
+					},
+					{
+						name: 'Primary timeout',
+						desc: 'Total budget in milliseconds for a primary provider request.',
+						control: {
+							type: 'number',
+							key: 'ai-primary-timeout',
+						},
+					},
+					{
+						name: 'Secondary timeout',
+						desc: 'Total budget in milliseconds for a secondary provider request.',
+						control: {
+							type: 'number',
+							key: 'ai-secondary-timeout',
+						},
+					},
+					{
+						name: 'Validator timeout',
+						desc: 'Total budget in milliseconds for a repair validator request.',
+						control: {
+							type: 'number',
+							key: 'ai-validator-timeout',
+						},
+					},
+					{
+						name: 'Embedding route',
+						desc: 'Where embeddings come from: your provider, a local in-plugin path, or the pinned CDN (opt-in only).',
+						control: {
+							type: 'dropdown',
+							key: 'ai-embedding-route',
+							options: {
+								provider: 'Provider',
+								'in-plugin-path': 'In-plugin path',
+								'in-plugin-cdn': 'In-plugin CDN',
+							},
+						},
+					},
+					{
+						name: 'In-plugin embeddings',
+						desc: 'Load embeddings inside the plugin instead of via your provider.',
+						control: {
+							type: 'toggle',
+							key: 'ai-in-plugin-embeddings',
+						},
+					},
+					{
+						name: 'In-plugin embeddings path',
+						desc: 'Folder containing transformers.js for the in-plugin path route.',
+						control: {
+							type: 'text',
+							key: 'ai-in-plugin-path',
+						},
+					},
+					{
+						name: 'Strict model output filter',
+						desc: 'Drop model output that does not match the expected shape.',
+						control: {
+							type: 'toggle',
+							key: 'ai-strict-output-filter',
+						},
+					},
+					{
+						name: 'System-1 decisions',
+						desc: SYSTEM1_UNCALIBRATED_WARNING,
+						control: {
+							type: 'toggle',
+							key: 'ai-system1-enabled',
+						},
+					},
+					{
+						// Text-only disclosure row: static text with no control key, rendered
+						// always regardless of the System-1 toggle state above.
+						name: 'System-1 calibration',
+						desc: SYSTEM1_UNCALIBRATED_WARNING,
+					},
+					{
+						name: 'System-1 endpoint',
+						desc: 'Local Jev-compatible API endpoint for System-1 decisions.',
+						control: {
+							type: 'text',
+							key: 'ai-system1-endpoint',
+						},
+					},
+					{
+						name: 'System-1 timeout',
+						desc: 'Total budget in milliseconds for a System-1 request.',
+						control: {
+							type: 'number',
+							key: 'ai-system1-timeout',
+						},
+					},
+					{
+						// Text-only egress disclosure: no control key means no settings write.
+						name: 'Network use',
+						desc: 'Prompts and bounded note excerpts go only to the endpoint you entered (Ollama, LocalAI, or OpenAI-compatible, localhost by default). Cloud endpoints receive the same only when you explicitly configure one. The in-plugin CDN route fetches the pinned transformers.js build only when enabled. System-1 calls go only to your configured local API. Nothing leaves this device when no provider is configured.',
+					},
+					{
+						name: 'Token counts',
+						desc: 'Token counts are recorded per request. No currency conversion is applied.',
+					},
 				],
 			},
 			{
@@ -482,6 +619,32 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 				return s.ai.model;
 			case 'ai-secret':
 				return s.ai.apiKeySecretId ?? '';
+			case 'ai-secondary-endpoint':
+				return s.ai.secondaryEndpoint ?? '';
+			case 'ai-secondary-model':
+				return s.ai.secondaryModel ?? '';
+			case 'ai-secondary-secret':
+				return s.ai.secondaryApiKeySecretId ?? '';
+			case 'ai-primary-timeout':
+				return s.ai.primaryTimeoutMs;
+			case 'ai-secondary-timeout':
+				return s.ai.secondaryTimeoutMs;
+			case 'ai-validator-timeout':
+				return s.ai.validatorTimeoutMs;
+			case 'ai-embedding-route':
+				return s.ai.embeddingRoute ?? 'provider';
+			case 'ai-in-plugin-embeddings':
+				return s.ai.inPluginEmbeddingsEnabled;
+			case 'ai-in-plugin-path':
+				return s.ai.inPluginEmbeddingsPath ?? '';
+			case 'ai-strict-output-filter':
+				return s.ai.strictOutputFilterEnabled;
+			case 'ai-system1-enabled':
+				return s.ai.system1Enabled;
+			case 'ai-system1-endpoint':
+				return s.ai.system1Endpoint ?? '';
+			case 'ai-system1-timeout':
+				return s.ai.system1TimeoutMs;
 			case 'worker-threshold':
 				return s.thresholds.workerThreshold;
 			case 'max-batch-size':
@@ -556,6 +719,92 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 					next.ai.apiKeySecretId = entered;
 				}
 				patches.push({ section: 'ai', values: { apiKeySecretId: next.ai.apiKeySecretId } });
+				break;
+			}
+			case 'ai-secondary-secret': {
+				// Mirrors the primary secret control: persist the reference only, never the
+				// value. Clearing drops only the secondary fallback record; an empty
+				// reference is the documented reuse-primary state.
+				if (typeof value !== 'string') return;
+				const entered = value.trim();
+				if (entered === '' && current.ai.secondaryApiKeySecretId === '') return;
+				if (entered === '') {
+					await this.keychain.clear(current.ai.secondaryApiKeySecretId);
+					// Re-read after the clear: its accessor may have rewritten the settings object.
+					next.ai = {
+						...(this.plugin.settings as PluginSettings).ai,
+						secondaryApiKeySecretId: '',
+					};
+				} else {
+					next.ai.secondaryApiKeySecretId = entered;
+				}
+				patches.push({ section: 'ai', values: { secondaryApiKeySecretId: next.ai.secondaryApiKeySecretId } });
+				break;
+			}
+			case 'ai-secondary-endpoint':
+				if (typeof value !== 'string') return;
+				next.ai.secondaryEndpoint = value;
+				patches.push({ section: 'ai', values: { secondaryEndpoint: value } });
+				break;
+			case 'ai-secondary-model':
+				if (typeof value !== 'string') return;
+				next.ai.secondaryModel = value;
+				patches.push({ section: 'ai', values: { secondaryModel: value } });
+				break;
+			case 'ai-primary-timeout': {
+				// Raw milliseconds are stored; budget clamping lives at composition.
+				if (typeof value !== 'number' || !Number.isFinite(value)) return;
+				next.ai.primaryTimeoutMs = Math.round(value);
+				patches.push({ section: 'ai', values: { primaryTimeoutMs: next.ai.primaryTimeoutMs } });
+				break;
+			}
+			case 'ai-secondary-timeout': {
+				if (typeof value !== 'number' || !Number.isFinite(value)) return;
+				next.ai.secondaryTimeoutMs = Math.round(value);
+				patches.push({ section: 'ai', values: { secondaryTimeoutMs: next.ai.secondaryTimeoutMs } });
+				break;
+			}
+			case 'ai-validator-timeout': {
+				if (typeof value !== 'number' || !Number.isFinite(value)) return;
+				next.ai.validatorTimeoutMs = Math.round(value);
+				patches.push({ section: 'ai', values: { validatorTimeoutMs: next.ai.validatorTimeoutMs } });
+				break;
+			}
+			case 'ai-embedding-route': {
+				if (value !== 'provider' && value !== 'in-plugin-path' && value !== 'in-plugin-cdn') return;
+				next.ai.embeddingRoute = value;
+				patches.push({ section: 'ai', values: { embeddingRoute: value } });
+				break;
+			}
+			case 'ai-in-plugin-embeddings':
+				if (typeof value !== 'boolean') return;
+				next.ai.inPluginEmbeddingsEnabled = value;
+				patches.push({ section: 'ai', values: { inPluginEmbeddingsEnabled: value } });
+				break;
+			case 'ai-in-plugin-path':
+				if (typeof value !== 'string') return;
+				next.ai.inPluginEmbeddingsPath = value;
+				patches.push({ section: 'ai', values: { inPluginEmbeddingsPath: value } });
+				break;
+			case 'ai-strict-output-filter':
+				if (typeof value !== 'boolean') return;
+				next.ai.strictOutputFilterEnabled = value;
+				patches.push({ section: 'ai', values: { strictOutputFilterEnabled: value } });
+				break;
+			case 'ai-system1-enabled':
+				if (typeof value !== 'boolean') return;
+				next.ai.system1Enabled = value;
+				patches.push({ section: 'ai', values: { system1Enabled: value } });
+				break;
+			case 'ai-system1-endpoint':
+				if (typeof value !== 'string') return;
+				next.ai.system1Endpoint = value;
+				patches.push({ section: 'ai', values: { system1Endpoint: value } });
+				break;
+			case 'ai-system1-timeout': {
+				if (typeof value !== 'number' || !Number.isFinite(value)) return;
+				next.ai.system1TimeoutMs = Math.round(value);
+				patches.push({ section: 'ai', values: { system1TimeoutMs: next.ai.system1TimeoutMs } });
 				break;
 			}
 			case 'worker-threshold': {

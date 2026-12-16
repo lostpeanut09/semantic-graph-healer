@@ -767,6 +767,18 @@ describe('declared control surface', () => {
 			'repair-tag-exclusions': { input: 'moc, index', expected: 'moc, index' },
 			'profile-active': { input: 'custom', expected: 'custom' },
 			'export-folder': { input: 'Reports/exports', expected: 'Reports/exports' },
+			'ai-secondary-endpoint': { input: 'http://s:2', expected: 'http://s:2' },
+			'ai-secondary-model': { input: 'm2', expected: 'm2' },
+			'ai-primary-timeout': { input: 11000, expected: 11000 },
+			'ai-secondary-timeout': { input: 21000, expected: 21000 },
+			'ai-validator-timeout': { input: 16000, expected: 16000 },
+			'ai-embedding-route': { input: 'in-plugin-cdn', expected: 'in-plugin-cdn' },
+			'ai-in-plugin-embeddings': { input: true, expected: true },
+			'ai-in-plugin-path': { input: '/tmp/tjs', expected: '/tmp/tjs' },
+			'ai-strict-output-filter': { input: false, expected: false },
+			'ai-system1-enabled': { input: true, expected: true },
+			'ai-system1-endpoint': { input: 'http://s1:8017', expected: 'http://s1:8017' },
+			'ai-system1-timeout': { input: 12000, expected: 12000 },
 		};
 		expect(controls.map((control) => control.key).filter((key) => !(key in samples))).toEqual([]);
 		const supported = new Set(['toggle', 'dropdown', 'text', 'textarea', 'number', 'file', 'folder', 'slider', 'color']);
@@ -949,6 +961,192 @@ describe('declarative settings sub-pages', () => {
 		await tab.setControlValue('ai-secret', '');
 		await tab.setControlValue('ai-secret', '   ');
 		expect(save).not.toHaveBeenCalled();
+	});
+});
+
+describe('AI & privacy page completion (semantic layer close-out)', () => {
+	const SYSTEM1_WARNING =
+		'Uncalibrated decisions. Probabilities are not validated on your vault and may be wrong. Deterministic scoring remains authoritative.';
+	const aiPageItems = (tab: SemanticGraphHealerSettingTab) => {
+		const page = tab
+			.getSettingDefinitions()
+			.find((item) => 'type' in item && item.type === 'page' && 'name' in item && item.name === 'AI & privacy');
+		return (page as { items?: SettingDefinitionItem[] } | undefined)?.items ?? [];
+	};
+
+	it('declares every pinned control key mapping to its declared leaf', () => {
+		const { tab } = makeTab({ ai: {}, diagnostics: {}, thresholds: {} });
+		const controls = new Map(
+			aiPageItems(tab).flatMap((item) =>
+				'control' in item && item.control ? [[item.control.key, item.control.type] as const] : [],
+			),
+		);
+		const pinned: Array<[string, string]> = [
+			['ai-secondary-endpoint', 'text'],
+			['ai-secondary-model', 'text'],
+			['ai-primary-timeout', 'number'],
+			['ai-secondary-timeout', 'number'],
+			['ai-validator-timeout', 'number'],
+			['ai-embedding-route', 'dropdown'],
+			['ai-in-plugin-embeddings', 'toggle'],
+			['ai-in-plugin-path', 'text'],
+			['ai-strict-output-filter', 'toggle'],
+			['ai-system1-enabled', 'toggle'],
+			['ai-system1-endpoint', 'text'],
+			['ai-system1-timeout', 'number'],
+		];
+		for (const [key, type] of pinned) expect(controls.get(key), key).toBe(type);
+		const route = aiPageItems(tab).find(
+			(item) => 'control' in item && item.control?.key === 'ai-embedding-route',
+		);
+		const routeOptions =
+			route && 'control' in route
+				? (route.control as { options?: Record<string, string> }).options
+				: undefined;
+		expect(routeOptions).toEqual({
+			provider: 'Provider',
+			'in-plugin-path': 'In-plugin path',
+			'in-plugin-cdn': 'In-plugin CDN',
+		});
+	});
+
+	it('renders the System-1 warning row with the toggle off and on, and repeats it in the toggle desc', async () => {
+		const { tab } = makeTab({ ai: {}, diagnostics: {}, thresholds: {} });
+		const warningRow = () =>
+			aiPageItems(tab).find((item) => 'name' in item && item.name === 'System-1 calibration');
+		const toggleDesc = () =>
+			aiPageItems(tab).find(
+				(item) => 'control' in item && item.control?.key === 'ai-system1-enabled',
+			);
+		for (const state of [false, true]) {
+			await tab.setControlValue('ai-system1-enabled', state);
+			const row = warningRow();
+			expect(row, `warning row with toggle ${state}`).toBeDefined();
+			expect(row && 'desc' in row ? row.desc : undefined).toBe(SYSTEM1_WARNING);
+			expect(row && 'control' in row).toBe(false);
+			expect(row && 'render' in row).toBe(false);
+			const toggle = toggleDesc();
+			expect(toggle && 'desc' in toggle ? toggle.desc : undefined).toBe(SYSTEM1_WARNING);
+		}
+	});
+
+	it('round-trips every new control through the merge cycle and re-reads identically', async () => {
+		const { plugin, tab } = makeTab({ ai: {}, diagnostics: {}, thresholds: {} });
+		await tab.setControlValue('ai-secondary-endpoint', 'http://secondary:1234');
+		await tab.setControlValue('ai-secondary-model', 'secondary-model');
+		await tab.setControlValue('ai-primary-timeout', 12345);
+		await tab.setControlValue('ai-secondary-timeout', 23456);
+		await tab.setControlValue('ai-validator-timeout', 34567);
+		await tab.setControlValue('ai-embedding-route', 'in-plugin-path');
+		await tab.setControlValue('ai-in-plugin-embeddings', true);
+		await tab.setControlValue('ai-in-plugin-path', '/opt/transformers');
+		await tab.setControlValue('ai-strict-output-filter', false);
+		await tab.setControlValue('ai-system1-enabled', true);
+		await tab.setControlValue('ai-system1-endpoint', 'http://127.0.0.1:9999');
+		await tab.setControlValue('ai-system1-timeout', 45678);
+		const ai = (plugin.settings as PluginSettings).ai;
+		expect(ai.secondaryEndpoint).toBe('http://secondary:1234');
+		expect(ai.secondaryModel).toBe('secondary-model');
+		expect(ai.primaryTimeoutMs).toBe(12345);
+		expect(ai.secondaryTimeoutMs).toBe(23456);
+		expect(ai.validatorTimeoutMs).toBe(34567);
+		expect(ai.embeddingRoute).toBe('in-plugin-path');
+		expect(ai.inPluginEmbeddingsEnabled).toBe(true);
+		expect(ai.inPluginEmbeddingsPath).toBe('/opt/transformers');
+		expect(ai.strictOutputFilterEnabled).toBe(false);
+		expect(ai.system1Enabled).toBe(true);
+		expect(ai.system1Endpoint).toBe('http://127.0.0.1:9999');
+		expect(ai.system1TimeoutMs).toBe(45678);
+		expect(tab.getControlValue('ai-secondary-endpoint')).toBe('http://secondary:1234');
+		expect(tab.getControlValue('ai-primary-timeout')).toBe(12345);
+		expect(tab.getControlValue('ai-embedding-route')).toBe('in-plugin-path');
+		expect(tab.getControlValue('ai-system1-enabled')).toBe(true);
+		const reloaded = parse(plugin.data__);
+		expect(reloaded.ai.secondaryEndpoint).toBe('http://secondary:1234');
+		expect(reloaded.ai.primaryTimeoutMs).toBe(12345);
+		expect(reloaded.ai.embeddingRoute).toBe('in-plugin-path');
+		expect(reloaded.ai.inPluginEmbeddingsPath).toBe('/opt/transformers');
+		expect(reloaded.ai.strictOutputFilterEnabled).toBe(false);
+		expect(reloaded.ai.system1Endpoint).toBe('http://127.0.0.1:9999');
+		expect(reloaded.ai.system1TimeoutMs).toBe(45678);
+	});
+
+	it('rejects malformed new-control values without writing', async () => {
+		const { plugin, tab } = makeTab({ ai: {}, diagnostics: {}, thresholds: {} });
+		const save = vi.spyOn(plugin, 'saveData');
+		await tab.setControlValue('ai-primary-timeout', 'fast');
+		await tab.setControlValue('ai-primary-timeout', Number.NaN);
+		await tab.setControlValue('ai-embedding-route', 'carrier-pigeon');
+		await tab.setControlValue('ai-system1-enabled', 'yes');
+		await tab.setControlValue('ai-in-plugin-path', 42);
+		expect(save).not.toHaveBeenCalled();
+	});
+
+	it('stores the secondary secret id only and documents reuse-primary when empty', async () => {
+		const { app, plugin, tab } = makeTab({
+			ai: { apiKeySecretId: 'openai-key' },
+			diagnostics: {},
+			thresholds: {},
+		});
+		const row = aiPageItems(tab).find(
+			(item) => 'name' in item && item.name === 'Secondary AI provider key',
+		);
+		expect(row).toBeDefined();
+		expect(row && 'desc' in row && typeof row.desc === 'string' ? row.desc : '').toContain(
+			'reuse the primary',
+		);
+		// Empty secondary id is the documented reuse-primary state at the settings layer.
+		expect(tab.getControlValue('ai-secondary-secret')).toBe('');
+		expect(tab.getControlValue('ai-secret')).toBe('openai-key');
+		app.secretStorage.setSecret('secondary-key', 'sk-secondary-value');
+		await tab.setControlValue('ai-secondary-secret', '  secondary-key  ');
+		expect((plugin.settings as PluginSettings).ai.secondaryApiKeySecretId).toBe('secondary-key');
+		expect(tab.getControlValue('ai-secondary-secret')).toBe('secondary-key');
+		expect(JSON.stringify(plugin.data__)).not.toContain('sk-secondary-value');
+	});
+
+	it('mounts a masked SecretComponent for the secondary key mirroring the primary row', () => {
+		const { tab } = makeTab({
+			ai: { secondaryApiKeySecretId: 'stored-secondary' },
+			diagnostics: {},
+			thresholds: {},
+		});
+		const row = findDefinition(tab, 'Secondary AI provider key');
+		const render = row && 'render' in row ? row.render : undefined;
+		expect(render).toBeTypeOf('function');
+		if (!render) return;
+		const setValue = vi.spyOn(SecretComponent.prototype, 'setValue');
+		const onChange = vi.spyOn(SecretComponent.prototype, 'onChange');
+		const setControlValue = vi.spyOn(tab, 'setControlValue');
+		const setting = new Setting(document.body.createDiv());
+		render(setting, {} as SettingGroup);
+		expect(setValue).toHaveBeenCalledWith('stored-secondary');
+		const callback = onChange.mock.calls[0]?.[0];
+		expect(callback).toBeTypeOf('function');
+		callback?.('secondary-key');
+		expect(setControlValue).toHaveBeenCalledWith('ai-secondary-secret', 'secondary-key');
+		callback?.(null);
+		expect(setControlValue).toHaveBeenCalledWith('ai-secondary-secret', '');
+	});
+
+	it('keeps egress and token rows text-only naming every route in sentence case', () => {
+		const { tab } = makeTab({ ai: {}, diagnostics: {}, thresholds: {} });
+		const items = aiPageItems(tab);
+		const egress = items.find((item) => 'name' in item && item.name === 'Network use');
+		expect(egress).toBeDefined();
+		expect(egress && 'control' in egress).toBe(false);
+		expect(egress && 'render' in egress).toBe(false);
+		const egressDesc = egress && 'desc' in egress && typeof egress.desc === 'string' ? egress.desc : '';
+		expect(egressDesc).toContain('localhost');
+		expect(egressDesc).toContain('CDN');
+		expect(egressDesc).toContain('System-1');
+		expect(egressDesc).toContain('endpoint you entered');
+		const tokens = items.find((item) => 'name' in item && item.name === 'Token counts');
+		expect(tokens).toBeDefined();
+		expect(tokens && 'control' in tokens).toBe(false);
+		const tokenDesc = tokens && 'desc' in tokens && typeof tokens.desc === 'string' ? tokens.desc : '';
+		expect(tokenDesc).toContain('per request');
+		expect(tokenDesc).toContain('No currency conversion');
 	});
 });
 
