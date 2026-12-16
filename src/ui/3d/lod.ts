@@ -2,13 +2,16 @@
  * Data-level level of detail for the 3D view: tier selection with hysteresis,
  * the drop order, stable edge sampling and community aggregation.
  *
- * RED stub: the exports exist with their final signatures so the suite fails on
- * its assertions (never on a load error); the logic lands in the GREEN commit.
+ * Pure functions only: every threshold, rank and cap is injected from
+ * THREE_D_CONSTANTS, so each tier boundary and sampling order is testable
+ * without a GPU.
  */
 import { THREE_D_CONSTANTS, type LodConstants } from './constants';
 
 /** The three detail tiers, from richest to most aggregated. */
 export type LodTier = 'full' | 'reduced' | 'aggregated';
+
+const TIER_ORDER: readonly LodTier[] = Object.freeze(['full', 'reduced', 'aggregated']);
 
 /** The counts a tier decision reads; both are clamped before use. */
 export interface LodCounts {
@@ -16,11 +19,40 @@ export interface LodCounts {
 	readonly edgeCount: number;
 }
 
-/** Picks the detail tier; the stub always claims full detail. */
+/** Non-finite and negative values read as zero, the same discipline virtualList follows. */
+function finiteNonNegative(value: number): number {
+	return Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+/**
+ * Picks the detail tier from the clamped counts.
+ *
+ * With no previous tier the plain thresholds decide. With a previous tier,
+ * entering a higher one requires crossing `threshold * (1 + ratio)` and leaving
+ * one requires dropping below `threshold * (1 - ratio)`, so a count hovering on
+ * a boundary cannot flip the tier back and forth. The work is a fixed function
+ * of a few numbers - never of graph size (T-11-03).
+ */
 export function selectTier(
-	_counts: LodCounts,
-	_previous: LodTier | null,
-	_constants: LodConstants = THREE_D_CONSTANTS.lod,
+	counts: LodCounts,
+	previous: LodTier | null,
+	constants: LodConstants = THREE_D_CONSTANTS.lod,
 ): LodTier {
-	return 'full';
+	const count = Math.max(finiteNonNegative(counts.nodeCount), finiteNonNegative(counts.edgeCount));
+	const thresholds = [
+		finiteNonNegative(constants.fullMaxNodes),
+		finiteNonNegative(constants.reducedMaxNodes),
+	];
+
+	let plain = 0;
+	while (plain < thresholds.length && count > thresholds[plain]!) plain += 1;
+	if (previous === null) return TIER_ORDER[plain]!;
+
+	const ratio = finiteNonNegative(constants.hysteresisRatio);
+	let tier = Math.max(0, TIER_ORDER.indexOf(previous));
+	// Upward: enter the next tier only above the entry margin.
+	while (tier < plain && count > thresholds[tier]! * (1 + ratio)) tier += 1;
+	// Downward: leave the current tier only below the leave margin.
+	while (tier > plain && count < thresholds[tier - 1]! * (1 - ratio)) tier -= 1;
+	return TIER_ORDER[tier]!;
 }
