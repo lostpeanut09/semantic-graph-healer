@@ -94,10 +94,11 @@ export class OllamaAdapter implements AiProviderPort {
 	}
 
 	/**
-	 * Runs the probe once (memoized, failure included) and records its
-	 * outcome. The leg races the probe budget: a hung transport resolves
-	 * `failed` inside the budget instead of wedging every caller, and the
-	 * generation bump keeps the late leg from overwriting that verdict.
+	 * Runs the probe once (success memoized; failure re-probes next call)
+	 * and records its outcome. The leg races the probe budget: a hung
+	 * transport resolves `failed` inside the budget instead of wedging
+	 * every caller, and the generation bump keeps the late leg from
+	 * overwriting that verdict.
 	 */
 	protected ensureProbe(): Promise<void> {
 		if (this.probeState !== 'unknown') return Promise.resolve();
@@ -131,7 +132,8 @@ export class OllamaAdapter implements AiProviderPort {
 				this.probeReason = UNAVAILABLE_REASON;
 			}
 		})();
-		this.probePromise = (async (): Promise<void> => {
+		let probePromise!: Promise<void>;
+		probePromise = (async (): Promise<void> => {
 			const raced = await raceWithTimeout(work, clampBudgetMs(this.deps.probeTimeoutMs, 10000));
 			if (!current()) return;
 			if (!raced.ok) {
@@ -140,8 +142,29 @@ export class OllamaAdapter implements AiProviderPort {
 				// Invalidate the still-running leg so its late settle is ignored.
 				this.probeGeneration += 1;
 			}
+			if (this.probeState === 'failed') {
+				// Failure is NOT memoized: a provider that was merely not
+				// started yet re-probes on the next call instead of staying
+				// down for the session. The reason survives for callers
+				// already awaiting this leg.
+				this.probeState = 'unknown';
+				if (this.probePromise === probePromise) this.probePromise = null;
+			}
 		})();
-		return this.probePromise;
+		this.probePromise = probePromise;
+		return probePromise;
+	}
+
+	/**
+	 * Typed reason when a successful probe listed models but not the
+	 * configured one (a typo'd model must read unavailable, not succeed
+	 * into per-call 404s). An empty list proves nothing and is tolerated.
+	 */
+	protected missingModelReason(): string | undefined {
+		if (this.probeModels.length === 0 || this.modelId === '') return undefined;
+		return this.probeModels.includes(this.modelId)
+			? undefined
+			: `model not found: ${this.modelId}`;
 	}
 
 	async capabilities(): Promise<AiCapabilities> {
@@ -154,6 +177,10 @@ export class OllamaAdapter implements AiProviderPort {
 				models: [],
 				reason: this.probeReason ?? UNAVAILABLE_REASON,
 			};
+		}
+		const missing = this.missingModelReason();
+		if (missing !== undefined) {
+			return { embed: false, chat: false, decide: false, models: [...this.probeModels], reason: missing };
 		}
 		return { embed: true, chat: true, decide: false, models: [...this.probeModels] };
 	}
@@ -189,6 +216,8 @@ export class OllamaAdapter implements AiProviderPort {
 	async embed(texts: readonly string[]): Promise<Result<readonly Float32Array[], AiError>> {
 		await this.ensureProbe();
 		if (this.probeState !== 'ok') return errAi(this.unavailable());
+		const missing = this.missingModelReason();
+		if (missing !== undefined) return errAi({ kind: 'unavailable', reason: missing });
 		if (texts.length === 0) return okAi([]);
 		const res = await this.post('/api/embed', { model: this.modelId, input: [...texts] });
 		if (!res.ok) return res;
@@ -204,6 +233,8 @@ export class OllamaAdapter implements AiProviderPort {
 	async chat(req: TribunalChatRequest): Promise<Result<ChatResult, AiError>> {
 		await this.ensureProbe();
 		if (this.probeState !== 'ok') return errAi(this.unavailable());
+		const missing = this.missingModelReason();
+		if (missing !== undefined) return errAi({ kind: 'unavailable', reason: missing });
 		const res = await this.post('/api/chat', {
 			model: this.modelId,
 			stream: false,

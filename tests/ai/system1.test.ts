@@ -359,6 +359,36 @@ describe('buildSystem1Port construction', () => {
 		}
 	});
 
+	it('re-probes after a transient failure and reports a missing configured model typed', async () => {
+		let down = true;
+		const transport = async (req: { url: string }) => {
+			if (req.url.includes('/v1/models')) {
+				return down
+					? { status: 503, json: {} }
+					: { status: 200, json: { data: [{ id: 'rizzo-latest' }] } };
+			}
+			throw new Error(`unexpected url ${req.url}`);
+		};
+		const port = buildSystem1Port(settingsLike(), transport, async () => null);
+		if (port === null) throw new Error('expected an enabled System-1 port');
+		expect((await port.capabilities()).decide).toBe(false);
+		down = false;
+		expect((await port.capabilities()).decide).toBe(true);
+
+		const missing = buildSystem1Port(
+			settingsLike({ system1Model: 'nope-model' }),
+			transport,
+			async () => null,
+		);
+		if (missing === null) throw new Error('expected an enabled System-1 port');
+		const caps = await missing.capabilities();
+		expect(caps.decide).toBe(false);
+		expect(caps.reason).toContain('model not found');
+		const decided = await missing.decide(REQ);
+		expect(decided.ok).toBe(false);
+		if (!decided.ok) expect(decided.error).toMatchObject({ kind: 'unavailable' });
+	});
+
 	it('sends Authorization only from its own secret reference, never the primary provider key', async () => {
 		const fake = routedFake();
 		const port = buildSystem1Port(

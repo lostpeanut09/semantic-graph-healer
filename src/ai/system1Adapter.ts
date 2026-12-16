@@ -244,10 +244,10 @@ export class System1Adapter implements AiProviderPort {
 	}
 
 	/**
-	 * Runs the `GET /v1/models` probe once (memoized, failure included). The
-	 * leg races the route budget: a hung transport resolves `failed` inside
-	 * the budget, and the generation bump keeps the late leg from
-	 * overwriting that verdict.
+	 * Runs the `GET /v1/models` probe once (success memoized; failure
+	 * re-probes next call). The leg races the route budget: a hung
+	 * transport resolves `failed` inside the budget, and the generation
+	 * bump keeps the late leg from overwriting that verdict.
 	 */
 	private ensureProbe(): Promise<void> {
 		if (this.probeState !== 'unknown') return Promise.resolve();
@@ -281,7 +281,8 @@ export class System1Adapter implements AiProviderPort {
 				this.probeReason = UNAVAILABLE_REASON;
 			}
 		})();
-		this.probePromise = (async (): Promise<void> => {
+		let probePromise!: Promise<void>;
+		probePromise = (async (): Promise<void> => {
 			const raced = await raceWithTimeout(work, this.timeoutMs);
 			if (!current()) return;
 			if (!raced.ok) {
@@ -289,8 +290,27 @@ export class System1Adapter implements AiProviderPort {
 				this.probeReason = UNAVAILABLE_REASON;
 				this.probeGeneration += 1;
 			}
+			if (this.probeState === 'failed') {
+				// Failure is NOT memoized: the next call re-probes instead of
+				// staying down for the session. The reason survives for
+				// callers already awaiting this leg.
+				this.probeState = 'unknown';
+				if (this.probePromise === probePromise) this.probePromise = null;
+			}
 		})();
-		return this.probePromise;
+		this.probePromise = probePromise;
+		return probePromise;
+	}
+
+	/**
+	 * Typed reason when a successful probe listed models but not the
+	 * configured one. An empty list proves nothing and is tolerated.
+	 */
+	private missingModelReason(): string | undefined {
+		if (this.probeModels.length === 0 || this.modelId === '') return undefined;
+		return this.probeModels.includes(this.modelId)
+			? undefined
+			: `model not found: ${this.modelId}`;
 	}
 
 	async capabilities(): Promise<AiCapabilities> {
@@ -303,6 +323,10 @@ export class System1Adapter implements AiProviderPort {
 				models: [],
 				reason: this.probeReason ?? UNAVAILABLE_REASON,
 			};
+		}
+		const missing = this.missingModelReason();
+		if (missing !== undefined) {
+			return { embed: false, chat: false, decide: false, models: [...this.probeModels], reason: missing };
 		}
 		return { embed: false, chat: false, decide: true, models: [...this.probeModels] };
 	}
@@ -331,6 +355,8 @@ export class System1Adapter implements AiProviderPort {
 		const work = async (): Promise<Result<System1Decision | null, AiError>> => {
 			await this.ensureProbe();
 			if (this.probeState !== 'ok') return errAi(this.unavailable());
+			const missing = this.missingModelReason();
+			if (missing !== undefined) return errAi({ kind: 'unavailable', reason: missing });
 			return this.postDecide(req);
 		};
 		const raced = await raceWithTimeout(work(), this.timeoutMs);

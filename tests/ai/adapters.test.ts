@@ -529,6 +529,38 @@ describe('providerFactory single-family selection', () => {
 		);
 	});
 
+	it('re-probes after a transient probe failure and recovers without reconstruction', async () => {
+		let down = true;
+		const transport = async (req: { url: string }) => {
+			if (req.url.includes('/api/tags')) {
+				return down
+					? { status: 500, json: {} }
+					: { status: 200, json: { models: [{ name: 'test-model' }] } };
+			}
+			throw new Error(`unexpected url ${req.url}`);
+		};
+		const adapter = new OllamaAdapter({ transport, endpoint: ENDPOINT, model: 'test-model' });
+		const first = await adapter.capabilities();
+		expect(first.embed).toBe(false);
+		down = false;
+		const second = await adapter.capabilities();
+		expect(second.embed).toBe(true);
+		expect(second.chat).toBe(true);
+	});
+
+	it('reports a typed model-not-found when the probe list lacks the configured model', async () => {
+		const fake = routedFake();
+		const adapter = makeAdapter(fake, { model: 'typo-model' });
+		const caps = await adapter.capabilities();
+		expect(caps.embed).toBe(false);
+		expect(caps.chat).toBe(false);
+		expect(caps.reason).toContain('model not found');
+		const embedded = await adapter.embed(['note']);
+		expect(embedded.ok).toBe(false);
+		if (!embedded.ok) expect(embedded.error).toMatchObject({ kind: 'unavailable' });
+		expect(fake.requests.some((r) => r.url.includes('/api/embed'))).toBe(false);
+	});
+
 	it('builds only disabled ports when AI is switched off, with zero transport requests', async () => {
 		const fake = routedFake();
 		const settings = {

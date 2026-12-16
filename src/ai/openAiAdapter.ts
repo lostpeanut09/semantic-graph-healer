@@ -52,6 +52,8 @@ export class OpenAiAdapter extends OllamaAdapter implements AiProviderPort {
 	override async embed(texts: readonly string[]) {
 		await this.ensureProbe();
 		if (this.probeState !== 'ok') return errAi(this.unavailable());
+		const missing = this.missingModelReason();
+		if (missing !== undefined) return errAi({ kind: 'unavailable', reason: missing });
 		if (texts.length === 0) return okAi([]);
 		const res = await this.post('/v1/embeddings', { model: this.modelId, input: [...texts] });
 		if (!res.ok) return res;
@@ -68,6 +70,8 @@ export class OpenAiAdapter extends OllamaAdapter implements AiProviderPort {
 	override async chat(req: TribunalChatRequest) {
 		await this.ensureProbe();
 		if (this.probeState !== 'ok') return errAi(this.unavailable());
+		const missing = this.missingModelReason();
+		if (missing !== undefined) return errAi({ kind: 'unavailable', reason: missing });
 		const res = await this.post('/v1/chat/completions', {
 			model: this.modelId,
 			messages: [{ role: 'user', content: req.prompt }],
