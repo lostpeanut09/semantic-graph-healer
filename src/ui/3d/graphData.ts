@@ -90,8 +90,11 @@ export async function loadGraphData(deps: GraphDataDeps): Promise<LoadedGraph> {
 export function communityByPath(
 	metrics: readonly TopologicalMetricRecord[] | null | undefined,
 ): ReadonlyMap<string, number | null> {
-	void metrics;
-	return new Map();
+	const byPath = new Map<string, number | null>();
+	if (metrics == null) return byPath;
+	// Report order is canonical, so a repeated path resolves to its last row.
+	for (const row of metrics) byPath.set(row.path, row.community);
+	return byPath;
 }
 
 /** The string paths the file list yields; a malformed or throwing list reads as empty. */
