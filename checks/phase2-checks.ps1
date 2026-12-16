@@ -17,8 +17,10 @@ param([switch]$SkipNegativeControl)
 
 $ErrorActionPreference = 'Stop'
 
-# INF-14 / D-10: the production main.js budget in bytes (375 KB, revised 2026-12-15).
-$BundleBudget = 384000
+# INF-14 / D-10: soft budget — WARN above 1.5 MiB, FAIL at or above 5,000,000 B
+# (Obsidian Sync Standard per-file cliff; spec of 2026-12-16).
+$BundleWarnBytes = 1572864
+$BundleFailBytes = 5000000
 
 # Resolve the project root from the script location. Never string-replace the
 # folder name: if checks/ is renamed or moved, that form silently degrades to
@@ -237,7 +239,7 @@ it('negative control: must fail', () => {
             Invoke-NegativeControl -Name 'build' -Probe { npx esbuild "$ctlRel/bad-entry.ts" --bundle --outfile="$ctlRel/out.js" }
 
             # bundle-size: one byte over the INF-14 budget
-            [System.IO.File]::WriteAllBytes((Join-Path $ctl 'oversized.js'), [byte[]]::new($BundleBudget + 1))
+            [System.IO.File]::WriteAllBytes((Join-Path $ctl 'oversized.js'), [byte[]]::new($BundleFailBytes))
             Invoke-NegativeControl -Name 'bundle-size' -Probe { node scripts/check-bundle-size.mjs "$ctlRel/oversized.js" }
 
             # banned-substrings: a file carrying a forbidden string

@@ -1,22 +1,51 @@
 // Bundle-size gate for the production main.js bundle.
-// INF-14 / D-10: the budget is 375 KB (384000 bytes) minified.
-// Revised 2026-12-15 (second raise) after two independent dated checks: the
-// community installer delivers only main.js/manifest.json/styles.css, so neither
-// a lazy sibling entry nor externalizing the worker string can shrink the
-// delivered bundle; measured Svelte 5 runtime (43.8 KB) + lean dashboard probe
-// put the floor at ~328 KB, and all realistic trims combined stay under it.
+// INF-14 / D-10: soft budget per the dated multi-source check of 2026-12-16.
+// This is a heavy plugin (Svelte dashboard + inline analysis worker + AI layer,
+// with a three.js 3D view planned for a later phase): Obsidian sets NO numeric
+// limit on main.js, and the installer delivers only
+// main.js/manifest.json/styles.css, so sibling entries cannot shrink the
+// delivered bundle. The one real cliff is Obsidian Sync Standard's per-file
+// 5 MB cap (applies to plugin sync opt-ins; exact byte value unpublished).
+// Spec (Excalidraw/GD4AI precedent): WARN above 1.5 MiB (non-blocking; record
+// the delta and check lazy-import/minify levers), FAIL at or above 5,000,000 B
+// (the conservative decimal reading of "5 MB"). On FAIL: recover bytes at the
+// build (trim/dedup/lazy-load), do not raise the number.
 // Usage: node scripts/check-bundle-size.mjs [bundle] [--report]
 import { existsSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
-export const BUNDLE_BUDGET_BYTES = 384000; // 375 KB, INF-14 / D-10 (revised 2026-12-15)
+export const BUNDLE_WARN_BYTES = 1572864; // 1.5 MiB soft budget (warn-only)
+export const BUNDLE_FAIL_BYTES = 5000000; // Sync Standard decimal cliff (hard fail)
+export const BUNDLE_BUDGET_BYTES = BUNDLE_FAIL_BYTES; // compat alias: the fail ceiling
 
-export function checkBundleSize(bytes, budget = BUNDLE_BUDGET_BYTES) {
-	const ok = bytes <= budget;
-	const message = ok
-		? `bundle is ${bytes} bytes (budget ${budget})`
-		: `bundle is ${bytes} bytes, over the ${budget}-byte budget by ${bytes - budget}`;
-	return { ok, message };
+export function checkBundleSize(bytes, budget) {
+	if (budget !== undefined) {
+		const ok = bytes <= budget;
+		const level = ok ? 'ok' : 'fail';
+		const message = ok
+			? `bundle is ${bytes} bytes (budget ${budget})`
+			: `bundle is ${bytes} bytes, over the ${budget}-byte budget by ${bytes - budget}`;
+		return { ok, level, message };
+	}
+	if (bytes >= BUNDLE_FAIL_BYTES) {
+		return {
+			ok: false,
+			level: 'fail',
+			message: `bundle is ${bytes} bytes, at or over the ${BUNDLE_FAIL_BYTES}-byte fail ceiling (Obsidian Sync Standard per-file cap)` ,
+		};
+	}
+	if (bytes > BUNDLE_WARN_BYTES) {
+		return {
+			ok: true,
+			level: 'warn',
+			message: `bundle is ${bytes} bytes (soft budget ${BUNDLE_WARN_BYTES}; fail ceiling ${BUNDLE_FAIL_BYTES})`,
+		};
+	}
+	return {
+		ok: true,
+		level: 'ok',
+		message: `bundle is ${bytes} bytes (soft budget ${BUNDLE_WARN_BYTES}; fail ceiling ${BUNDLE_FAIL_BYTES})`,
+	};
 }
 
 export function topContributors(metafile, limit = 10) {
@@ -43,8 +72,13 @@ if (isCli) {
 		process.exit(1);
 	}
 
-	const { ok, message } = checkBundleSize(readFileSync(bundlePath).length);
+	const { ok, level, message } = checkBundleSize(readFileSync(bundlePath).length);
 	console.log(`${bundlePath}: ${message}`);
+	if (level === 'warn') {
+		console.log(
+			`warning: over the ${BUNDLE_WARN_BYTES}-byte soft budget — record the delta and check lazy-import/minify levers (non-blocking)`,
+		);
+	}
 
 	if (report) {
 		if (!existsSync('bundle-metafile.json')) {

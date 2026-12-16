@@ -4,29 +4,42 @@ import * as rawSizeGate from '../../scripts/check-bundle-size.mjs';
 
 type SizeGate = {
 	BUNDLE_BUDGET_BYTES: number;
-	checkBundleSize: (bytes: number, budget?: number) => { ok: boolean; message: string };
+	BUNDLE_WARN_BYTES: number;
+	BUNDLE_FAIL_BYTES: number;
+	checkBundleSize: (
+		bytes: number,
+		budget?: number,
+	) => { ok: boolean; level: string; message: string };
 	topContributors: (metafile: unknown, limit?: number) => Array<{ file: string; bytes: number }>;
 };
 
 const sizeGate = rawSizeGate as unknown as SizeGate;
-const { BUNDLE_BUDGET_BYTES, checkBundleSize, topContributors } = sizeGate;
+const { BUNDLE_BUDGET_BYTES, BUNDLE_WARN_BYTES, BUNDLE_FAIL_BYTES, checkBundleSize, topContributors } =
+	sizeGate;
 
 describe('check-bundle-size', () => {
-	it('pins the 375 KB budget (INF-14 / D-10, revised 2026-12-15)', () => {
-		expect(BUNDLE_BUDGET_BYTES).toBe(384000);
+	it('pins the soft budget (INF-14 / D-10, spec of 2026-12-16)', () => {
+		expect(BUNDLE_WARN_BYTES).toBe(1572864);
+		expect(BUNDLE_FAIL_BYTES).toBe(5000000);
+		expect(BUNDLE_BUDGET_BYTES).toBe(5000000);
 	});
 
-	it('boundary: 384000 is ok, 384001 fails (the gate can fail)', () => {
-		expect(checkBundleSize(383999).ok).toBe(true);
-		expect(checkBundleSize(384000).ok).toBe(true);
-		expect(checkBundleSize(384001).ok).toBe(false);
+	it('boundary: at the warn line is ok, above it warns but passes', () => {
+		expect(checkBundleSize(1572864)).toMatchObject({ ok: true, level: 'ok' });
+		expect(checkBundleSize(1572865)).toMatchObject({ ok: true, level: 'warn' });
+		expect(checkBundleSize(4999999)).toMatchObject({ ok: true, level: 'warn' });
 	});
 
-	it('names actual and budget bytes in the failure message', () => {
-		const { ok, message } = checkBundleSize(384001);
+	it('boundary: at the fail ceiling the gate fails', () => {
+		expect(checkBundleSize(5000000)).toMatchObject({ ok: false, level: 'fail' });
+		expect(checkBundleSize(5000001).ok).toBe(false);
+	});
+
+	it('names actual and ceiling bytes in the failure message', () => {
+		const { ok, message } = checkBundleSize(5000001);
 		expect(ok).toBe(false);
-		expect(message).toContain('384001');
-		expect(message).toContain('384000');
+		expect(message).toContain('5000001');
+		expect(message).toContain('5000000');
 	});
 
 	it('accepts an explicit budget override', () => {
