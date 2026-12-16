@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createGraphView, type GraphView, type GraphSource } from '../../../src/core/detection/graphView';
 import type { TypedEdge } from '../../../src/model/graph';
-import { createLayoutState, layoutStep, type LayoutState } from '../../../src/ui/3d/layout3d';
+import { createLayoutState, layoutStep, runLayout, type LayoutState } from '../../../src/ui/3d/layout3d';
 
 function edge(source: string, target: string): TypedEdge {
 	return {
@@ -245,5 +245,87 @@ describe('layoutStep', () => {
 		const moved: [number, number, number] = [after[0] - a[0], after[1] - a[1], after[2] - a[2]];
 		expect(moved[0] * away[0] + moved[1] * away[1] + moved[2] * away[2]).toBeGreaterThan(0);
 		expect(pair.positions.every(Number.isFinite)).toBe(true);
+	});
+});
+
+describe('runLayout', () => {
+	it('yields after every exhausted slice while still finishing the run', async () => {
+		const state = createLayoutState(graphOf(['a.md', 'b.md', 'c.md'], [['a.md', 'b.md']]), {
+			iterations: 6,
+			alphaMin: 0,
+		});
+		let clock = 0;
+		let yields = 0;
+
+		await runLayout(state, {
+			budgetMs: 8,
+			now: () => (clock += 100),
+			yield: async () => {
+				yields += 1;
+			},
+		});
+
+		expect(yields).toBe(6);
+	});
+
+	it('runs exactly the configured iteration count', async () => {
+		const view = graphOf(['a.md', 'b.md', 'c.md', 'd.md'], [
+			['a.md', 'b.md'],
+			['c.md', 'd.md'],
+		]);
+		const options = { iterations: 5, alphaDecay: 0.01, alphaMin: 0 };
+		const state = createLayoutState(view, options);
+		const manual = createLayoutState(view, options);
+		for (let step = 0; step < 5; step++) layoutStep(manual);
+
+		await runLayout(state, { budgetMs: Number.MAX_SAFE_INTEGER, now: () => 0, yield: async () => {} });
+
+		expect([...state.positions]).toEqual([...manual.positions]);
+		expect(state.alpha).toBe(manual.alpha);
+	});
+
+	it('produces identical positions for chunked and unchunked runs', async () => {
+		const view = graphOf(
+			['a.md', 'b.md', 'c.md', 'd.md', 'e.md'],
+			[
+				['a.md', 'b.md'],
+				['b.md', 'c.md'],
+				['d.md', 'e.md'],
+			],
+		);
+		const options = { iterations: 12, alphaMin: 0 };
+		const unchunked = createLayoutState(view, options);
+		const chunked = createLayoutState(view, options);
+
+		await runLayout(unchunked, { budgetMs: Number.MAX_SAFE_INTEGER, now: () => 0, yield: async () => {} });
+		let clock = 0;
+		await runLayout(chunked, {
+			budgetMs: 0,
+			now: () => (clock += 100),
+			yield: async () => {},
+		});
+
+		expect([...chunked.positions]).toEqual([...unchunked.positions]);
+	});
+
+	it('stops between chunks when cancelled and returns the finite positions so far', async () => {
+		const view = graphOf(['a.md', 'b.md', 'c.md'], [['a.md', 'b.md']]);
+		const options = { iterations: 10, alphaDecay: 0, alphaMin: 0 };
+		const state = createLayoutState(view, options);
+		const manual = createLayoutState(view, options);
+		for (let step = 0; step < 2; step++) layoutStep(manual);
+		let checks = 0;
+		let clock = 0;
+
+		const result = await runLayout(state, {
+			budgetMs: 0,
+			now: () => (clock += 100),
+			yield: async () => {},
+			shouldStop: () => (checks += 1) > 2,
+		});
+
+		expect(result).toBe(state.positions);
+		expect([...state.positions]).toEqual([...manual.positions]);
+		expect(state.positions.every(Number.isFinite)).toBe(true);
 	});
 });

@@ -9,6 +9,7 @@
  */
 import { mulberry32 } from '../../core/analysis/random';
 import type { GraphView } from '../../core/detection/graphView';
+import type { ChunkOptions } from '../../core/index/yieldToMain';
 import { THREE_D_CONSTANTS } from './constants';
 
 /** Seeded force-layout iteration parameters; every field defaults from THREE_D_CONSTANTS.layout. */
@@ -396,4 +397,13 @@ export function layoutStep(state: LayoutState): void {
 	applyDisplacements(state);
 
 	state.alpha *= 1 - options.alphaDecay;
+}
+
+/** Runs the layout and returns its positions. */
+export async function runLayout(
+	state: LayoutState,
+	_chunk: ChunkOptions & { shouldStop?: () => boolean } = {},
+): Promise<Float32Array> {
+	for (let step = 0; step < state.options.iterations; step++) layoutStep(state);
+	return state.positions;
 }
