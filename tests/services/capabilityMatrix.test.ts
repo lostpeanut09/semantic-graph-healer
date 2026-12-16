@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NativeMetadataSource } from '../../src/adapters/nativeMetadataSource';
 import {
 	CAPABILITY_CANDIDATES,
+	capabilityFeatureLabel,
 	CapabilityMatrix,
 } from '../../src/services/capabilityMatrix';
 import { createConfiguredApp } from '../conftest';
@@ -26,7 +27,7 @@ const pluginsOf = (app: App): PluginsMock =>
 	(app as unknown as { plugins: PluginsMock }).plugins;
 
 /** A stand-in that carries a manifest files itself in `manifests` via `registerPlugin__`. */
-const installed = (id: string, extra: { api?: unknown } = {}) => ({
+const installed = (id: string, extra: Record<string, unknown> = {}) => ({
 	manifest: { id, name: id, version: '1.0.0' },
 	...extra,
 });
@@ -167,7 +168,13 @@ describe('CapabilityMatrix', () => {
 		it('reports all ready without any install label', () => {
 			const app = createConfiguredApp();
 			for (const id of CAPABILITY_CANDIDATES) {
-				pluginsOf(app).registerPlugin__(id, installed(id, { api: {} }));
+				// Smart Connections is ready only through its deep surface probe,
+				// so its all-ready fixture carries the reachable similarity surface.
+				const extra =
+					id === 'smart-connections'
+						? { api: {}, env: { smart_sources: { embeddings: { top_k: async () => [] } } } }
+						: { api: {} };
+				pluginsOf(app).registerPlugin__(id, installed(id, extra));
 			}
 			const matrix = new CapabilityMatrix(app);
 			matrix.evaluate();
@@ -196,6 +203,138 @@ describe('CapabilityMatrix', () => {
 			const edges = source.edgesForPath('notes/alpha.md');
 			expect(edges.ok).toBe(true);
 			if (edges.ok) expect(edges.value.length).toBeGreaterThan(0);
+		});
+	});
+
+	describe('smart connections deep probe', () => {
+		/** A reachable similarity surface: env.smart_sources with a callable top_k. */
+		const scReady = () => ({
+			api: {},
+			env: { smart_sources: { embeddings: { top_k: async () => [] } } },
+		});
+
+		it('stays enabled (not api-ready) when api is present but no smart_sources surface is reachable', () => {
+			const app = createConfiguredApp();
+			pluginsOf(app).registerPlugin__('smart-connections', installed('smart-connections', { api: {} }));
+			const matrix = new CapabilityMatrix(app);
+
+			expect(matrix.hasSmartSimilarity()).toBe(false);
+			matrix.evaluate();
+
+			expect(matrix.stateOf('smart-connections')).toBe('enabled');
+			expect(matrix.hasSmartSimilarity()).toBe(false);
+			expect(capabilityFeatureLabel('smart-connections')).toBe('semantic similarity');
+		});
+
+		it('stays enabled when smart_sources is reachable but no callable similarity function exists', () => {
+			const app = createConfiguredApp();
+			pluginsOf(app).registerPlugin__(
+				'smart-connections',
+				installed('smart-connections', { api: {}, env: { smart_sources: {} } }),
+			);
+			const matrix = new CapabilityMatrix(app);
+			matrix.evaluate();
+
+			expect(matrix.stateOf('smart-connections')).toBe('enabled');
+			expect(matrix.hasSmartSimilarity()).toBe(false);
+		});
+
+		it('resolves api-ready when env.smart_sources exposes a callable top_k, absent loaded flag tolerated', () => {
+			const app = createConfiguredApp();
+			pluginsOf(app).registerPlugin__('smart-connections', installed('smart-connections', scReady()));
+			const matrix = new CapabilityMatrix(app);
+			matrix.evaluate();
+
+			expect(matrix.stateOf('smart-connections')).toBe('api-ready');
+			expect(matrix.hasSmartSimilarity()).toBe(true);
+		});
+
+		it('resolves api-ready through a find_connections-shaped surface', () => {
+			const app = createConfiguredApp();
+			pluginsOf(app).registerPlugin__(
+				'smart-connections',
+				installed('smart-connections', {
+					api: {},
+					env: { smart_sources: { find_connections: async () => [] } },
+				}),
+			);
+			const matrix = new CapabilityMatrix(app);
+			matrix.evaluate();
+
+			expect(matrix.stateOf('smart-connections')).toBe('api-ready');
+			expect(matrix.hasSmartSimilarity()).toBe(true);
+		});
+
+		it('resolves api-ready through the window smart_env surface', () => {
+			const app = createConfiguredApp();
+			pluginsOf(app).registerPlugin__('smart-connections', installed('smart-connections', { api: {} }));
+			const globals = window as unknown as Record<string, unknown>;
+			globals['smart_env'] = { smart_sources: { embeddings: { top_k: async () => [] } } };
+			try {
+				const matrix = new CapabilityMatrix(app);
+				matrix.evaluate();
+
+				expect(matrix.stateOf('smart-connections')).toBe('api-ready');
+				expect(matrix.hasSmartSimilarity()).toBe(true);
+			} finally {
+				delete globals['smart_env'];
+			}
+		});
+
+		it('stays enabled when the environment reports loaded false', () => {
+			const app = createConfiguredApp();
+			pluginsOf(app).registerPlugin__(
+				'smart-connections',
+				installed('smart-connections', {
+					api: {},
+					env: { loaded: false, smart_sources: { embeddings: { top_k: async () => [] } } },
+				}),
+			);
+			const matrix = new CapabilityMatrix(app);
+			matrix.evaluate();
+
+			expect(matrix.stateOf('smart-connections')).toBe('enabled');
+			expect(matrix.hasSmartSimilarity()).toBe(false);
+		});
+
+		it('completes evaluate() when plugin surface getters throw', () => {
+			const app = createConfiguredApp();
+			const hostile: Record<string, unknown> = {
+				manifest: { id: 'smart-connections', name: 'smart-connections', version: '1.0.0' },
+			};
+			for (const key of ['env', 'main', 'smart_sources', 'api']) {
+				Object.defineProperty(hostile, key, {
+					enumerable: true,
+					configurable: true,
+					get(): never {
+						throw new Error(`hostile getter: ${key}`);
+					},
+				});
+			}
+			pluginsOf(app).registerPlugin__('smart-connections', hostile);
+			const matrix = new CapabilityMatrix(app);
+
+			expect(() => matrix.evaluate()).not.toThrow();
+			expect(matrix.stateOf('smart-connections')).toBe('enabled');
+			expect(matrix.hasSmartSimilarity()).toBe(false);
+		});
+
+		it('keeps absent and installed-only Smart Connections in their Phase 03 states', () => {
+			const absent = new CapabilityMatrix(createConfiguredApp());
+			absent.evaluate();
+			expect(absent.stateOf('smart-connections')).toBe('missing');
+			expect(absent.hasSmartSimilarity()).toBe(false);
+
+			const app = createConfiguredApp();
+			pluginsOf(app).manifests['smart-connections'] = {
+				id: 'smart-connections',
+				name: 'Smart Connections',
+				version: '4.7.2',
+			};
+			const matrix = new CapabilityMatrix(app);
+			matrix.evaluate();
+			expect(matrix.stateOf('smart-connections')).toBe('installed');
+			expect(matrix.hasSmartSimilarity()).toBe(false);
 		});
 	});
 });

@@ -47,7 +47,88 @@ export function capabilityFeatureLabel(id: string): string {
 interface PluginsSurface {
 	enabledPlugins: Set<string>;
 	manifests: Record<string, { id?: string; name?: string; version?: string }>;
-	plugins: Record<string, { api?: unknown } | undefined>;
+	plugins: Record<
+		string,
+		{
+			api?: unknown;
+			env?: unknown;
+			main?: unknown;
+			instance?: unknown;
+			smart_sources?: unknown;
+		} | undefined
+	>;
+}
+
+/** The one candidate whose readiness signal is deepened by the guarded probe below. */
+const SMART_CONNECTIONS_ID = 'smart-connections';
+
+/**
+ * One guarded structural read: a hostile getter, a non-object container, or
+ * any other throw reads as absent (`undefined`) — never an exception. Every
+ * Smart Connections probe access goes through here (each in its own try/catch).
+ */
+function safeGet(value: unknown, key: string): unknown {
+	try {
+		if (
+			(typeof value === 'object' && value !== null) ||
+			typeof value === 'function'
+		) {
+			return (value as Record<string, unknown>)[key];
+		}
+	} catch {
+		return undefined;
+	}
+	return undefined;
+}
+
+/** Whether a probed value is a reachable container (object or function, never null). */
+function isReachable(value: unknown): boolean {
+	return (typeof value === 'object' && value !== null) || typeof value === 'function';
+}
+
+/**
+ * Whether a container carries a callable similarity function among the
+ * known shapes: `embeddings.top_k`, `top_k`, `find_connections`, or `search`.
+ */
+function hasCallableSimilarity(container: unknown): boolean {
+	if (!isReachable(container)) return false;
+	if (typeof safeGet(container, 'find_connections') === 'function') return true;
+	if (typeof safeGet(container, 'search') === 'function') return true;
+	if (typeof safeGet(container, 'top_k') === 'function') return true;
+	return typeof safeGet(safeGet(container, 'embeddings'), 'top_k') === 'function';
+}
+
+/**
+ * The Smart Connections deep probe (detect-only): readiness requires a
+ * reachable `smart_sources` surface via a known structural path — the
+ * plugin's `env`, `main`, `instance`, or direct surface, or the window
+ * `smart_env` surface — plus a callable similarity function on it. A
+ * present-but-`false` loaded flag blocks; an absent one is tolerated. Every
+ * access is containment-guarded, so any miss, skew, or hostile getter reads
+ * as unavailable and can never throw out of startup evaluation.
+ */
+function probeSmartSimilarity(plugin: unknown): boolean {
+	const env = safeGet(plugin, 'env');
+	const main = safeGet(plugin, 'main');
+	const instance = safeGet(plugin, 'instance');
+	const windowSmartEnv = safeGet(window, 'smart_env');
+
+	if (safeGet(env, 'loaded') === false) return false;
+
+	const sources: unknown[] = [
+		safeGet(env, 'smart_sources'),
+		safeGet(main, 'smart_sources'),
+		safeGet(plugin, 'smart_sources'),
+		safeGet(instance, 'smart_sources'),
+		safeGet(windowSmartEnv, 'smart_sources'),
+		windowSmartEnv,
+	].filter(isReachable);
+	if (sources.length === 0) return false;
+	for (const source of sources) {
+		if (safeGet(source, 'loaded') === false) return false;
+	}
+	if (sources.some(hasCallableSimilarity)) return true;
+	return hasCallableSimilarity(env) || hasCallableSimilarity(main);
 }
 
 function label(id: string): string {
@@ -64,6 +145,8 @@ export class CapabilityMatrix {
 	private readonly states = new Map<string, CapabilityState>(
 		CAPABILITY_CANDIDATES.map((id): [string, CapabilityState] => [id, 'missing']),
 	);
+	/** Stored deep-probe result for Smart Connections similarity; false until evaluated. */
+	private smartSimilarity = false;
 
 	constructor(app: App) {
 		this.plugins = (app as unknown as { plugins: PluginsSurface }).plugins;
@@ -74,7 +157,16 @@ export class CapabilityMatrix {
 		for (const id of CAPABILITY_CANDIDATES) {
 			const enabled = enabledPlugins.has(id);
 			const hasManifest = manifests[id] !== undefined;
-			const hasApi = plugins[id]?.api !== undefined;
+			let hasApi: boolean;
+			if (id === SMART_CONNECTIONS_ID) {
+				// 'smart-connections' replaces the bare api-presence signal with the
+				// deep surface probe; every other candidate keeps the three-signal rule.
+				const smartReady = probeSmartSimilarity(safeGet(plugins, id));
+				hasApi = smartReady;
+				this.smartSimilarity = smartReady && hasManifest && enabled;
+			} else {
+				hasApi = plugins[id]?.api !== undefined;
+			}
 			let state: CapabilityState;
 			if (hasManifest && enabled && hasApi) {
 				state = 'api-ready';
@@ -91,6 +183,15 @@ export class CapabilityMatrix {
 
 	stateOf(id: string): CapabilityState {
 		return this.states.get(id) ?? 'missing';
+	}
+
+	/**
+	 * Whether the last evaluation found a reachable Smart Connections
+	 * similarity surface (read-only; evaluated at layout-ready, never on the
+	 * analysis hot path). False before the first evaluation and on any miss.
+	 */
+	hasSmartSimilarity(): boolean {
+		return this.smartSimilarity;
 	}
 
 	isMissing(id: string): boolean {
