@@ -11,7 +11,7 @@ import { mount, unmount } from 'svelte';
 import type { DetectionReport, Finding } from '../core/detection/types';
 import Dashboard from './Dashboard.svelte';
 import { DashboardStore } from './dashboardStore.svelte';
-import type { RationaleSupplier } from './graphDetail';
+import type { RationaleSubscriber, RationaleSupplier } from './graphDetail';
 
 /** The one view-type string consumed by both `registerView` and the open command. */
 export const DASHBOARD_VIEW_TYPE = 'sgh-dashboard';
@@ -33,6 +33,8 @@ export interface DashboardViewDeps {
 	onExport?: (format: DashboardExportFormat, snapshot: DetectionReport | null) => void;
 	/** Tribunal rationale supplier for the reasoning tab (sync cache read). */
 	rationaleSupplier?: RationaleSupplier;
+	/** Store subscription matching the supplier, so late rationales fill the tab. */
+	subscribeRationales?: RationaleSubscriber;
 	/** Forces a fresh tribunal vote for one finding from the reasoning tab. */
 	onReReason?: (findingId: string) => void | Promise<void>;
 }
@@ -77,6 +79,9 @@ export class DashboardView extends ItemView {
 					...(this.deps.rationaleSupplier === undefined
 						? {}
 						: { rationaleSupplier: this.deps.rationaleSupplier }),
+					...(this.deps.subscribeRationales === undefined
+						? {}
+						: { subscribeRationales: this.deps.subscribeRationales }),
 					...(this.deps.onReReason === undefined ? {} : { onReReason: this.deps.onReReason }),
 				},
 			});

@@ -297,6 +297,12 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 	// contents in place and the next review/batch sees the new validators
 	// (and a disabled AI route sees none) without reconstructing the service.
 	readonly aiValidators: RepairValidator[] = [];
+	// Stable rationale-store fan-out: views subscribe here (never to a
+	// tribunal generation), and each rebuilt tribunal service re-points its
+	// single internal subscription at this set, so a composition rebuild
+	// cannot stale an open dashboard's fill updates.
+	private readonly rationaleListeners = new Set<() => void>();
+	private unsubscribeTribunalRationales: (() => void) | null = null;
 	// Production transport: Obsidian `requestUrl` with throw:false, once.
 	private readonly aiTransport: AiTransport = async (req) => {
 		const res = await requestUrl({
@@ -346,6 +352,10 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 		this.tribunalService = tribunalServiceFromPorts(this.settings.ai, tribunalPorts, (message) =>
 			this.logger.warn(message),
 		);
+		this.unsubscribeTribunalRationales?.();
+		this.unsubscribeTribunalRationales = this.tribunalService.subscribeRationale(() => {
+			for (const listener of [...this.rationaleListeners]) listener();
+		});
 		// Semantic-anchor production binding: the split embed port, facts over
 		// the metadata source (the closure runs at reason time), and the
 		// embedding cache once opened. Warming and Re-reason both flow through
@@ -460,6 +470,12 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 				// Reasoning tab: the tribunal's synchronous cache is the supplier,
 				// and Re-reason forces a fresh vote through reasonAbout.
 				rationaleSupplier: (findingId) => this.tribunalService?.rationaleFor(findingId) ?? null,
+				subscribeRationales: (listener) => {
+					this.rationaleListeners.add(listener);
+					return () => {
+						this.rationaleListeners.delete(listener);
+					};
+				},
 				onReReason: (findingId) => this.reReasonFinding(findingId),
 			});
 		});

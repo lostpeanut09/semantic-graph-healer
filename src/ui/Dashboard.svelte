@@ -14,6 +14,7 @@
 		buildNodeDetail,
 		type GraphLinkDetail,
 		type GraphNodeDetail,
+		type RationaleSubscriber,
 		type RationaleSupplier,
 	} from './graphDetail';
 	import { ROW_HEIGHT, computeWindow, sliceWindow } from './virtualList';
@@ -36,6 +37,12 @@
 		 * null supplier this phase - no producer is invented here.
 		 */
 		rationaleSupplier?: RationaleSupplier;
+		/**
+		 * Fires whenever the supplier's backing cache stores a rationale, so
+		 * warming that completes after this view opened still fills the
+		 * reasoning tab. Absent keeps the supplier a one-shot read.
+		 */
+		subscribeRationales?: RationaleSubscriber;
 		/** Forces a fresh tribunal vote for one finding (Re-reason); absent hides the control. */
 		onReReason?: (findingId: string) => void | Promise<void>;
 	}
@@ -48,6 +55,7 @@
 		onExport = () => undefined,
 		viewportHeightOverride,
 		rationaleSupplier = NULL_RATIONALE_SUPPLIER,
+		subscribeRationales,
 		onReReason,
 	}: Props = $props();
 
@@ -94,6 +102,15 @@
 	// Re-reason refresh: the tick is read inside the derived so incrementing it
 	// after the awaited callback re-reads the (replaced) supplier entry.
 	let rationaleTick = $state(0);
+	// Warming fill: the supplier reads a plain Map the derived cannot track,
+	// so every cache store bumps the same tick through the subscription -
+	// a rationale landing after mount re-renders without a re-selection.
+	$effect(() => {
+		if (subscribeRationales === undefined) return;
+		return subscribeRationales(() => {
+			rationaleTick += 1;
+		});
+	});
 	const selectedRationale = $derived.by(() => {
 		void rationaleTick;
 		return selectedFinding === null ? null : rationaleSupplier(selectedFinding.id);

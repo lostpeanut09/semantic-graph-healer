@@ -27,6 +27,13 @@ export interface TribunalRationale {
 /** Resolves the rationale for a finding id, or null when unavailable. */
 export type RationaleSupplier = (findingId: string) => TribunalRationale | null;
 
+/**
+ * Subscribes to rationale-cache stores: the listener fires on every store
+ * (warming completing after a view opened included) and the returned
+ * function unsubscribes. Lets reactive views re-read the plain supplier Map.
+ */
+export type RationaleSubscriber = (listener: () => void) => () => void;
+
 /** The production supplier this phase: no producer exists yet, so always null. */
 export const NULL_RATIONALE_SUPPLIER: RationaleSupplier = () => null;
 

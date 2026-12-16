@@ -241,6 +241,8 @@ export class TribunalService {
 	private readonly latestKeyByFinding = new Map<string, string>();
 	/** In-flight votes by finding id, shared by warming and Re-reason (one vote per finding at a time). */
 	private readonly inFlight = new Map<string, Promise<TribunalRationale | null>>();
+	/** Store listeners (the reasoning view re-reads the supplier when one fires). */
+	private readonly rationaleListeners = new Set<() => void>();
 	/** True while a warm pass runs; overlapping passes are dropped, never queued. */
 	private warmRunning = false;
 	/** Late-bound anchor deps (composition order: cache/facts may land after construction). */
@@ -330,17 +332,25 @@ export class TribunalService {
 		};
 	}
 
+	/**
+	 * Subscribes to cache stores: the listener fires after every store
+	 * completes (a warming vote landing after a view opened included) and
+	 * the returned function unsubscribes. A throwing listener never breaks
+	 * the vote that stored.
+	 */
+	subscribeRationale(listener: () => void): () => void {
+		this.rationaleListeners.add(listener);
+		return () => {
+			this.rationaleListeners.delete(listener);
+		};
+	}
+
 	/** The synchronous `RationaleSupplier` read over the cache. */
 	readonly rationaleFor = (findingId: string): TribunalRationale | null => {
 		const key = this.latestKeyByFinding.get(findingId);
 		return key === undefined ? null : (this.cache.get(key) ?? null);
 	};
 
-	/**
-	 * Stores (replacing any entry under the same key) and evicts oldest-first
-	 * past the bound. Re-insertion moves the key to newest, so eviction order
-	 * is least-recently-stored, never first-seen insertion order.
-	 */
 	/** The cache key a rationale for this finding/context would be stored under. */
 	private storeKeyFor(finding: Finding, contextText: string | undefined): string {
 		const promptHash = fnv1aHex(buildTribunalPrompt(finding, contextText));
@@ -352,6 +362,12 @@ export class TribunalService {
 		return this.cache.has(this.storeKeyFor(finding, undefined));
 	}
 
+	/**
+	 * Stores (replacing any entry under the same key) and evicts oldest-first
+	 * past the bound. Re-insertion moves the key to newest, so eviction order
+	 * is least-recently-stored, never first-seen insertion order. Listeners
+	 * are notified after the store settles so views re-read the new entry.
+	 */
 	private storeRationale(
 		finding: Finding,
 		contextText: string | undefined,
@@ -367,6 +383,13 @@ export class TribunalService {
 			this.cache.delete(oldest.value);
 			for (const [findingId, latestKey] of this.latestKeyByFinding) {
 				if (latestKey === oldest.value) this.latestKeyByFinding.delete(findingId);
+			}
+		}
+		for (const listener of [...this.rationaleListeners]) {
+			try {
+				listener();
+			} catch {
+				// A view listener must never break the vote that stored.
 			}
 		}
 	}

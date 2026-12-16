@@ -93,6 +93,7 @@ function mountDashboard(
 	findings: readonly Finding[],
 	rationaleSupplier?: RationaleSupplier,
 	onReReason?: (findingId: string) => void | Promise<void>,
+	subscribeRationales?: (listener: () => void) => () => void,
 ): HTMLElement {
 	const container = createDiv();
 	document.body.appendChild(container);
@@ -107,6 +108,7 @@ function mountDashboard(
 	};
 	if (rationaleSupplier !== undefined) props['rationaleSupplier'] = rationaleSupplier;
 	if (onReReason !== undefined) props['onReReason'] = onReReason;
+	if (subscribeRationales !== undefined) props['subscribeRationales'] = subscribeRationales;
 	const component = mount(Dashboard, { target: container, props });
 	flushSync();
 	cleanups.push(() => {
@@ -317,15 +319,56 @@ describe('reasoning shell re-reason control', () => {
 		consensus: 'SINGLE_VERIFIED',
 	};
 
-	it('renders no Re-reason button without the prop, and none without a rationale', () => {
+	it('renders no Re-reason button without the prop, in either rationale state', () => {
 		const finding = makeFinding({ id: 'finding-btn' });
 		const withoutProp = mountShell(finding, supplied);
 		expect(withoutProp.querySelector('.sgh-reasoning-rereason')).toBeNull();
+		const withoutPropNull = mountShell(finding, null);
+		expect(withoutPropNull.querySelector('.sgh-reasoning-rereason')).toBeNull();
+	});
 
+	it('renders the Re-reason button in the unavailable state too, so the user can force the first vote', () => {
+		const finding = makeFinding({ id: 'finding-null-btn' });
 		const spy = vi.fn<(findingId: string) => void>();
-		const withoutRationale = mountShell(finding, null, spy);
-		expect(withoutRationale.querySelector('.sgh-reasoning-rereason')).toBeNull();
-		expect(spy).not.toHaveBeenCalled();
+		const container = mountShell(finding, null, spy);
+		expect(container.textContent).toContain(LOCKED);
+		const button = container.querySelector<HTMLButtonElement>('.sgh-reasoning-rereason');
+		expect(button).not.toBeNull();
+		button?.click();
+		flushSync();
+		expect(spy).toHaveBeenCalledWith('finding-null-btn');
+	});
+
+	it('fills the reasoning view when a rationale arrives after mount, without a selection change', async () => {
+		const stable = '{"verdict":"STABLE","confidence":0.9,"rationale":"Links look intact"}';
+		const service = new TribunalService({
+			primary: stubChatPort('model-p', () => stable),
+			secondary: null,
+		});
+		const finding = makeFinding({ id: 'finding-late' });
+		const container = mountDashboard(
+			[finding],
+			(findingId) => service.rationaleFor(findingId),
+			vi.fn(async (findingId: string): Promise<void> => {
+				const target = [finding].find((candidate) => candidate.id === findingId);
+				if (target !== undefined) await service.reasonAbout(target);
+			}),
+			(listener) => service.subscribeRationale(listener),
+		);
+		const row = Array.from(container.querySelectorAll<HTMLElement>('.sgh-finding-row')).find(
+			(el) => el.dataset.findingId === 'finding-late',
+		);
+		row?.querySelector<HTMLButtonElement>('.sgh-finding-reasoning')?.click();
+		flushSync();
+		expect(container.querySelector('.sgh-reasoning-shell')?.textContent).toContain(LOCKED);
+		// Warming completes after the tab is already open: no re-select, no click.
+		await service.reasonAbout(finding);
+		await vi.waitFor(() => {
+			flushSync();
+			const shell = container.querySelector('.sgh-reasoning-shell');
+			expect(shell?.textContent).toContain('Links look intact');
+			expect(shell?.textContent).not.toContain(LOCKED);
+		});
 	});
 
 	it('renders a sentence-case Re-reason button with a rationale and invokes the spy once with the finding id', () => {

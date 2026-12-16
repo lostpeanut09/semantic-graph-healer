@@ -30,6 +30,9 @@
 	{/if}
 	{#if rationale === null}
 		<p class="sgh-reasoning-unavailable">{REASONING_UNAVAILABLE}</p>
+		{#if finding !== null && onReReason !== undefined}
+			<button type="button" class="sgh-reasoning-rereason" onclick={onRereasonClick}>Re-reason</button>
+		{/if}
 	{:else}
 		<div class="sgh-reasoning-verdict">Verdict: {rationale.verdict}</div>
 		{#if finding !== null && onReReason !== undefined}
