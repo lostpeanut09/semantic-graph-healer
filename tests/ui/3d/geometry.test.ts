@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest';
+import type { EdgeKind } from '../../../src/model/graph';
 import { THREE_D_CONSTANTS } from '../../../src/ui/3d/constants';
-import { buildNodeInstances, type NodeBuffers, type VisualNode } from '../../../src/ui/3d/geometry';
-import { communityColor, ghostColor } from '../../../src/ui/3d/palette';
+import {
+	buildEdgeSegments,
+	buildNodeInstances,
+	type EdgeBuffers,
+	type NodeBuffers,
+	type VisualEdge,
+	type VisualNode,
+} from '../../../src/ui/3d/geometry';
+import { communityColor, ghostColor, type EdgeColorFn } from '../../../src/ui/3d/palette';
 
 const GEOMETRY = THREE_D_CONSTANTS.geometry;
 
@@ -130,5 +138,114 @@ describe('buildNodeInstances', () => {
 		expect(buffers.colors.length).toBe(buffers.count * 3);
 		expect([...buffers.matrices].every(Number.isFinite)).toBe(true);
 		expect([...buffers.colors].every(Number.isFinite)).toBe(true);
+	});
+});
+
+describe('buildEdgeSegments', () => {
+	const POSITIONS = new Map<string, readonly [number, number, number]>([
+		['a.md', [1, 2, 3]],
+		['b.md', [-1, 0, 4]],
+		['ghost-link', [10, 0, 0]],
+	]);
+
+	const positionOf = (key: string): readonly [number, number, number] | undefined =>
+		POSITIONS.get(key);
+
+	function edge(overrides: Partial<VisualEdge> & { source: string }): VisualEdge {
+		return { target: null, linktext: overrides.source, kind: 'explicit', confidence: 0.5, ...overrides };
+	}
+
+	/** Vertex `index` of the position buffer. */
+	function vertexAt(buffers: EdgeBuffers, index: number): string {
+		const base = index * 3;
+		return `${buffers.positions[base]!},${buffers.positions[base + 1]!},${buffers.positions[base + 2]!}`;
+	}
+
+	/** Vertex `index` of the color buffer, as stored. */
+	function vertexColorAt(buffers: EdgeBuffers, index: number): string {
+		const base = index * 3;
+		return `${buffers.colors[base]!},${buffers.colors[base + 1]!},${buffers.colors[base + 2]!}`;
+	}
+
+	const colorOf: EdgeColorFn = (kind, confidence) => ({
+		r: kind === 'explicit' ? 1 : 0,
+		g: confidence,
+		b: kind === 'inferred' ? 1 : 0,
+	});
+
+	it('writes two vertices per edge in input order with one color per vertex', () => {
+		const edges = [
+			edge({ source: 'a.md', target: 'b.md', linktext: 'b', kind: 'explicit', confidence: 0.5 }),
+			edge({ source: 'b.md', target: 'a.md', linktext: 'a', kind: 'inferred', confidence: 0.25 }),
+		];
+
+		const buffers = buildEdgeSegments(edges, positionOf, colorOf);
+
+		expect(buffers.count).toBe(2);
+		expect(buffers.positions.length).toBe(12);
+		expect(buffers.colors.length).toBe(12);
+		expect([vertexAt(buffers, 0), vertexAt(buffers, 1), vertexAt(buffers, 2), vertexAt(buffers, 3)].join('|')).toBe(
+			'1,2,3|-1,0,4|-1,0,4|1,2,3',
+		);
+	});
+
+	it('skips an edge with an unresolved endpoint unless a ghost position exists for its linktext', () => {
+		const edges = [
+			edge({ source: 'missing.md', target: 'a.md' }),
+			edge({ source: 'a.md', target: null, linktext: 'nowhere' }),
+			edge({ source: 'a.md', target: null, linktext: 'ghost-link' }),
+		];
+
+		const buffers = buildEdgeSegments(edges, positionOf, colorOf);
+
+		expect(buffers.count).toBe(1);
+		expect(buffers.positions.length).toBe(6);
+		expect(vertexAt(buffers, 0)).toBe('1,2,3');
+		expect(vertexAt(buffers, 1)).toBe('10,0,0');
+	});
+
+	it('skips a non-finite endpoint position', () => {
+		const buffers = buildEdgeSegments(
+			[edge({ source: 'a.md', target: 'nan.md' })],
+			(key) => (key === 'a.md' ? [1, 2, 3] : [Number.NaN, 0, 0]),
+			colorOf,
+		);
+
+		expect(buffers.count).toBe(0);
+		expect(buffers.positions.length).toBe(0);
+	});
+
+	it('colors both vertices of one edge the same, once per edge, from kind and confidence', () => {
+		const calls: Array<[EdgeKind, number]> = [];
+		const recording: EdgeColorFn = (kind, confidence) => {
+			calls.push([kind, confidence]);
+			return colorOf(kind, confidence);
+		};
+		const edges = [
+			edge({ source: 'a.md', target: 'b.md', kind: 'explicit', confidence: 0.75 }),
+			edge({ source: 'b.md', target: 'a.md', kind: 'inferred', confidence: 0.5 }),
+		];
+
+		const buffers = buildEdgeSegments(edges, positionOf, recording);
+
+		expect(vertexColorAt(buffers, 0)).toBe(vertexColorAt(buffers, 1));
+		expect(vertexColorAt(buffers, 2)).toBe(vertexColorAt(buffers, 3));
+		expect(vertexColorAt(buffers, 0)).not.toBe(vertexColorAt(buffers, 2));
+		expect(calls.map(([kind, confidence]) => `${kind}:${confidence}`).join('|')).toBe(
+			'explicit:0.75|inferred:0.5',
+		);
+	});
+
+	it('preserves the input order - the builder never re-sorts', () => {
+		const edges = [
+			edge({ source: 'a.md', target: 'b.md' }),
+			edge({ source: 'b.md', target: 'ghost-link' }),
+		];
+
+		const forward = buildEdgeSegments(edges, positionOf, colorOf);
+		const reversed = buildEdgeSegments([...edges].reverse(), positionOf, colorOf);
+
+		expect(vertexAt(reversed, 0)).toBe(vertexAt(forward, 2));
+		expect(vertexAt(reversed, 2)).toBe(vertexAt(forward, 0));
 	});
 });

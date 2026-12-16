@@ -6,8 +6,9 @@
  * lazy 3D module turns them into BufferGeometry/InstancedMesh/material objects.
  * That keeps the eager bundle clean and the contents exactly assertable (T-11-07).
  */
+import type { EdgeKind } from '../../model/graph';
 import { THREE_D_CONSTANTS, type GeometryConstants } from './constants';
-import { communityColor, ghostColor } from './palette';
+import { communityColor, ghostColor, type EdgeColorFn } from './palette';
 
 /** One node as the buffers see it: a path, an optional placed position and its visual weight. */
 export interface VisualNode {
@@ -89,4 +90,37 @@ export function buildNodeInstances(
 	}
 
 	return { matrices, colors, count: cursor };
+}
+
+/** One edge as the buffers see it: endpoints, the unresolved linktext and its styling inputs. */
+export interface VisualEdge {
+	readonly source: string;
+	readonly target: string | null;
+	readonly linktext: string;
+	readonly kind: EdgeKind;
+	readonly confidence: number;
+}
+
+/** One LineSegments batch: a count and exactly that many vertices and vertex colors. */
+export interface EdgeBuffers {
+	readonly positions: Float32Array;
+	readonly colors: Float32Array;
+	readonly count: number;
+}
+
+/**
+ * Two vertices per drawn edge, in input order (the caller prioritizes; this
+ * builder never re-sorts): source then target, a null target resolved through
+ * its ghost linktext key. An unresolved or non-finite endpoint skips the edge -
+ * never a vertex at the origin. Both vertices share the edge's color (T-11-07).
+ */
+export function buildEdgeSegments(
+	edges: readonly VisualEdge[],
+	positionOf: (key: string) => readonly [number, number, number] | undefined,
+	edgeColor: EdgeColorFn,
+): EdgeBuffers {
+	void edges;
+	void positionOf;
+	void edgeColor;
+	return { positions: new Float32Array(0), colors: new Float32Array(0), count: 0 };
 }
