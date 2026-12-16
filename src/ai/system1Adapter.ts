@@ -111,7 +111,8 @@ export interface System1SettingsLike {
 	system1Endpoint?: string;
 	system1Model?: string;
 	system1TimeoutMs?: number;
-	apiKeySecretId?: string;
+	/** System-1's own secret reference; empty/absent sends no Authorization header. */
+	system1ApiKeySecretId?: string;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -382,7 +383,11 @@ export function buildSystem1Port(
 		endpoint,
 		model,
 		...(settings.system1TimeoutMs === undefined ? {} : { timeoutMs: settings.system1TimeoutMs }),
-		...(settings.apiKeySecretId === undefined ? {} : { apiKeySecretId: settings.apiKeySecretId }),
+		// Only System-1's own reference: the primary provider's key id is
+		// never consulted here, so it cannot leak to a foreign endpoint.
+		...(settings.system1ApiKeySecretId === undefined
+			? {}
+			: { apiKeySecretId: settings.system1ApiKeySecretId }),
 		...(getApiKey === undefined ? {} : { getApiKey }),
 	});
 }

@@ -359,18 +359,35 @@ describe('buildSystem1Port construction', () => {
 		}
 	});
 
-	it('sends Authorization only from the injected keychain dep', async () => {
+	it('sends Authorization only from its own secret reference, never the primary provider key', async () => {
 		const fake = routedFake();
 		const port = buildSystem1Port(
-			settingsLike({ apiKeySecretId: 'ai-provider-key' }),
+			settingsLike({ system1ApiKeySecretId: 'system1-key' }),
 			fake.transport,
-			async (id) => (id === 'ai-provider-key' ? 'secret-from-keychain' : null),
+			async (id) => {
+				if (id === 'system1-key') return 'system1-secret';
+				if (id === 'ai-provider-key') return 'primary-secret';
+				return null;
+			},
 		);
 		if (port === null) throw new Error('expected an enabled System-1 port');
 
 		await port.decide(REQ);
 
 		const post = fake.requests.find((r) => r.method === 'POST');
-		expect(post?.headers?.['Authorization']).toBe('Bearer secret-from-keychain');
+		expect(post?.headers?.['Authorization']).toBe('Bearer system1-secret');
+
+		// The primary provider's reference alone must never authenticate
+		// System-1 calls to a (possibly different) endpoint.
+		const fake2 = routedFake();
+		const leaked = buildSystem1Port(
+			settingsLike({ apiKeySecretId: 'ai-provider-key' }),
+			fake2.transport,
+			async () => 'primary-secret',
+		);
+		if (leaked === null) throw new Error('expected an enabled System-1 port');
+		await leaked.decide(REQ);
+		const leakedPost = fake2.requests.find((r) => r.method === 'POST');
+		expect(leakedPost?.headers?.['Authorization']).toBeUndefined();
 	});
 });

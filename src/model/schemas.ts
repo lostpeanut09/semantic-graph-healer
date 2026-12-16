@@ -75,6 +75,10 @@ export const settingsSchema = z.object({
 		system1Enabled: z.catch(z.boolean(), false),
 		system1Endpoint: z.catch(z.string(), 'http://127.0.0.1:8017'),
 		system1Model: z.catch(z.string(), 'rizzo-latest'),
+		// System-1's OWN secret reference (empty = no auth header). It must
+		// never fall back to the primary provider's key: the System-1
+		// endpoint is free text and may be a different service entirely.
+		system1ApiKeySecretId: z.catch(z.string(), ''),
 	}),
 	diagnostics: section({
 		autoRunOnOpen: z.catch(z.boolean(), true),
