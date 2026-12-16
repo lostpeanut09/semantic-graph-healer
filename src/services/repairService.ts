@@ -99,6 +99,13 @@ export type RepairPlannerFn = (
 export interface RepairValidator {
 	/** Kinds this validator applies to; undefined means every kind. */
 	readonly kinds?: readonly SuggestionKind[];
+	/**
+	 * Per-validator budget in ms, raced fail-closed inside the shared runner
+	 * (IN-05): a validator that has not answered within this budget rejects
+	 * exactly like a throwing one. Absent falls back to the deps-level
+	 * `validatorTimeoutMs`, then to {@link DEFAULT_VALIDATOR_TIMEOUT_MS}.
+	 */
+	readonly timeoutMs?: number;
 	validate(
 		suggestion: Suggestion,
 		plan: RepairPlan,
@@ -148,9 +155,18 @@ export interface RepairServiceDeps {
 	 * weights only ever reach the batch gate's effective confidence.
 	 */
 	readonly learning?: LearningPort;
-	// No validator timeout budget before Phase 10 wires its first validator:
-	// the seam runs validators directly (see runValidators).
+	/**
+	 * Deps-level validator budget in ms (IN-05): the fallback when a
+	 * validator carries no `timeoutMs` of its own. Absent uses
+	 * {@link DEFAULT_VALIDATOR_TIMEOUT_MS}. Every validator - single review
+	 * and batch alike - runs inside this fail-closed bound, so a hung
+	 * validator can never wedge review or a batch.
+	 */
+	readonly validatorTimeoutMs?: number;
 }
+
+/** The default per-validator budget when neither the validator nor the deps name one (IN-05). */
+export const DEFAULT_VALIDATOR_TIMEOUT_MS = 15000;
 
 /** Why a pair could not be ignored: the canonicalizer's rejection or a failed settings write. */
 export type IgnorePairFailure = IgnoreError | { kind: 'vault'; message: string };
@@ -402,9 +418,12 @@ export class RepairService extends EventTarget {
 	/**
 	 * Runs the kind-matching validators over one planned suggestion. A
 	 * rejection - including a throwing validator - is a verdict, never an
-	 * exception escaping this boundary. No timeout race exists yet: Phase 10
-	 * owns budgets when it wires its first validator (production wiring
-	 * supplies no validators today, so this loop is a no-op there).
+	 * exception escaping this boundary. Each validator races its effective
+	 * budget (its own `timeoutMs`, else the deps default, else
+	 * {@link DEFAULT_VALIDATOR_TIMEOUT_MS}): a timeout is a fail-closed
+	 * rejection in the same class as a throw, the budget timer is always
+	 * cleared, and a late answer is discarded - so neither the single nor
+	 * the batch path can wedge on a hung validator (IN-05).
 	 */
 	private async runValidators(
 		suggestion: Suggestion,
@@ -414,12 +433,23 @@ export class RepairService extends EventTarget {
 			if (validator.kinds !== undefined && !validator.kinds.includes(suggestion.kind)) {
 				continue;
 			}
+			const effectiveMs =
+				validator.timeoutMs ?? this.deps.validatorTimeoutMs ?? DEFAULT_VALIDATOR_TIMEOUT_MS;
+			let timer: number | undefined;
+			const timeout = new Promise<{ ok: false; reason: string }>((resolve) => {
+				timer = window.setTimeout(
+					() => resolve({ ok: false, reason: `validator timeout after ${effectiveMs}ms` }),
+					effectiveMs,
+				);
+			});
 			try {
-				const verdict = await validator.validate(suggestion, plan);
+				const verdict = await Promise.race([validator.validate(suggestion, plan), timeout]);
 				if (!verdict.ok) return verdict;
 			} catch (cause) {
 				const message = cause instanceof Error ? cause.message : String(cause);
 				return { ok: false, reason: `validator threw: ${message}` };
+			} finally {
+				if (timer !== undefined) window.clearTimeout(timer);
 			}
 		}
 		return { ok: true };

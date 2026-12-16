@@ -96,6 +96,7 @@ interface HarnessOptions {
 	plannerSnapshot?: () => PlannerSnapshot | undefined;
 	tagSettings?: () => { threshold: number; exclusions: readonly string[] };
 	plannerValidators?: readonly RepairValidator[];
+	validatorTimeoutMs?: number;
 }
 
 function createHarness(options: HarnessOptions = {}) {
@@ -149,6 +150,9 @@ function createHarness(options: HarnessOptions = {}) {
 		...(options.plannerValidators === undefined
 			? {}
 			: { plannerValidators: options.plannerValidators }),
+		...(options.validatorTimeoutMs === undefined
+			? {}
+			: { validatorTimeoutMs: options.validatorTimeoutMs }),
 		...(options.plannerSnapshot === undefined ? {} : { plannerSnapshot: options.plannerSnapshot }),
 		...(options.tagSettings === undefined ? {} : { tagSettings: options.tagSettings }),
 	});
@@ -479,16 +483,134 @@ describe('RepairService', () => {
 			expect(harness.fixture.processCalls()).toBe(0);
 		});
 
-		it('awaits a slow validator directly (no timeout race until Phase 10)', async () => {
-			const slow: RepairValidator = {
-				validate: async () => {
-					await new Promise((resolve) => window.setTimeout(resolve, 20));
-					return { ok: true };
-				},
-			};
-			const harness = createHarness({ plannerValidators: [slow] });
-			const reviewed = await harness.service.review(reciprocalSuggestion());
-			expect(reviewed.ok).toBe(true);
+		it('rejects a never-resolving validator at exactly its budget and leaks no timer', async () => {
+			vi.useFakeTimers();
+			try {
+				const hanging: RepairValidator = {
+					timeoutMs: 1000,
+					validate: () => new Promise(() => undefined),
+				};
+				const harness = createHarness({ plannerValidators: [hanging] });
+				const baseline = vi.getTimerCount();
+				let settled = false;
+				const promise = harness.service
+					.review(reciprocalSuggestion())
+					.then((reviewed) => {
+						settled = true;
+						return reviewed;
+					});
+				await vi.advanceTimersByTimeAsync(999);
+				expect(settled).toBe(false);
+				await vi.advanceTimersByTimeAsync(1);
+				const reviewed = await promise;
+				expect(settled).toBe(true);
+				expect(reviewed.ok).toBe(false);
+				if (!reviewed.ok) {
+					expect(reviewed.error.message).toContain('validator timeout after 1000ms');
+				}
+				expect(vi.getTimerCount()).toBe(baseline);
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
+		it('keeps processing the next suggestion after a validator timeout (slot reusable)', async () => {
+			vi.useFakeTimers();
+			try {
+				let hang = true;
+				const switchable: RepairValidator = {
+					timeoutMs: 500,
+					validate: async (suggestion) =>
+						hang && suggestion.payload['to'] === 'B.md'
+							? new Promise<{ ok: true }>(() => undefined)
+							: { ok: true },
+				};
+				const harness = createHarness({ plannerValidators: [switchable] });
+				const baseline = vi.getTimerCount();
+				const first = harness.service.review(reciprocalSuggestion());
+				await vi.advanceTimersByTimeAsync(500);
+				const timedOut = await first;
+				expect(timedOut.ok).toBe(false);
+
+				hang = false;
+				const reviewed = await harness.service.review(reciprocalSuggestion());
+				expect(reviewed.ok).toBe(true);
+				expect(vi.getTimerCount()).toBe(baseline);
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
+		it('continues a batch past a timed-out item and reports it validator-rejected', async () => {
+			vi.useFakeTimers();
+			try {
+				const hangingForB: RepairValidator = {
+					timeoutMs: 1000,
+					validate: async (suggestion) =>
+						suggestion.payload['to'] === 'B.md'
+							? new Promise<{ ok: true }>(() => undefined)
+							: { ok: true },
+				};
+				const harness = createHarness({ plannerValidators: [hangingForB] });
+				const baseline = vi.getTimerCount();
+				let settled = false;
+				const promise = harness.service
+					.prepareBatch([
+						{ suggestion: reciprocalSuggestion(), finding: finding(reciprocalSuggestion()) },
+						{
+							suggestion: { kind: 'add-reciprocal', payload: { from: 'B.md', to: 'C.md' } },
+							finding: finding({ kind: 'add-reciprocal', payload: { from: 'B.md', to: 'C.md' } }),
+						},
+					])
+					.then((prepared) => {
+						settled = true;
+						return prepared;
+					});
+				await vi.advanceTimersByTimeAsync(999);
+				expect(settled).toBe(false);
+				await vi.advanceTimersByTimeAsync(1);
+				const prepared = await promise;
+				expect(prepared.items.map((item) => item.state)).toEqual(['skipped', 'pending']);
+				expect(prepared.items[0]?.reason).toContain('validator timeout after 1000ms');
+				expect(vi.getTimerCount()).toBe(baseline);
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
+		it('lets a per-validator budget override the deps default and passes fast validators unchanged', async () => {
+			vi.useFakeTimers();
+			try {
+				const hanging: RepairValidator = {
+					timeoutMs: 250,
+					validate: () => new Promise(() => undefined),
+				};
+				const harness = createHarness({ plannerValidators: [hanging], validatorTimeoutMs: 60_000 });
+				const promise = harness.service.review(reciprocalSuggestion());
+				await vi.advanceTimersByTimeAsync(250);
+				const reviewed = await promise;
+				expect(reviewed.ok).toBe(false);
+				if (!reviewed.ok) {
+					expect(reviewed.error.message).toContain('validator timeout after 250ms');
+				}
+
+				const fast: RepairValidator = {
+					timeoutMs: 15_000,
+					validate: async () => {
+						await new Promise((resolve) => window.setTimeout(resolve, 20));
+						return { ok: true };
+					},
+				};
+				const fastHarness = createHarness({ plannerValidators: [fast] });
+				const baseline = vi.getTimerCount();
+				const fastPromise = fastHarness.service.review(reciprocalSuggestion());
+				await vi.advanceTimersByTimeAsync(20);
+				const fastReviewed = await fastPromise;
+				expect(fastReviewed.ok).toBe(true);
+				expect(vi.getTimerCount()).toBe(baseline);
+			} finally {
+				vi.useRealTimers();
+			}
 		});
 	});
 });
