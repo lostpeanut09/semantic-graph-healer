@@ -513,6 +513,10 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 				id: 'sgh-link-closest-semantic',
 				name: 'Link closest semantically related note',
 				emptyMessage: 'No semantically close notes found',
+				emptyMessageFor: () =>
+					this.semanticSuggestions?.lastProximityEmptyReason === 'embed-failed'
+						? 'Semantic provider failed; no close notes could be ranked'
+						: 'No semantically close notes found',
 				loadSuggestion: async () => {
 					if (this.settings.ai.enabled === false || this.semanticSuggestions === null) return null;
 					const active = this.app.workspace.getActiveFile();
@@ -529,6 +533,10 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 				id: 'sgh-link-related-communities',
 				name: 'Link related communities',
 				emptyMessage: 'No related communities found',
+				emptyMessageFor: () =>
+					this.semanticSuggestions?.lastCrossThematicEmptyReason === 'embed-failed'
+						? 'Semantic provider failed; no related communities could be ranked'
+						: 'No related communities found',
 				loadSuggestion: async () => {
 					if (this.settings.ai.enabled === false || this.semanticSuggestions === null || this.detectionService === null) return null;
 					const analyzed = await this.detectionService.analyze();

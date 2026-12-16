@@ -245,15 +245,90 @@ describe('proximityFor', () => {
 	});
 });
 
+describe('proximity surfacing bounds', () => {
+	it('filters near-zero similarities below the relevance floor and records the reason', async () => {
+		const facts = new Map<string, NoteFacts>([
+			['notes/active.md', factsFor('notes/active.md', ['Alpha'], 'notes')],
+			['notes/close.md', factsFor('notes/close.md', ['Alpha'], 'notes')],
+		]);
+		const report = reportOf([
+			metric('notes/active.md', { community: 1, pageRank: 0.9 }),
+			metric('notes/close.md', { community: 1, pageRank: 0.8 }),
+		]);
+		// Cosine ~0.1: positive, but far below any relevance floor.
+		const vectors = new Map<string, readonly number[]>([
+			[textOf(['Alpha'], 'active body'), [1, 0]],
+			[textOf(['Alpha'], 'close body'), [1, 9.95]],
+		]);
+		const h = harness(
+			facts,
+			{ 'notes/active.md': 'active body', 'notes/close.md': 'close body' },
+			report,
+			vectors,
+		);
+		const service = buildSemanticSuggestionsService(h.deps(h.port));
+		await expect(service?.proximityFor('notes/active.md')).resolves.toEqual([]);
+		expect(service?.lastProximityEmptyReason).toBe('below-threshold');
+	});
+
+	it('chunks embed batches and reads excerpts with bounded concurrency', async () => {
+		const paths = Array.from({ length: 70 }, (_, i) => `notes/n${String(i).padStart(2, '0')}.md`);
+		const facts = new Map<string, NoteFacts>([
+			['notes/active.md', factsFor('notes/active.md', ['Alpha'], 'notes')],
+			...paths.map((path) => [path, factsFor(path, ['Alpha'], 'notes')] as [string, NoteFacts]),
+		]);
+		const report = reportOf([
+			metric('notes/active.md', { community: 1, pageRank: 0.9 }),
+			...paths.map((path) => metric(path, { community: 1, pageRank: 0.5 })),
+		]);
+		const excerpts: Record<string, string> = { 'notes/active.md': 'active body' };
+		for (const path of paths) excerpts[path] = 'close body';
+		const vectors = new Map<string, readonly number[]>([
+			[textOf(['Alpha'], 'active body'), [1, 0]],
+			[textOf(['Alpha'], 'close body'), [1, 0]],
+		]);
+		const h = harness(facts, excerpts, report, vectors);
+		let activeReads = 0;
+		let maxActiveReads = 0;
+		const deps = h.deps(h.port);
+		const service = buildSemanticSuggestionsService({
+			...deps,
+			excerptText: async (path) => {
+				activeReads += 1;
+				maxActiveReads = Math.max(maxActiveReads, activeReads);
+				await new Promise((resolve) => window.setTimeout(resolve, 1));
+				activeReads -= 1;
+				return excerpts[path] ?? '';
+			},
+		});
+		const result = await service?.proximityFor('notes/active.md', 5);
+		expect(result).toHaveLength(5);
+		for (const call of h.port.embedCalls) {
+			expect(call.length).toBeLessThanOrEqual(64);
+		}
+		expect(maxActiveReads).toBeGreaterThan(1);
+		expect(maxActiveReads).toBeLessThanOrEqual(16);
+	});
+});
+
 describe('embed budget (hung provider)', () => {
 	it('times out a hung embed leg instead of wedging proximity forever', async () => {
 		vi.useFakeTimers();
 		try {
 			const facts = new Map<string, NoteFacts>([
 				['notes/active.md', factsFor('notes/active.md', ['Alpha'], 'notes')],
+				['notes/close.md', factsFor('notes/close.md', ['Alpha'], 'notes')],
 			]);
-			const report = reportOf([metric('notes/active.md', { community: 1, pageRank: 0.9 })]);
-			const h = harness(facts, { 'notes/active.md': 'active body' }, report, new Map());
+			const report = reportOf([
+				metric('notes/active.md', { community: 1, pageRank: 0.9 }),
+				metric('notes/close.md', { community: 1, pageRank: 0.8 }),
+			]);
+			const h = harness(
+				facts,
+				{ 'notes/active.md': 'active body', 'notes/close.md': 'close body' },
+				report,
+				new Map(),
+			);
 			h.port.hangEmbed = true;
 			const service = buildSemanticSuggestionsService({
 				...h.deps(h.port),

@@ -304,6 +304,19 @@ describe('buildSemanticLinkCommand', () => {
 		expect(f.apply).not.toHaveBeenCalled();
 	});
 
+	it('notifies the typed empty reason instead of the generic line when the loader reports one', async () => {
+		const f = fakes();
+		buildSemanticLinkCommand({
+			...depsOf(f),
+			loadSuggestion: async () => null,
+			emptyMessageFor: () => 'Semantic provider failed; no close notes could be ranked',
+		}).callback?.();
+		await vi.waitFor(() =>
+			expect(f.notify).toHaveBeenCalledWith('Semantic provider failed; no close notes could be ranked'),
+		);
+		expect(f.review).not.toHaveBeenCalled();
+	});
+
 	it('notifies the empty message and opens nothing when review rejects the suggestion', async () => {
 		const f = fakes();
 		const review = vi.fn(async () => null);

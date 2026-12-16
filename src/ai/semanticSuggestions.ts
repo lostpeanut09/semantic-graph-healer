@@ -39,6 +39,28 @@ export const PROXIMITY_DEFAULT_K = 5;
 /** Default embed-leg budget (ms) for one builder batch when deps name none. */
 export const EMBED_TIMEOUT_MS = 30000;
 
+/**
+ * Minimum cosine for a proximity hit to surface `[ASSUMED]`: below this a
+ * "close note" is noise (a 0.0004 cosine must never reach the review
+ * modal), and the explanation states the floor it cleared.
+ */
+export const PROXIMITY_MIN_SIMILARITY = 0.2;
+
+/** Why a builder returned no candidates, for typed command Notices. */
+export type SemanticEmptyReason =
+	| 'no-facts'
+	| 'no-report'
+	| 'no-candidates'
+	| 'no-communities'
+	| 'embed-failed'
+	| 'below-threshold';
+
+/** Texts per embed request: one giant batch past provider limits collapses to silence. */
+const EMBED_CHUNK_SIZE = 64;
+
+/** Concurrent excerpt reads per slice: sequential 512 reads are a hang risk, unbounded is a stampede. */
+const EXCERPT_READ_CONCURRENCY = 16;
+
 /** Dependencies bound by name at composition (see main.ts wiring). */
 export interface SemanticSuggestionsDeps {
 	/** The embed port (chat/embed split); `modelId === ''` means unconfigured. */
@@ -86,6 +108,11 @@ export function buildSemanticSuggestionsService(
 }
 
 export class SemanticSuggestionsService {
+	/** Typed reason for the last empty proximity result (null when it found candidates). */
+	lastProximityEmptyReason: SemanticEmptyReason | null = null;
+	/** Typed reason for the last empty cross-thematic result (null when it paired communities). */
+	lastCrossThematicEmptyReason: SemanticEmptyReason | null = null;
+
 	private cache: EmbeddingCache | null;
 
 	constructor(private readonly deps: SemanticSuggestionsDeps) {
@@ -97,11 +124,8 @@ export class SemanticSuggestionsService {
 		this.cache = cache;
 	}
 
-	private async embedTexts(texts: readonly string[]): Promise<Float32Array[] | null> {
-		if (texts.length === 0) return [];
-		// The whole embed leg (cache reads plus miss batches) races one
-		// budget: a hung provider resolves an empty builder result, never a
-		// wedged command.
+	/** Embeds one bounded chunk (cache-first), racing the whole leg per chunk. */
+	private async embedChunk(texts: readonly string[]): Promise<Float32Array[] | null> {
 		const budget = clampBudgetMs(this.deps.embedTimeoutMs, EMBED_TIMEOUT_MS);
 		const raced = await raceWithTimeout(
 			this.cache === null
@@ -111,6 +135,41 @@ export class SemanticSuggestionsService {
 		);
 		if (!raced.ok || !raced.value.ok || raced.value.value.length !== texts.length) return null;
 		return [...raced.value.value];
+	}
+
+	/**
+	 * Embeds `texts` in bounded chunks: a single 512-text batch (~1 MB of
+	 * excerpt JSON) exceeds provider batch/payload limits and collapses to
+	 * a silent empty list, so chunks of {@link EMBED_CHUNK_SIZE} go out
+	 * sequentially and any chunk failure fails the whole leg typed.
+	 */
+	private async embedTexts(texts: readonly string[]): Promise<Float32Array[] | null> {
+		if (texts.length === 0) return [];
+		const vectors: Float32Array[] = [];
+		for (let index = 0; index < texts.length; index += EMBED_CHUNK_SIZE) {
+			const chunk = await this.embedChunk(texts.slice(index, index + EMBED_CHUNK_SIZE));
+			if (chunk === null) return null;
+			vectors.push(...chunk);
+		}
+		return vectors;
+	}
+
+	/**
+	 * Embedding texts for `paths` with bounded excerpt-read concurrency,
+	 * order preserved. Sequential reads over hundreds of candidates are a
+	 * hang risk; unbounded parallelism is a vault-read stampede.
+	 */
+	private async boundedTexts(paths: readonly string[]): Promise<string[]> {
+		const texts: string[] = [];
+		for (let index = 0; index < paths.length; index += EXCERPT_READ_CONCURRENCY) {
+			const slice = paths.slice(index, index + EXCERPT_READ_CONCURRENCY);
+			texts.push(
+				...(await Promise.all(
+					slice.map(async (path) => this.textFor(path, this.deps.factsByPath(path))),
+				)),
+			);
+		}
+		return texts;
 	}
 
 	private async textFor(path: string, facts: NoteFacts | undefined): Promise<string> {
@@ -163,50 +222,72 @@ export class SemanticSuggestionsService {
 	 * throw and never an all-pairs fallback.
 	 */
 	async proximityFor(activePath: string, k: number = PROXIMITY_DEFAULT_K): Promise<ProximityCandidate[]> {
+		this.lastProximityEmptyReason = null;
 		try {
 			const activeFacts = this.deps.factsByPath(activePath);
-			if (activeFacts === undefined) return [];
+			if (activeFacts === undefined) {
+				this.lastProximityEmptyReason = 'no-facts';
+				return [];
+			}
 			const report = await this.deps.metricsSupplier().catch(() => null);
-			if (report === null) return [];
+			if (report === null) {
+				this.lastProximityEmptyReason = 'no-report';
+				return [];
+			}
 			const candidates = this.anchoredCandidates(activePath, activeFacts, report.metrics);
+			const candidateTexts = await this.boundedTexts(candidates);
 			const texts: string[] = [await this.textFor(activePath, activeFacts)];
 			const paths: string[] = [];
-			for (const path of candidates) {
-				const text = await this.textFor(path, this.deps.factsByPath(path));
+			for (let index = 0; index < candidates.length; index += 1) {
+				const text = candidateTexts[index] as string;
 				if (text === '') continue;
 				texts.push(text);
-				paths.push(path);
+				paths.push(candidates[index] as string);
+			}
+			if (paths.length === 0) {
+				this.lastProximityEmptyReason = 'no-candidates';
+				return [];
 			}
 			const vectors = await this.embedTexts(texts);
-			if (vectors === null || vectors.length === 0) return [];
+			if (vectors === null || vectors.length === 0) {
+				this.lastProximityEmptyReason = 'embed-failed';
+				return [];
+			}
 			const query = vectors[0] as Float32Array;
-			if (query.length === 0) return [];
+			if (query.length === 0) {
+				this.lastProximityEmptyReason = 'embed-failed';
+				return [];
+			}
 			const scored = await cosineTopK(
 				query,
 				paths.map((path, index) => ({ path, vector: vectors[index + 1] as Float32Array })),
 				k,
 			);
-			return scored
-				.filter((entry) => entry.score > 0)
-				.map((entry) => {
-					const score = round3(clamp01(finiteOrZero(entry.score)));
-					return {
-						activePath,
-						path: entry.path,
-						score,
-						explanation: `Semantically close to ${activePath} (similarity ${score.toFixed(3)}).`,
-						suggestion: {
-							kind: 'add-outgoing-links' as const,
-							payload: {
-								note: activePath,
-								inboundSample: [entry.path],
-								edgeKind: 'semantic',
-								score,
-							},
+			const hits = scored.filter((entry) => entry.score >= PROXIMITY_MIN_SIMILARITY);
+			if (hits.length === 0) {
+				this.lastProximityEmptyReason = 'below-threshold';
+				return [];
+			}
+			return hits.map((entry) => {
+				const score = round3(clamp01(finiteOrZero(entry.score)));
+				return {
+					activePath,
+					path: entry.path,
+					score,
+					explanation: `Semantically close to ${activePath} (similarity ${score.toFixed(3)}; minimum ${PROXIMITY_MIN_SIMILARITY.toFixed(3)}).`,
+					suggestion: {
+						kind: 'add-outgoing-links' as const,
+						payload: {
+							note: activePath,
+							inboundSample: [entry.path],
+							edgeKind: 'semantic',
+							score,
 						},
-					};
-				});
+					},
+				};
+			});
 		} catch {
+			this.lastProximityEmptyReason ??= 'no-candidates';
 			return [];
 		}
 	}
@@ -220,6 +301,7 @@ export class SemanticSuggestionsService {
 	 * communities are absent - never an all-pairs fallback.
 	 */
 	async crossThematicCandidates(report: AnalysisReport): Promise<CrossThematicCandidate[]> {
+		this.lastCrossThematicEmptyReason = null;
 		try {
 			const groups = new Map<number, string[]>();
 			for (const entry of report.metrics) {
@@ -228,7 +310,10 @@ export class SemanticSuggestionsService {
 				members.push(entry.path);
 				groups.set(entry.community, members);
 			}
-			if (groups.size < 2) return [];
+			if (groups.size < 2) {
+				this.lastCrossThematicEmptyReason = 'no-communities';
+				return [];
+			}
 			const communities = [...groups.keys()].sort((a, b) => a - b);
 			for (const members of groups.values()) members.sort(compareCodeUnits);
 
@@ -245,10 +330,16 @@ export class SemanticSuggestionsService {
 				}
 				if (budget <= 0) break;
 			}
-			if (memberTexts.size === 0) return [];
+			if (memberTexts.size === 0) {
+				this.lastCrossThematicEmptyReason = 'no-candidates';
+				return [];
+			}
 			const paths = [...memberTexts.keys()];
 			const vectors = await this.embedTexts(paths.map((path) => memberTexts.get(path) as string));
-			if (vectors === null) return [];
+			if (vectors === null) {
+				this.lastCrossThematicEmptyReason = 'embed-failed';
+				return [];
+			}
 			const vectorByPath = new Map(paths.map((path, index) => [path, vectors[index] as Float32Array]));
 
 			const centroids = new Map<number, Float32Array>();
@@ -259,7 +350,10 @@ export class SemanticSuggestionsService {
 				const centroid = centroidOf(members);
 				if (centroid !== null) centroids.set(community, centroid);
 			}
-			if (centroids.size < 2) return [];
+			if (centroids.size < 2) {
+				this.lastCrossThematicEmptyReason = 'no-candidates';
+				return [];
+			}
 
 			const betweenness = new Map<string, number>();
 			for (const entry of report.centrality) {
@@ -338,8 +432,10 @@ export class SemanticSuggestionsService {
 					x.candidate.communities[0] - y.candidate.communities[0] ||
 					x.candidate.communities[1] - y.candidate.communities[1],
 			);
+			if (results.length === 0) this.lastCrossThematicEmptyReason = 'below-threshold';
 			return results.map((entry) => entry.candidate);
 		} catch {
+			this.lastCrossThematicEmptyReason ??= 'no-candidates';
 			return [];
 		}
 	}

@@ -77,6 +77,12 @@ export interface SemanticLinkCommandDeps {
 	readonly name: string;
 	/** Sentence-case line for the empty/unconfigured state (zero writes). */
 	readonly emptyMessage: string;
+	/**
+	 * Optional typed empty line supplier, consulted after the loader
+	 * resolves null (e.g. provider-failed vs nothing-close) - falls back to
+	 * {@link SemanticLinkCommandDeps.emptyMessage} when absent.
+	 */
+	readonly emptyMessageFor?: () => string;
 	/** Resolves the top semantic suggestion, or null for the empty state. */
 	readonly loadSuggestion: () => Promise<Suggestion | null>;
 	/** The existing review seam: suggestion in, summary plus token-gated apply out. */
@@ -107,7 +113,7 @@ export function buildSemanticLinkCommand(deps: SemanticLinkCommandDeps): Command
 				.loadSuggestion()
 				.then(async (suggestion) => {
 					if (suggestion === null) {
-						notify(deps.emptyMessage);
+						notify(deps.emptyMessageFor?.() ?? deps.emptyMessage);
 						return;
 					}
 					const reviewed = await deps.review(suggestion);
