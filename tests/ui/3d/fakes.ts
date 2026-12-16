@@ -67,7 +67,7 @@ export class DisposableRegistry {
  * getContext is never reached.
  */
 export function fakeCanvas(mode: 'webgl2' | 'webgl' | null): HTMLCanvasElement {
-	const canvas = document.createElement('canvas');
+	const canvas = createEl('canvas');
 	const context: Record<string, unknown> = {};
 	canvas.getContext = ((kind: string): unknown => {
 		if (mode === 'webgl2' && kind === 'webgl2') return context;

@@ -304,7 +304,6 @@ describe('View3d stale async guard', () => {
 					await gate;
 					return {
 						openView3d: openSpy,
-						recordLazyEntryEvaluation: () => undefined,
 					} satisfies View3dEntryModule;
 				},
 			},
@@ -326,7 +325,8 @@ describe('View3d stale async guard', () => {
 		const mountedOnce = new Promise<void>((resolve) => {
 			mounted = resolve;
 		});
-		const handle: View3dHandle = { focus: vi.fn(), dispose: vi.fn() };
+		const dispose = vi.fn();
+		const handle: View3dHandle = { focus: vi.fn(), dispose };
 		const harness = createHarness({
 			overrides: {
 				loadEntry: async () => ({
@@ -336,7 +336,6 @@ describe('View3d stale async guard', () => {
 							resolveHandle = resolve;
 						});
 					},
-					recordLazyEntryEvaluation: () => undefined,
 				}),
 			},
 		});
@@ -347,13 +346,13 @@ describe('View3d stale async guard', () => {
 		resolveHandle(handle);
 		await opening;
 
-		expect(handle.dispose).toHaveBeenCalledTimes(1);
+		expect(dispose).toHaveBeenCalledTimes(1);
 	});
 });
 
 describe('openView3d canvas clamp', () => {
 	it('clamps container dimensions and devicePixelRatio to the caps', async () => {
-		const container = document.createElement('div');
+		const container = createDiv();
 		Object.defineProperty(container, 'clientWidth', { value: 100_000 });
 		Object.defineProperty(container, 'clientHeight', { value: 100_000 });
 		const originalRatio = window.devicePixelRatio;
