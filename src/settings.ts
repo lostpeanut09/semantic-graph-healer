@@ -217,13 +217,13 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 			{
 				type: 'page',
 				name: 'Profile',
-				desc: 'Choose a preset bundle. Manual edits are recorded as overrides on a custom profile.',
+				desc: 'Preset bundle; manual edits become custom-profile overrides.',
 				displayValue: () =>
 					(this.plugin.settings as PluginSettings | undefined)?.profile?.active ?? 'balanced',
 				items: [
 					{
 						name: 'Active profile',
-						desc: 'Named preset bundle applied atomically to the profiled controls. Choosing a preset applies it immediately.',
+						desc: 'Preset bundle applied to the profiled controls; choosing applies it now.',
 						control: {
 							type: 'dropdown',
 							key: 'profile-active',
@@ -240,7 +240,7 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 						// wizard; closing it never resets the completion flag (the opener's
 						// persistence seam is firstRun-gated in main).
 						name: 'Onboarding wizard',
-						desc: 'Re-open the first-run wizard to review optional dependencies, the active profile and the export folder. Re-opening never resets your completion state.',
+						desc: 'Re-open the first-run wizard (dependencies, profile, export folder). Completion state is kept.',
 						render: (setting) => {
 							setting.addButton((button) =>
 								button
@@ -262,7 +262,7 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 						// Diagnostics leaves stay schema-only with no live consumer this phase (pinned
 						// decision): a text row states that honestly instead of surfacing dead toggles.
 						name: 'Automatic diagnostics',
-						desc: 'Detection runs automatically when the dashboard opens, using the default score threshold. These values are managed automatically and have no separate controls.',
+						desc: 'Detection auto-runs on dashboard open with the default threshold; no separate controls.',
 					},
 				],
 			},
@@ -275,11 +275,11 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 						// REP-07: the permanent ignore list is synced settings, so the row only
 						// reports its size and clears it through the same merge-on-write path.
 						name: 'Ignored note pairs',
-						desc: 'Note pairs excluded from repair suggestions. Stored in data.json and synced across devices.',
+						desc: 'Pairs excluded from repair suggestions. Stored in synced data.json.',
 						render: (setting) => {
 							const pairs = (this.plugin.settings as PluginSettings | undefined)?.repair.ignoredPairs ?? [];
 							setting.setDesc(
-								`${pairs.length} of ${IGNORE_MAX_PAIRS} ignored. Note pairs excluded from repair suggestions; stored in data.json and synced.`,
+								`${pairs.length} of ${IGNORE_MAX_PAIRS} ignored; stored in synced data.json.`,
 							);
 							setting.addButton((button) =>
 								button
@@ -295,12 +295,12 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 						// REP-12: learned weights are synced settings, so the row only
 						// reports its size and resets through the same merge-on-write path.
 						name: 'Learned suggestion weights',
-						desc: 'Weights learned from accepted and ignored suggestions. Stored in data.json and synced across devices.',
+						desc: 'Weights from accepted/ignored suggestions. Stored in synced data.json.',
 						render: (setting) => {
 							const weights = (this.plugin.settings as PluginSettings | undefined)?.repair.learnedWeights ?? {};
 							const count = Object.keys(weights).length;
 							setting.setDesc(
-								`${count} learned weight${count === 1 ? '' : 's'} adjust suggestion ordering and the batch gate. Stored in data.json and synced.`,
+								`${count} learned weight${count === 1 ? '' : 's'} adjust ordering and the batch gate; stored in synced data.json.`,
 							);
 							setting.addButton((button) =>
 								button
@@ -316,7 +316,7 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 						// REP-09: the coverage threshold gates downward tag propagation at
 						// plan time; persisted through the merge-on-write patch path.
 						name: 'Tag propagation coverage threshold',
-						desc: 'Minimum share of a parent note’s children already carrying a tag before it propagates to the rest (0.8 default).',
+						desc: 'Minimum share of children already carrying a tag before it propagates (0.8 default).',
 						control: {
 							type: 'number',
 							key: 'repair-tag-threshold',
@@ -326,7 +326,7 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 						// REP-09: exclusions match TAG VALUES by substring (never the
 						// parent path/name); comma-separated, persisted the same way.
 						name: 'Tag propagation exclusions',
-						desc: 'Comma-separated tag substrings never propagated to children (moc, index, dashboard by default).',
+						desc: 'Comma-separated tag substrings never propagated (default: moc, index, dashboard).',
 						control: {
 							type: 'text',
 							key: 'repair-tag-exclusions',
@@ -382,7 +382,7 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 						// stripped from data.json on load and the row always renders. The live
 						// "Install X to enable Y" wording is the CapabilityMatrix.gate() Notice.
 						name: 'Optional dependencies',
-						desc: 'Datacore, Breadcrumbs, Smart Connections and ExcaliBrain extend diagnostics when installed. Missing dependencies never disable core features.',
+						desc: 'Datacore, Breadcrumbs, Smart Connections, ExcaliBrain: optional diagnostics extensions; core never requires them.',
 					},
 					{
 						// D-09 / 1.13.2: the declarative secret control renders no input in Obsidian 1.15.1,
@@ -390,7 +390,7 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 						// NAME (never the value): settings persist that name and SecretStorage owns the
 						// value. SettingDefinitionRender.render is @since 1.13.0.
 						name: 'AI provider key',
-						desc: 'Stored in your device keychain. The key name is saved in settings; the value never is.',
+						desc: 'Key name saved in settings; value stays in your device keychain.',
 						render: (setting) => {
 							const secret = new SecretComponent(this.app, setting.controlEl);
 							secret
@@ -411,7 +411,7 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 						// INF-11: the adaptive routing thresholds are user-tunable; 2000 / 500 / true are
 						// the locked defaults (04-CONTEXT.md) and the routing module reads the same values.
 						name: 'Worker threshold',
-						desc: 'Note count at or above which analysis runs in the worker',
+						desc: 'Notes at/above which analysis runs in the worker',
 						control: {
 							type: 'number',
 							key: 'worker-threshold',
@@ -419,7 +419,7 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 					},
 					{
 						name: 'Max batch size',
-						desc: 'Maximum notes per worker message during a pass',
+						desc: 'Max notes per worker message during a pass',
 						control: {
 							type: 'number',
 							key: 'max-batch-size',
@@ -427,7 +427,7 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 					},
 					{
 						name: 'Persist index',
-						desc: 'Keep the analysis index in this device’s IndexedDB across reloads',
+						desc: 'Keep the index in device IndexedDB across reloads',
 						control: {
 							type: 'toggle',
 							key: 'persist-index',
@@ -442,7 +442,7 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 				items: [
 					{
 						name: 'Export folder',
-						desc: 'Folder exports are written to. Leave empty for the default plugin folder.',
+						desc: 'Export folder; empty uses the default plugin folder.',
 						control: {
 							type: 'folder',
 							key: 'export-folder',
@@ -586,7 +586,7 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 				const dropped = before - next.repair.ignoredPairs.length;
 				// 07-CONTEXT: the oldest eviction is reported, never silent.
 				if (dropped > 0) {
-					new Notice(`Ignore list is full: dropped ${dropped} oldest pair(s)`);
+					new Notice(`Ignore list full: dropped ${dropped} pair(s)`);
 				}
 				patches.push({ section: 'repair', values: { ignoredPairs: next.repair.ignoredPairs } });
 				break;
