@@ -119,8 +119,51 @@ export function buildEdgeSegments(
 	positionOf: (key: string) => readonly [number, number, number] | undefined,
 	edgeColor: EdgeColorFn,
 ): EdgeBuffers {
-	void edges;
-	void positionOf;
-	void edgeColor;
-	return { positions: new Float32Array(0), colors: new Float32Array(0), count: 0 };
+	let count = 0;
+	for (const edge of edges) {
+		if (edgeEndpoints(edge, positionOf) !== undefined) count += 1;
+	}
+
+	const positions = new Float32Array(count * 6);
+	const colors = new Float32Array(count * 6);
+
+	let cursor = 0;
+	for (const edge of edges) {
+		const endpoints = edgeEndpoints(edge, positionOf);
+		if (endpoints === undefined) continue;
+
+		const base = cursor * 6;
+		const [source, target] = endpoints;
+		positions[base] = source[0];
+		positions[base + 1] = source[1];
+		positions[base + 2] = source[2];
+		positions[base + 3] = target[0];
+		positions[base + 4] = target[1];
+		positions[base + 5] = target[2];
+
+		const color = edgeColor(edge.kind, edge.confidence);
+		for (let vertex = 0; vertex < 2; vertex++) {
+			colors[base + vertex * 3] = color.r;
+			colors[base + vertex * 3 + 1] = color.g;
+			colors[base + vertex * 3 + 2] = color.b;
+		}
+
+		cursor += 1;
+	}
+
+	return { positions, colors, count: cursor };
+}
+
+/** Both endpoint positions of one edge, or undefined when either is unresolved or non-finite. */
+function edgeEndpoints(
+	edge: VisualEdge,
+	positionOf: (key: string) => readonly [number, number, number] | undefined,
+):
+	| readonly [readonly [number, number, number], readonly [number, number, number]]
+	| undefined {
+	const source = finitePosition(positionOf(edge.source));
+	if (source === undefined) return undefined;
+	const target = finitePosition(positionOf(edge.target ?? edge.linktext));
+	if (target === undefined) return undefined;
+	return [source, target];
 }
