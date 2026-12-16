@@ -351,6 +351,23 @@ describe('buildTribunalPrompt delimiter containment', () => {
 	});
 });
 
+describe('token accounting', () => {
+	it('logs per-request token counts when the vote stores a rationale', async () => {
+		const logs: string[] = [];
+		const reply: ChatReply = async () =>
+			okAi({ text: STABLE_JSON, model: 'm-p', promptTokens: 11, completionTokens: 7 });
+		const service = new TribunalService({
+			primary: stubPort('m-p', reply),
+			secondary: null,
+			log: (message) => logs.push(message),
+		});
+		await service.reasonAbout(makeFinding());
+		expect(logs.join('\n')).toContain('tokens');
+		expect(logs.join('\n')).toContain('11');
+		expect(logs.join('\n')).toContain('7');
+	});
+});
+
 describe('warmReport caching, dedup and bounds', () => {
 	it('a second warm pass over unchanged findings makes zero new chat requests', async () => {
 		const primary = stubPort('m-p', textReply(STABLE_JSON, 'm-p'));

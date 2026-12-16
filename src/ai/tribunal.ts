@@ -420,6 +420,13 @@ export class TribunalService {
 			}
 			const result = await runTribunal(this.deps, finding, contextText);
 			if (!result.attemptedPrimary && !result.attemptedSecondary) return null;
+			// Disclosure: per-request token counts are logged where the
+			// rationale is stored (never persisted, never currency-valued).
+			if (result.promptTokens + result.completionTokens > 0) {
+				this.deps.log?.(
+					`tribunal tokens prompt=${result.promptTokens} completion=${result.completionTokens}`,
+				);
+			}
 			this.storeRationale(finding, contextText, result.rationale);
 			return result.rationale;
 		} catch {

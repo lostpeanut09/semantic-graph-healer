@@ -45,10 +45,11 @@ describe('README.md compliance', () => {
 		expect(c).toContain('TEST_VAULT_PLUGIN_DIR');
 	});
 
-	it('states that AI features are deferred and presents no AI provider as a current exception', () => {
+	it('states the shipped AI posture accurately: opt-in routes named, no stale no-AI claim', () => {
 		if (!existsSync(readme)) expect.fail('README.md does not exist');
 		const c = readFileSync(readme, 'utf8');
-		expect(c).toMatch(/ships no AI features|AI features (are|will be) deferred/i);
-		expect(c).not.toMatch(/unless you explicitly configure/i);
+		expect(c).not.toMatch(/ships no AI features/i);
+		expect(c).toMatch(/AI and network use/);
+		expect(c).toMatch(/no provider configured/i);
 	});
 });

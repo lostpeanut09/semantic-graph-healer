@@ -532,7 +532,7 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 					},
 					{
 						name: 'System-1 endpoint',
-						desc: 'Local Jev-compatible API endpoint for System-1 decisions.',
+						desc: 'Jev-compatible API endpoint for System-1 decisions (any address you enter; locality is not enforced).',
 						control: {
 							type: 'text',
 							key: 'ai-system1-endpoint',
@@ -549,11 +549,11 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 					{
 						// Text-only egress disclosure: no control key means no settings write.
 						name: 'Network use',
-						desc: 'Prompts and bounded note excerpts go only to the endpoint you entered (Ollama, LocalAI, or OpenAI-compatible, localhost by default). Cloud endpoints receive the same only when you explicitly configure one. The in-plugin CDN route fetches the pinned transformers.js build only when enabled. System-1 calls go only to your configured local API. Nothing leaves this device when no provider is configured.',
+						desc: 'Prompts and bounded note excerpts go only to the endpoint you entered (Ollama, LocalAI, or OpenAI-compatible, localhost by default). Cloud endpoints receive the same only when you explicitly configure one. The in-plugin CDN route, only when enabled, fetches the pinned transformers.js build (SHA-256 verified before execution) from jsDelivr, its WebAssembly runtime from the same jsDelivr package, and model weights for the configured model id from the Hugging Face hub. System-1 calls go only to the endpoint you entered for System-1 (no locality is enforced). Nothing leaves this device when no provider is configured.',
 					},
 					{
 						name: 'Token counts',
-						desc: 'Token counts are recorded per request. No currency conversion is applied.',
+						desc: 'Tribunal token counts are logged per request. No currency conversion is applied.',
 					},
 				],
 			},
