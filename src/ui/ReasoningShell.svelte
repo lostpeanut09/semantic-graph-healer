@@ -5,9 +5,15 @@
 	interface Props {
 		finding: Finding | null;
 		rationale: TribunalRationale | null;
+		/** Force a fresh tribunal vote for the finding; button renders only with it. */
+		onReReason?: (findingId: string) => void | Promise<void>;
 	}
 
-	let { finding, rationale }: Props = $props();
+	let { finding, rationale, onReReason }: Props = $props();
+
+	function onRereasonClick(): void {
+		if (finding !== null) void onReReason?.(finding.id);
+	}
 
 	// Confidence is always percent text, never color-only.
 	function percent(value: number): string {
@@ -26,6 +32,9 @@
 		<p class="sgh-reasoning-unavailable">{REASONING_UNAVAILABLE}</p>
 	{:else}
 		<div class="sgh-reasoning-verdict">Verdict: {rationale.verdict}</div>
+		{#if finding !== null && onReReason !== undefined}
+			<button type="button" class="sgh-reasoning-rereason" onclick={onRereasonClick}>Re-reason</button>
+		{/if}
 		{#each rationale.models as entry, index (entry.model + '#' + String(index))}
 			<div class="sgh-reasoning-model-row">
 				<span class="sgh-reasoning-model">{entry.model}</span>

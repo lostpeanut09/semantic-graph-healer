@@ -11,6 +11,7 @@ import { mount, unmount } from 'svelte';
 import type { DetectionReport, Finding } from '../core/detection/types';
 import Dashboard from './Dashboard.svelte';
 import { DashboardStore } from './dashboardStore.svelte';
+import type { RationaleSupplier } from './graphDetail';
 
 /** The one view-type string consumed by both `registerView` and the open command. */
 export const DASHBOARD_VIEW_TYPE = 'sgh-dashboard';
@@ -30,6 +31,10 @@ export interface DashboardViewDeps {
 	 * so an export always writes the latest report or nothing (T-09-13).
 	 */
 	onExport?: (format: DashboardExportFormat, snapshot: DetectionReport | null) => void;
+	/** Tribunal rationale supplier for the reasoning tab (sync cache read). */
+	rationaleSupplier?: RationaleSupplier;
+	/** Forces a fresh tribunal vote for one finding from the reasoning tab. */
+	onReReason?: (findingId: string) => void | Promise<void>;
 }
 
 /** The dashboard leaf: one Svelte mount per open, disposed store per close. */
@@ -69,6 +74,10 @@ export class DashboardView extends ItemView {
 					onExport: (format: DashboardExportFormat) => {
 						this.deps.onExport?.(format, this.store?.report ?? null);
 					},
+					...(this.deps.rationaleSupplier === undefined
+						? {}
+						: { rationaleSupplier: this.deps.rationaleSupplier }),
+					...(this.deps.onReReason === undefined ? {} : { onReReason: this.deps.onReReason }),
 				},
 			});
 		} catch (error) {

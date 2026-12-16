@@ -10,6 +10,7 @@ import {
 	type TribunalRationale,
 } from '../../src/ui/graphDetail';
 import { OllamaAdapter } from '../../src/ai/ollamaAdapter';
+import { errAi, okAi, type AiProviderPort } from '../../src/ai/port';
 import { TribunalService } from '../../src/ai/tribunal';
 import { FakeTransport } from '../ai/fakeTransport';
 
@@ -70,10 +71,16 @@ afterEach(async () => {
 	await Promise.resolve();
 });
 
-function mountShell(finding: Finding, rationale: TribunalRationale | null): HTMLElement {
+function mountShell(
+	finding: Finding,
+	rationale: TribunalRationale | null,
+	onReReason?: (findingId: string) => void | Promise<void>,
+): HTMLElement {
 	const container = createDiv();
 	document.body.appendChild(container);
-	const component = mount(ReasoningShell, { target: container, props: { finding, rationale } });
+	const props: Record<string, unknown> = { finding, rationale };
+	if (onReReason !== undefined) props['onReReason'] = onReReason;
+	const component = mount(ReasoningShell, { target: container, props });
 	flushSync();
 	cleanups.push(() => {
 		void unmount(component);
@@ -85,6 +92,7 @@ function mountShell(finding: Finding, rationale: TribunalRationale | null): HTML
 function mountDashboard(
 	findings: readonly Finding[],
 	rationaleSupplier?: RationaleSupplier,
+	onReReason?: (findingId: string) => void | Promise<void>,
 ): HTMLElement {
 	const container = createDiv();
 	document.body.appendChild(container);
@@ -98,6 +106,7 @@ function mountDashboard(
 		viewportHeightOverride: 440,
 	};
 	if (rationaleSupplier !== undefined) props['rationaleSupplier'] = rationaleSupplier;
+	if (onReReason !== undefined) props['onReReason'] = onReReason;
 	const component = mount(Dashboard, { target: container, props });
 	flushSync();
 	cleanups.push(() => {
@@ -279,5 +288,104 @@ describe('reasoning shell', () => {
 		row?.querySelector<HTMLButtonElement>('.sgh-finding-reasoning')?.click();
 		flushSync();
 		expect(container.querySelector('.sgh-reasoning-shell')?.textContent).toContain(LOCKED);
+	});
+});
+
+/** Local stub chat port (zero network) whose reply text tests can swap. */
+function stubChatPort(modelId: string, getContent: () => string): AiProviderPort {
+	return {
+		modelId,
+		async capabilities() {
+			return { embed: false, chat: true, decide: false, models: [modelId] };
+		},
+		async embed() {
+			return errAi({ kind: 'unavailable', reason: 'stub port' });
+		},
+		async chat() {
+			return okAi({ text: getContent(), model: modelId });
+		},
+		async decide() {
+			return okAi(null);
+		},
+	};
+}
+
+describe('reasoning shell re-reason control', () => {
+	const supplied: TribunalRationale = {
+		verdict: 'STABLE',
+		models: [{ model: 'model-a', verdict: 'STABLE', rationale: 'Links look intact', confidence: 0.9 }],
+		consensus: 'SINGLE_VERIFIED',
+	};
+
+	it('renders no Re-reason button without the prop, and none without a rationale', () => {
+		const finding = makeFinding({ id: 'finding-btn' });
+		const withoutProp = mountShell(finding, supplied);
+		expect(withoutProp.querySelector('.sgh-reasoning-rereason')).toBeNull();
+
+		const spy = vi.fn<(findingId: string) => void>();
+		const withoutRationale = mountShell(finding, null, spy);
+		expect(withoutRationale.querySelector('.sgh-reasoning-rereason')).toBeNull();
+		expect(spy).not.toHaveBeenCalled();
+	});
+
+	it('renders a sentence-case Re-reason button with a rationale and invokes the spy once with the finding id', () => {
+		const finding = makeFinding({ id: 'finding-btn' });
+		const spy = vi.fn<(findingId: string) => void>();
+		const container = mountShell(finding, supplied, spy);
+		const button = container.querySelector<HTMLButtonElement>('.sgh-reasoning-rereason');
+		expect(button).not.toBeNull();
+		expect(button?.textContent?.trim()).toBe('Re-reason');
+		button?.click();
+		flushSync();
+		expect(spy).toHaveBeenCalledTimes(1);
+		expect(spy).toHaveBeenCalledWith('finding-btn');
+	});
+
+	it('refreshes the rendered rationale after the Dashboard tick re-reads the supplier', async () => {
+		const stable = '{"verdict":"STABLE","confidence":0.9,"rationale":"Links look intact"}';
+		const conflict = '{"verdict":"CONFLICT","confidence":0.6,"rationale":"Signals disagree"}';
+		let content = stable;
+		const service = new TribunalService({
+			primary: stubChatPort('model-p', () => content),
+			secondary: null,
+		});
+		const finding = makeFinding({ id: 'finding-refresh' });
+		await service.reasonAbout(finding);
+		expect(service.rationaleFor(finding.id)?.verdict).toBe('STABLE');
+
+		const onReReason = vi.fn(async (findingId: string): Promise<void> => {
+			const target = [finding].find((candidate) => candidate.id === findingId);
+			if (target !== undefined) await service.reasonAbout(target);
+		});
+		const container = mountDashboard(
+			[finding],
+			(findingId) => service.rationaleFor(findingId),
+			onReReason,
+		);
+		const row = Array.from(container.querySelectorAll<HTMLElement>('.sgh-finding-row')).find(
+			(el) => el.dataset.findingId === 'finding-refresh',
+		);
+		row?.querySelector<HTMLButtonElement>('.sgh-finding-reasoning')?.click();
+		flushSync();
+		expect(container.querySelector('.sgh-reasoning-shell')?.textContent).toContain('Links look intact');
+
+		content = conflict;
+		const button = container.querySelector<HTMLButtonElement>('.sgh-reasoning-rereason');
+		expect(button?.textContent?.trim()).toBe('Re-reason');
+		button?.click();
+		// Let the awaited callback replace the cache entry, then the Dashboard
+		// tick re-reads the supplier and the shell re-renders the fresh entry.
+		await vi.waitFor(() => {
+			expect(service.rationaleFor(finding.id)?.verdict).toBe('CONFLICT');
+		});
+		await vi.waitFor(() => {
+			flushSync();
+			const shell = container.querySelector('.sgh-reasoning-shell');
+			expect(shell?.textContent).toContain('CONFLICT');
+			expect(shell?.textContent).toContain('Signals disagree');
+			expect(shell?.textContent).not.toContain('Links look intact');
+		});
+		expect(onReReason).toHaveBeenCalledTimes(1);
+		expect(onReReason).toHaveBeenCalledWith('finding-refresh');
 	});
 });

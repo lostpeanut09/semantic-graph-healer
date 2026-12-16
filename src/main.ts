@@ -379,6 +379,10 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 				onExport: (format, snapshot) => {
 					void this.exportFromDashboard(format, snapshot);
 				},
+				// Reasoning tab: the tribunal's synchronous cache is the supplier,
+				// and Re-reason forces a fresh vote through reasonAbout.
+				rationaleSupplier: (findingId) => this.tribunalService?.rationaleFor(findingId) ?? null,
+				onReReason: (findingId) => this.reReasonFinding(findingId),
 			});
 		});
 		this.addCommand({
@@ -971,6 +975,28 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 				new Notice(message);
 			},
 		});
+	}
+
+	/**
+	 * A dashboard Re-reason click: resolves the finding in the last detection
+	 * report and forces a fresh tribunal vote through `reasonAbout` (which
+	 * always re-invokes both models and replaces the cached rationale the
+	 * reasoning view then re-reads). Advisory only - it annotates, never
+	 * writes. Failures are redacted-logged; the view never spins forever.
+	 */
+	private async reReasonFinding(findingId: string): Promise<void> {
+		const finding = this.detectionService
+			?.getLastReport()
+			?.findings.find((candidate) => candidate.id === findingId);
+		if (finding === undefined) {
+			this.logger.warn('re-reason: finding not in last report');
+			return;
+		}
+		try {
+			await this.tribunalService?.reasonAbout(finding);
+		} catch {
+			this.logger.warn('tribunal re-reason failed');
+		}
 	}
 
 	/**

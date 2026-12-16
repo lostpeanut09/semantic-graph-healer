@@ -36,6 +36,8 @@
 		 * null supplier this phase - no producer is invented here.
 		 */
 		rationaleSupplier?: RationaleSupplier;
+		/** Forces a fresh tribunal vote for one finding (Re-reason); absent hides the control. */
+		onReReason?: (findingId: string) => void | Promise<void>;
 	}
 
 	let {
@@ -46,6 +48,7 @@
 		onExport = () => undefined,
 		viewportHeightOverride,
 		rationaleSupplier = NULL_RATIONALE_SUPPLIER,
+		onReReason,
 	}: Props = $props();
 
 	// --- Dashboard tabs ------------------------------------------------------------------
@@ -88,9 +91,21 @@
 		buttons[nextIndex]?.focus();
 	}
 	let selectedFinding = $state<Finding | null>(null);
-	const selectedRationale = $derived(
-		selectedFinding === null ? null : rationaleSupplier(selectedFinding.id),
-	);
+	// Re-reason refresh: the tick is read inside the derived so incrementing it
+	// after the awaited callback re-reads the (replaced) supplier entry.
+	let rationaleTick = $state(0);
+	const selectedRationale = $derived.by(() => {
+		void rationaleTick;
+		return selectedFinding === null ? null : rationaleSupplier(selectedFinding.id);
+	});
+
+	async function onRereason(findingId: string): Promise<void> {
+		try {
+			await onReReason?.(findingId);
+		} finally {
+			rationaleTick += 1;
+		}
+	}
 
 	function onReasoning(finding: Finding): void {
 		selectedFinding = finding;
@@ -581,7 +596,11 @@
 		</div>
 	{:else}
 		<div role="tabpanel" id="sgh-panel-reasoning" aria-labelledby="sgh-tab-reasoning">
-			<ReasoningShell finding={selectedFinding} rationale={selectedRationale} />
+			<ReasoningShell
+				finding={selectedFinding}
+				rationale={selectedRationale}
+				onReReason={onReReason === undefined ? undefined : onRereason}
+			/>
 		</div>
 	{/if}
 	{#if popupNode !== null}
