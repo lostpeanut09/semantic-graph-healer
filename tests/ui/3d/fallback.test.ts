@@ -1,19 +1,37 @@
 /**
  * View robustness contract: WebGL absence, a throwing renderer constructor,
- * context loss and pop-out migration all end in a typed plain-text fallback -
- * never a crash - while the dashboard keeps working in the same app.
+ * context loss, pop-out migration and the text-only label overlay - never a
+ * crash - while the dashboard keeps working in the same app.
  */
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { App, WorkspaceLeaf } from 'obsidian';
 import { describe, expect, it, vi } from 'vitest';
+import type { TypedEdge } from '../../../src/model/graph';
 import { DashboardStore } from '../../../src/ui/dashboardStore.svelte';
 import { DashboardView } from '../../../src/ui/dashboardView';
+import { THREE_D_CONSTANTS, type ThreeDConstants } from '../../../src/ui/3d/constants';
 import { loadGraphData } from '../../../src/ui/3d/graphData';
+import { renderLabels } from '../../../src/ui/3d/labels';
 import { View3d } from '../../../src/ui/3d/view3d';
 import { openView3d, type View3dDeps } from '../../../src/ui/3d/view3dEntry';
 import { probeWebgl } from '../../../src/ui/3d/webglProbe';
 import { FakeRendererPort, fakeCanvas } from './fakes';
 
 const MockLeaf = WorkspaceLeaf as unknown as new (app: App) => WorkspaceLeaf;
+
+/** One typed edge with the boring fields defaulted. */
+function edge(source: string, target: string): TypedEdge {
+	return {
+		source,
+		target,
+		kind: 'explicit',
+		confidence: 0.5,
+		linktext: target,
+		provenance: 'body',
+		resolved: true,
+	};
+}
 
 /** One note, no edges: the smallest graph that mounts. */
 function oneNoteLoader() {
@@ -64,8 +82,15 @@ function entryDeps(overrides: Partial<View3dDeps> = {}): View3dDeps {
 	};
 }
 
+/** Options for the migration harness: a constants override and a graph fixture. */
+interface MigrationHarnessOptions {
+	constants?: ThreeDConstants;
+	files?: string[];
+	edges?: Record<string, TypedEdge[]>;
+}
+
 /** A mounted view whose canvas factory answers webgl2 first, then context-less. */
-function createMigrationHarness() {
+function createMigrationHarness(options: MigrationHarnessOptions = {}) {
 	const app = App.createConfigured__({ files: {} });
 	const leaf = new MockLeaf(app);
 	const raf = fakeRaf();
@@ -73,6 +98,12 @@ function createMigrationHarness() {
 	const renderers: FakeRendererPort[] = [];
 	let canvasCalls = 0;
 	const deps = entryDeps({
+		loadGraphData: () =>
+			loadGraphData({
+				files: () => options.files ?? ['a.md'],
+				edgesForPath: (path) => ({ ok: true, value: options.edges?.[path] ?? [] }),
+				chunk: { now: () => 0, yield: async () => undefined },
+			}),
 		createCanvas: (document) => {
 			documents.push(document);
 			canvasCalls += 1;
@@ -85,6 +116,7 @@ function createMigrationHarness() {
 		},
 		requestFrame: raf.request,
 		cancelFrame: raf.cancel,
+		...(options.constants === undefined ? {} : { constants: options.constants }),
 	});
 	return { view: new View3d(leaf, deps), deps, raf, documents, renderers };
 }
@@ -235,5 +267,104 @@ describe('window migration', () => {
 
 		expect(harness.documents).toHaveLength(calls);
 		expect(harness.view.contentEl.childElementCount).toBe(0);
+	});
+});
+
+describe('label overlay', () => {
+	it('renders a hostile note name as inert text: textContent round-trips, no img, no payload attribute', () => {
+		const container = createDiv();
+		const hostile = '<img src=x onerror=alert(1)>';
+		renderLabels(container, [{ path: 'evil.md', label: hostile }]);
+
+		const label = container.querySelector('.sgh-3d-label');
+		expect(label).not.toBeNull();
+		expect(label!.textContent).toBe(hostile);
+		expect(container.querySelector('img')).toBeNull();
+		expect(label!.querySelector('img')).toBeNull();
+		expect(label!.getAttribute('src')).toBeNull();
+		expect(label!.getAttribute('onerror')).toBeNull();
+		expect(label!.children).toHaveLength(0);
+	});
+
+	it('caps to the constants budget and keeps the caller canonical order', () => {
+		const entries = Array.from({ length: 5 }, (_, index) => ({
+			path: `n${index}.md`,
+			label: `n${index}`,
+		}));
+		const capped = createDiv();
+		renderLabels(capped, entries, 3);
+		expect([...capped.querySelectorAll('.sgh-3d-label')].map((el) => el.textContent)).toEqual([
+			'n0',
+			'n1',
+			'n2',
+		]);
+
+		const shipped = createDiv();
+		const many = Array.from(
+			{ length: THREE_D_CONSTANTS.labels.maxLabels + 10 },
+			(_, index) => ({ path: `p${index}`, label: `p${index}` }),
+		);
+		renderLabels(shipped, many);
+		expect(shipped.querySelectorAll('.sgh-3d-label')).toHaveLength(
+			THREE_D_CONSTANTS.labels.maxLabels,
+		);
+	});
+
+	it('removes a label whose node left the visible set and empties on dispose', () => {
+		const container = createDiv();
+		renderLabels(container, [
+			{ path: 'a.md', label: 'a' },
+			{ path: 'b.md', label: 'b' },
+		]);
+		expect(container.querySelectorAll('.sgh-3d-label')).toHaveLength(2);
+
+		const detach = renderLabels(container, [{ path: 'a.md', label: 'a' }]);
+		expect(container.querySelectorAll('.sgh-3d-label')).toHaveLength(1);
+		expect(container.querySelector('.sgh-3d-label')!.textContent).toBe('a');
+
+		detach();
+		expect(container.querySelectorAll('.sgh-3d-label')).toHaveLength(0);
+	});
+
+	it('never assigns markup in the label source', () => {
+		const source = readFileSync(join(process.cwd(), 'src/ui/3d/labels.ts'), 'utf8');
+		expect(source).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|@html/);
+	});
+});
+
+describe('labels in the mounted view', () => {
+	it('renders the visible notes highest-degree first with a code-unit tie-break', async () => {
+		const harness = createMigrationHarness({
+			files: ['a.md', 'b.md', 'c.md'],
+			edges: {
+				'a.md': [edge('a.md', 'b.md')],
+				'b.md': [edge('b.md', 'c.md'), edge('b.md', 'a.md')],
+			},
+		});
+		await harness.view.onOpen();
+		const labels = [...harness.view.contentEl.querySelectorAll('.sgh-3d-label')].map(
+			(el) => el.textContent,
+		);
+		// Degrees: b = 3 (in from a, out to c and a), a = 2, c = 1.
+		expect(labels).toEqual(['b.md', 'a.md', 'c.md']);
+		await harness.view.onClose();
+	});
+
+	it('renders zero labels at the reduced tier', async () => {
+		const constants: ThreeDConstants = {
+			...THREE_D_CONSTANTS,
+			lod: {
+				...THREE_D_CONSTANTS.lod,
+				fullMaxNodes: 1,
+				reducedMaxNodes: 100,
+				hysteresisRatio: 0,
+			},
+		};
+		const harness = createMigrationHarness({ constants, files: ['a.md', 'b.md', 'c.md'] });
+		await harness.view.onOpen();
+		const layer = harness.view.contentEl.querySelector('.sgh-3d-labels');
+		expect(layer).not.toBeNull();
+		expect(layer!.querySelectorAll('.sgh-3d-label')).toHaveLength(0);
+		await harness.view.onClose();
 	});
 });
