@@ -49,9 +49,6 @@ export interface LayoutState {
 }
 
 /** One Barnes-Hut force iteration over the preallocated state buffers. */
-export function layoutStep(_state: LayoutState): void {
-	// skeleton: the octree walk lands in the next commit
-}
 
 const LAYOUT = THREE_D_CONSTANTS.layout;
 
@@ -133,10 +130,270 @@ export function createLayoutState(view: GraphView, options: LayoutOptions = {}):
 	return {
 		view,
 		positions,
-		displacements: new Float32Array(n),
+		displacements: new Float32Array(3 * n),
 		alpha: resolved.alphaStart,
 		options: resolved,
 		octree: createOctreeScratch(n),
 		pairs: collectPairs(view, n),
 	};
+}
+
+/** Empty octree slot. A leaf stores its body index; an internal node stores {@link INTERNAL}. */
+const EMPTY = -1;
+const INTERNAL = -2;
+/** Deepest octree level: beyond it, near-coincident bodies share one aggregate leaf. */
+const MAX_DEPTH = 24;
+/** Squared-distance floor: a coincident pair becomes a finite, deterministic push. */
+const MIN_DISTANCE_SQ = 1e-12;
+/** Magnitude of the fallback push when two centers of mass coincide. */
+const FALLBACK_DIRECTION = 1e-3;
+
+/** Which of the eight octants of `node` holds the point (x, y, z). */
+function octantOf(o: OctreeScratch, node: number, x: number, y: number, z: number): number {
+	const octantX = x >= o.center[node * 3]! ? 1 : 0;
+	const octantY = y >= o.center[node * 3 + 1]! ? 2 : 0;
+	const octantZ = z >= o.center[node * 3 + 2]! ? 4 : 0;
+	return octantX | octantY | octantZ;
+}
+
+/** Initializes one child cell of `parent` in octant `octant`. */
+function initNode(o: OctreeScratch, node: number, parent: number, octant: number): void {
+	const half = o.half[parent]! / 2;
+	o.half[node] = half;
+	o.center[node * 3] = o.center[parent * 3]! + (octant & 1 ? half : -half);
+	o.center[node * 3 + 1] = o.center[parent * 3 + 1]! + (octant & 2 ? half : -half);
+	o.center[node * 3 + 2] = o.center[parent * 3 + 2]! + (octant & 4 ? half : -half);
+}
+
+/**
+ * Rebuilds the Barnes-Hut octree in the preallocated pool: one root cell over
+ * the bounding cube of the positions, then every body inserted along its
+ * octant path. Mass and center-of-mass sums accumulate during insertion and are
+ * divided once at the end. A leaf that cannot split (max depth or pool bound)
+ * stays an aggregate: its mass and center of mass still drive repulsion, so no
+ * body is ever lost (T-11-04).
+ */
+function buildOctree(state: LayoutState): void {
+	const { positions, octree: o } = state;
+	const n = state.view.sortedNotes.length;
+
+	o.mass.fill(0);
+	o.com.fill(0);
+	o.body.fill(EMPTY);
+	o.child.fill(-1);
+	if (n === 0) return;
+
+	let minX = Infinity;
+	let minY = Infinity;
+	let minZ = Infinity;
+	let maxX = -Infinity;
+	let maxY = -Infinity;
+	let maxZ = -Infinity;
+	for (let i = 0; i < n; i++) {
+		const x = positions[i * 3]!;
+		const y = positions[i * 3 + 1]!;
+		const z = positions[i * 3 + 2]!;
+		if (x < minX) minX = x;
+		if (y < minY) minY = y;
+		if (z < minZ) minZ = z;
+		if (x > maxX) maxX = x;
+		if (y > maxY) maxY = y;
+		if (z > maxZ) maxZ = z;
+	}
+	const extent = Math.max(maxX - minX, maxY - minY, maxZ - minZ) / 2;
+	o.center[0] = (minX + maxX) / 2;
+	o.center[1] = (minY + maxY) / 2;
+	o.center[2] = (minZ + maxZ) / 2;
+	o.half[0] = extent > 0 ? extent : 1;
+
+	let next = 1;
+	for (let i = 0; i < n; i++) {
+		const x = positions[i * 3]!;
+		const y = positions[i * 3 + 1]!;
+		const z = positions[i * 3 + 2]!;
+		let node = 0;
+		let depth = 0;
+		for (;;) {
+			o.mass[node] = o.mass[node]! + 1;
+			o.com[node * 3] = o.com[node * 3]! + x;
+			o.com[node * 3 + 1] = o.com[node * 3 + 1]! + y;
+			o.com[node * 3 + 2] = o.com[node * 3 + 2]! + z;
+
+			const body = o.body[node]!;
+			if (body === EMPTY) {
+				o.body[node] = i;
+				break;
+			}
+			if (body >= 0) {
+				// Two bodies need room to split: one child for the resident, one for i.
+				if (depth >= MAX_DEPTH || next + 2 > o.capacity) break;
+				o.body[node] = INTERNAL;
+				const octant = octantOf(o, node, positions[body * 3]!, positions[body * 3 + 1]!, positions[body * 3 + 2]!);
+				const child = next++;
+				initNode(o, child, node, octant);
+				o.child[node * 8 + octant] = child;
+				o.mass[child] = 1;
+				o.com[child * 3] = positions[body * 3]!;
+				o.com[child * 3 + 1] = positions[body * 3 + 1]!;
+				o.com[child * 3 + 2] = positions[body * 3 + 2]!;
+				o.body[child] = body;
+			}
+
+			const octant = octantOf(o, node, x, y, z);
+			let child = o.child[node * 8 + octant]!;
+			if (child === EMPTY) {
+				if (next >= o.capacity) break;
+				child = next++;
+				initNode(o, child, node, octant);
+				o.child[node * 8 + octant] = child;
+			}
+			node = child;
+			depth++;
+		}
+	}
+
+	for (let node = 0; node < next; node++) {
+		const mass = o.mass[node]!;
+		if (mass === 0) continue;
+		o.com[node * 3] = o.com[node * 3]! / mass;
+		o.com[node * 3 + 1] = o.com[node * 3 + 1]! / mass;
+		o.com[node * 3 + 2] = o.com[node * 3 + 2]! / mass;
+	}
+}
+
+/**
+ * Accumulates Barnes-Hut repulsion into the displacement buffer: walk the tree
+ * per body, open a cell only while `size / distance > theta`, and otherwise
+ * treat it as one point mass at its center of mass. A coincident center gets a
+ * deterministic index-derived direction instead of dividing by zero.
+ */
+function applyRepulsion(state: LayoutState): void {
+	const { positions, displacements, octree: o, options } = state;
+	const n = state.view.sortedNotes.length;
+	const theta2 = options.theta * options.theta;
+	const repulsion = options.repulsion;
+	const stack = o.stack;
+
+	for (let i = 0; i < n; i++) {
+		const px = positions[i * 3]!;
+		const py = positions[i * 3 + 1]!;
+		const pz = positions[i * 3 + 2]!;
+		let dx = 0;
+		let dy = 0;
+		let dz = 0;
+		let top = 0;
+		stack[top++] = 0;
+		while (top > 0) {
+			const node = stack[--top]!;
+			const mass = o.mass[node]!;
+			if (mass === 0) continue;
+			const body = o.body[node]!;
+			if (mass === 1 && body === i) continue;
+
+			let bx = o.com[node * 3]! - px;
+			let by = o.com[node * 3 + 1]! - py;
+			let bz = o.com[node * 3 + 2]! - pz;
+			let distanceSq = bx * bx + by * by + bz * bz;
+			const size = 2 * o.half[node]!;
+
+			if (body === INTERNAL && size * size > theta2 * distanceSq) {
+				for (let octant = 0; octant < 8; octant++) {
+					const child = o.child[node * 8 + octant]!;
+					if (child !== EMPTY) stack[top++] = child;
+				}
+				continue;
+			}
+
+			if (distanceSq < MIN_DISTANCE_SQ) {
+				bx = ((i % 3) - 1) * FALLBACK_DIRECTION;
+				by = ((Math.floor(i / 3) % 3) - 1) * FALLBACK_DIRECTION;
+				bz = ((Math.floor(i / 9) % 3) - 1) * FALLBACK_DIRECTION;
+				if (bx === 0 && by === 0 && bz === 0) bx = FALLBACK_DIRECTION;
+				distanceSq = bx * bx + by * by + bz * bz;
+			}
+
+			const force = (repulsion * mass) / distanceSq;
+			dx -= bx * force;
+			dy -= by * force;
+			dz -= bz * force;
+		}
+		displacements[i * 3] = displacements[i * 3]! + dx;
+		displacements[i * 3 + 1] = displacements[i * 3 + 1]! + dy;
+		displacements[i * 3 + 2] = displacements[i * 3 + 2]! + dz;
+	}
+}
+
+/**
+ * Accumulates spring attraction over the unique undirected pairs. With a spring
+ * term proportional to distance the per-axis delta is simply `attraction` times
+ * the endpoint difference, applied with opposite signs to the two endpoints.
+ */
+function applyAttraction(state: LayoutState): void {
+	const { positions, displacements, pairs, options } = state;
+	const attraction = options.attraction;
+	for (let pair = 0; pair < pairs.length; pair += 2) {
+		const a = pairs[pair]!;
+		const b = pairs[pair + 1]!;
+		const dx = positions[b * 3]! - positions[a * 3]!;
+		const dy = positions[b * 3 + 1]! - positions[a * 3 + 1]!;
+		const dz = positions[b * 3 + 2]! - positions[a * 3 + 2]!;
+		if (dx * dx + dy * dy + dz * dz < MIN_DISTANCE_SQ) continue;
+		displacements[a * 3] = displacements[a * 3]! + attraction * dx;
+		displacements[a * 3 + 1] = displacements[a * 3 + 1]! + attraction * dy;
+		displacements[a * 3 + 2] = displacements[a * 3 + 2]! + attraction * dz;
+		displacements[b * 3] = displacements[b * 3]! - attraction * dx;
+		displacements[b * 3 + 1] = displacements[b * 3 + 1]! - attraction * dy;
+		displacements[b * 3 + 2] = displacements[b * 3 + 2]! - attraction * dz;
+	}
+}
+
+/**
+ * Applies the cooled, clamped displacement to every position: scale by alpha,
+ * cap the vector magnitude at maxDisplacement (a non-finite sum moves nothing),
+ * then add.
+ */
+function applyDisplacements(state: LayoutState): void {
+	const { positions, displacements, options } = state;
+	const n = state.view.sortedNotes.length;
+	const alpha = state.alpha;
+	const max = options.maxDisplacement;
+	const maxSq = max * max;
+	for (let i = 0; i < n; i++) {
+		let dx = displacements[i * 3]! * alpha;
+		let dy = displacements[i * 3 + 1]! * alpha;
+		let dz = displacements[i * 3 + 2]! * alpha;
+		const magnitudeSq = dx * dx + dy * dy + dz * dz;
+		if (!Number.isFinite(magnitudeSq)) {
+			dx = 0;
+			dy = 0;
+			dz = 0;
+		} else if (magnitudeSq > maxSq) {
+			const scale = max / Math.sqrt(magnitudeSq);
+			dx *= scale;
+			dy *= scale;
+			dz *= scale;
+		}
+		positions[i * 3] = positions[i * 3]! + dx;
+		positions[i * 3 + 1] = positions[i * 3 + 1]! + dy;
+		positions[i * 3 + 2] = positions[i * 3 + 2]! + dz;
+	}
+}
+
+/**
+ * One iteration: zero the displacements, rebuild the octree, accumulate
+ * repulsion and attraction, apply the cooled clamp, then decay alpha. Below
+ * alphaMin the layout is idle - displacements stay exactly zero and positions
+ * do not move - so a driver can keep calling it without any drift.
+ */
+export function layoutStep(state: LayoutState): void {
+	const { displacements, options } = state;
+	displacements.fill(0);
+	if (state.alpha < options.alphaMin) return;
+
+	buildOctree(state);
+	applyRepulsion(state);
+	applyAttraction(state);
+	applyDisplacements(state);
+
+	state.alpha *= 1 - options.alphaDecay;
 }
