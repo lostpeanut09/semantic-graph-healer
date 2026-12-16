@@ -45,6 +45,11 @@ import { collectGhosts, placeGhosts } from './ghosts';
 import { recordLazyEntryEvaluation } from './lazyState';
 import { createLayoutState, runLayout, type LayoutOptions } from './layout3d';
 import { aggregateByCommunity, planLod, sampleEdges, type LodTier } from './lod';
+import {
+	attachOrbit,
+	cameraPosition,
+	type OrbitState,
+} from './orbitControls';
 import { defaultEdgeColor, rankCommunities } from './palette';
 import type { RendererFactory, RendererPort } from './rendererPort';
 import { createThreeRenderer } from './threeRenderer';
@@ -219,6 +224,8 @@ async function mountView3d(
 	const materials: Material[] = [];
 	let rafId: number | null = null;
 	let disposed = false;
+	/** Removes the orbit listeners; null until the camera exists. */
+	let detachOrbit: (() => void) | null = null;
 
 	// Context loss after a successful mount: tear everything down through the
 	// same idempotent path, then leave the typed fallback in the container.
@@ -233,6 +240,8 @@ async function mountView3d(
 		disposed = true;
 		// The listener goes first: forceContextLoss below can re-dispatch the event.
 		canvas.removeEventListener('webglcontextlost', onContextLost);
+		detachOrbit?.();
+		detachOrbit = null;
 		if (rafId !== null) {
 			cancelFrame(rafId);
 			rafId = null;
@@ -391,12 +400,34 @@ async function mountView3d(
 		const focusTarget = new Vector3(0, 0, 0);
 		camera.lookAt(focusTarget);
 
+		// The orbit state starts exactly at the camera's initial position
+		// (azimuth 0, polar PI/2, the configured distance) and is the single
+		// source the camera position is recomputed from after any interaction.
+		let orbit: OrbitState = {
+			azimuth: 0,
+			polar: Math.PI / 2,
+			distance: constants.camera.initialDistance,
+			target: [0, 0, 0],
+		};
+		const applyOrbitState = (next: OrbitState): void => {
+			orbit = next;
+			const position = cameraPosition(next);
+			camera.position.set(position[0], position[1], position[2]);
+			camera.lookAt(new Vector3(next.target[0], next.target[1], next.target[2]));
+		};
+		// attachOrbit holds its own copy of the state, so focus re-attaches with
+		// the new target instead of letting the next event rotate the old one.
+		detachOrbit = attachOrbit(canvas, orbit, applyOrbitState, constants.camera);
+
 		// Total focus: undefined is a no-op, an unknown path is ignored.
 		const focus = (path?: string): void => {
 			if (path === undefined) return;
 			const position = positionOf(path);
 			if (position === undefined) return;
 			focusTarget.set(position[0], position[1], position[2]);
+			orbit = { ...orbit, target: [position[0], position[1], position[2]] };
+			detachOrbit?.();
+			detachOrbit = attachOrbit(canvas, orbit, applyOrbitState, constants.camera);
 			camera.lookAt(focusTarget);
 		};
 		focus(deps.focusPath?.());

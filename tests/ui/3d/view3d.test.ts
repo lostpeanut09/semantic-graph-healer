@@ -545,13 +545,14 @@ describe('orbit controls', () => {
 	});
 
 	it('is deterministic and ignores non-finite input', () => {
-		const once = applyOrbit(base, { type: 'drag', dx: 5, dy: 7 }, limits);
-		const twice = applyOrbit(
-			applyOrbit(base, { type: 'drag', dx: 2, dy: 3 }, limits),
+		const sequence = [
+			{ type: 'drag', dx: 2, dy: 3 },
+			{ type: 'wheel', delta: 5 },
+			{ type: 'pan', dx: 1, dy: -2 },
 			{ type: 'drag', dx: 3, dy: 4 },
-			limits,
-		);
-		expect(twice).toEqual(once);
+		] as const;
+		const run = () => sequence.reduce((state, input) => applyOrbit(state, input, limits), base);
+		expect(run()).toEqual(run());
 		expect(applyOrbit(base, { type: 'drag', dx: Number.NaN, dy: 1 }, limits)).toBe(base);
 		expect(applyOrbit(base, { type: 'wheel', delta: Number.POSITIVE_INFINITY }, limits)).toBe(
 			base,
