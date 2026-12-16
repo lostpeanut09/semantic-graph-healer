@@ -89,6 +89,8 @@ declare module 'three' {
 	export class BufferAttribute {
 		constructor(array: ArrayLike<number>, itemSize: number, normalized?: boolean);
 		needsUpdate: boolean;
+		readonly array: Float32Array;
+		readonly count: number;
 	}
 
 	export class Float32BufferAttribute extends BufferAttribute {
@@ -97,6 +99,7 @@ declare module 'three' {
 
 	export class BufferGeometry {
 		setAttribute(name: string, attribute: BufferAttribute): this;
+		getAttribute(name: string): BufferAttribute;
 		dispose(): void;
 	}
 

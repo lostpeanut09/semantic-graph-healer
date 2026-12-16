@@ -17,8 +17,10 @@ import { describe, expect, it, vi } from 'vitest';
 import type { TopologicalMetricRecord } from '../../../src/core/detection/types';
 import type { Result } from '../../../src/model/errors';
 import type { TypedEdge } from '../../../src/model/graph';
-import { THREE_D_CONSTANTS, type ThreeDConstants } from '../../../src/ui/3d/constants';
+import { THREE_D_CONSTANTS, type LodConstants, type ThreeDConstants } from '../../../src/ui/3d/constants';
 import { loadGraphData, type LoadedGraph } from '../../../src/ui/3d/graphData';
+import { planLod } from '../../../src/ui/3d/lod';
+import { defaultEdgeColor } from '../../../src/ui/3d/palette';
 import { View3d } from '../../../src/ui/3d/view3d';
 import {
 	openView3d,
@@ -48,6 +50,16 @@ function edge(source: string, target: string | null, overrides: Partial<TypedEdg
 /** A metadata port over a fixed edge map. */
 function metadataSource(edgesByPath: Record<string, TypedEdge[]>) {
 	return (path: string): Result<TypedEdge[]> => ({ ok: true, value: edgesByPath[path] ?? [] });
+}
+
+/** One metric record with the boring fields defaulted. */
+function metric(path: string, community: number | null): TopologicalMetricRecord {
+	return { path, inDegree: 0, outDegree: 0, degree: 0, community };
+}
+
+/** The shipped constants with one LOD field overridden. */
+function withLod(lod: Partial<LodConstants>): ThreeDConstants {
+	return { ...THREE_D_CONSTANTS, lod: { ...THREE_D_CONSTANTS.lod, ...lod } };
 }
 
 /** A real chunked loader over a fixed note/edge fixture. */
@@ -374,5 +386,86 @@ describe('openView3d canvas clamp', () => {
 				value: originalRatio,
 			});
 		}
+	});
+});
+
+describe('LOD consumption', () => {
+	it('mounts the aggregated tier when the plan says aggregate', async () => {
+		const constants = withLod({
+			fullMaxNodes: 2,
+			reducedMaxNodes: 3,
+			hysteresisRatio: 0,
+		});
+		const metrics = [
+			metric('a.md', 1),
+			metric('b.md', 1),
+			metric('c.md', 2),
+			metric('d.md', 2),
+			metric('e.md', null),
+		];
+		const harness = createHarness({
+			constants,
+			metrics,
+			files: ['a.md', 'b.md', 'c.md', 'd.md', 'e.md'],
+			edges: {
+				'a.md': [edge('a.md', 'b.md'), edge('a.md', 'c.md')],
+				'c.md': [edge('c.md', 'e.md')],
+			},
+		});
+
+		await harness.view.onOpen();
+
+		const scene = harness.renderers[0]!.renders[0]!.scene;
+		const nodes = findBySceneName(scene, 'nodes') as InstancedMesh;
+		// Five notes collapse to three community buckets: 1, 2 and the null bucket.
+		expect(nodes.count).toBe(3);
+		const plan = planLod({ nodeCount: 5, edgeCount: 3 }, null, constants.lod);
+		expect(plan.aggregate).toBe(true);
+		expect(nodes.count).toBeLessThanOrEqual(plan.nodeLimit);
+		const edges = findBySceneName(scene, 'edges') as LineSegments;
+		const positions = edges.geometry.getAttribute('position').array;
+		expect(positions.length / 6).toBeLessThanOrEqual(plan.edgeLimit);
+	});
+
+	it('samples edges to the plan limit by priority in the reduced tier', async () => {
+		const constants = withLod({
+			fullMaxNodes: 4,
+			reducedMaxNodes: 100,
+			hysteresisRatio: 0,
+			maxVisibleEdges: 2,
+		});
+		const harness = createHarness({
+			constants,
+			files: ['a.md', 'b.md', 'c.md', 'd.md', 'e.md'],
+			edges: {
+				'a.md': [
+					edge('a.md', 'b.md', { kind: 'semantic', confidence: 0.5 }),
+					edge('a.md', 'c.md', { kind: 'explicit', confidence: 0.3 }),
+					edge('a.md', 'd.md', { kind: 'ai_generated', confidence: 0.9 }),
+					edge('a.md', 'e.md', { kind: 'inferred', confidence: 0.7 }),
+					edge('a.md', 'b.md', { kind: 'explicit', confidence: 0.8 }),
+				],
+			},
+		});
+
+		await harness.view.onOpen();
+
+		const scene = harness.renderers[0]!.renders[0]!.scene;
+		const edges = findBySceneName(scene, 'edges') as LineSegments;
+		const positions = edges.geometry.getAttribute('position').array;
+		const colors = edges.geometry.getAttribute('color').array;
+		// Exactly two edges (four vertices) survive the cap.
+		expect(positions.length).toBe(12);
+
+		// The two highest-priority edges are the explicit ones, confidence first.
+		const expected = [defaultEdgeColor('explicit', 0.8), defaultEdgeColor('explicit', 0.3)];
+		expected.forEach((rgb, edgeIndex) => {
+			for (let vertex = 0; vertex < 2; vertex++) {
+				const base = (edgeIndex * 2 + vertex) * 3;
+				expect(`${colors[base]!},${colors[base + 1]!},${colors[base + 2]!}`).toBe(
+					`${Math.fround(rgb.r)},${Math.fround(rgb.g)},${Math.fround(rgb.b)}`,
+				);
+			}
+		});
 	});
 });

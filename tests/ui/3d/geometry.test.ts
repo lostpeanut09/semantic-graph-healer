@@ -2,13 +2,17 @@ import { describe, expect, it } from 'vitest';
 import type { EdgeKind } from '../../../src/model/graph';
 import { THREE_D_CONSTANTS } from '../../../src/ui/3d/constants';
 import {
+	aggregatesToVisualNodes,
+	buildAggregateEdgeSegments,
 	buildEdgeSegments,
 	buildNodeInstances,
+	communityCentroids,
 	type EdgeBuffers,
 	type NodeBuffers,
 	type VisualEdge,
 	type VisualNode,
 } from '../../../src/ui/3d/geometry';
+import type { AggregateEdge, AggregateNode } from '../../../src/ui/3d/lod';
 import { communityColor, ghostColor, type EdgeColorFn } from '../../../src/ui/3d/palette';
 
 const GEOMETRY = THREE_D_CONSTANTS.geometry;
@@ -247,5 +251,137 @@ describe('buildEdgeSegments', () => {
 
 		expect(vertexAt(reversed, 0)).toBe(vertexAt(forward, 2));
 		expect(vertexAt(reversed, 2)).toBe(vertexAt(forward, 0));
+	});
+});
+
+describe('communityCentroids', () => {
+	const POSITIONS: Record<string, readonly [number, number, number]> = {
+		'a.md': [0, 0, 0],
+		'b.md': [2, 0, 0],
+		'c.md': [1, 1, 1],
+	};
+	const positionOf = (path: string): readonly [number, number, number] | undefined => POSITIONS[path];
+
+	it('returns the mean position per community, with one shared bucket for null', () => {
+		const communities = new Map<string, number | null>([
+			['a.md', 1],
+			['b.md', 1],
+			['c.md', null],
+		]);
+
+		const centroids = communityCentroids(['a.md', 'b.md', 'c.md'], communities, positionOf);
+
+		expect(centroids.get(1)).toEqual([1, 0, 0]);
+		expect(centroids.get(null)).toEqual([1, 1, 1]);
+	});
+
+	it('omits a community whose members all lack positions', () => {
+		const communities = new Map<string, number | null>([
+			['missing.md', 2],
+			['a.md', 1],
+		]);
+
+		const centroids = communityCentroids(['missing.md', 'a.md'], communities, positionOf);
+
+		expect(centroids.has(2)).toBe(false);
+		expect(centroids.get(1)).toEqual([0, 0, 0]);
+	});
+
+	it('is deterministic: the same input yields the same buckets', () => {
+		const communities = new Map<string, number | null>([
+			['a.md', 1],
+			['b.md', 1],
+			['c.md', null],
+		]);
+
+		const first = [...communityCentroids(['a.md', 'b.md', 'c.md'], communities, positionOf)];
+		const second = [...communityCentroids(['a.md', 'b.md', 'c.md'], communities, positionOf)];
+
+		expect(first).toEqual(second);
+	});
+});
+
+describe('aggregatesToVisualNodes', () => {
+	const aggregates: AggregateNode[] = [
+		{ key: 'community:1', community: 1, memberCount: 3 },
+		{ key: 'unassigned', community: null, memberCount: 1 },
+		{ key: 'community:9', community: 9, memberCount: 2 },
+	];
+	const centroids = new Map<number | null, readonly [number, number, number]>([
+		[1, [1, 2, 3]],
+		[null, [0, 0, 0]],
+	]);
+
+	it('maps each aggregate to a visual node at its community centroid and skips a missing centroid', () => {
+		const nodes = aggregatesToVisualNodes(aggregates, centroids);
+
+		expect(nodes).toHaveLength(2);
+		expect(nodes[0]).toEqual({
+			path: 'community:1',
+			position: [1, 2, 3],
+			degree: 3,
+			community: 1,
+		});
+		expect(nodes[1]).toEqual({
+			path: 'unassigned',
+			position: [0, 0, 0],
+			degree: 1,
+			community: null,
+		});
+	});
+
+	it('returns an empty list when no aggregate has a centroid', () => {
+		expect(aggregatesToVisualNodes(aggregates, new Map())).toEqual([]);
+	});
+});
+
+describe('buildAggregateEdgeSegments', () => {
+	const POSITIONS = new Map<string, readonly [number, number, number]>([
+		['community:1', [0, 0, 0]],
+		['community:2', [3, 0, 0]],
+	]);
+	const positionOf = (key: string): readonly [number, number, number] | undefined =>
+		POSITIONS.get(key);
+	const COLOR = { r: 0.5, g: 0.25, b: 0.125 };
+
+	function vertexAt(buffers: EdgeBuffers, index: number): string {
+		const base = index * 3;
+		return `${buffers.positions[base]!},${buffers.positions[base + 1]!},${buffers.positions[base + 2]!}`;
+	}
+
+	it('emits one segment per aggregated edge with both vertices in the neutral color, skipping missing endpoints', () => {
+		const buffers = buildAggregateEdgeSegments(
+			[
+				{ source: 'community:1', target: 'community:2', weight: 2 },
+				{ source: 'community:1', target: 'community:9', weight: 1 },
+			],
+			positionOf,
+			COLOR,
+		);
+
+		expect(buffers.count).toBe(1);
+		expect(buffers.positions.length).toBe(6);
+		expect(buffers.colors.length).toBe(6);
+		expect(vertexAt(buffers, 0)).toBe('0,0,0');
+		expect(vertexAt(buffers, 1)).toBe('3,0,0');
+		const expected = `${Math.fround(COLOR.r)},${Math.fround(COLOR.g)},${Math.fround(COLOR.b)}`;
+		for (let index = 0; index < 2; index++) {
+			const base = index * 3;
+			expect(
+				`${buffers.colors[base]!},${buffers.colors[base + 1]!},${buffers.colors[base + 2]!}`,
+			).toBe(expected);
+		}
+	});
+
+	it('returns empty exact-sized buffers when nothing can be drawn', () => {
+		const buffers = buildAggregateEdgeSegments(
+			[{ source: 'community:1', target: 'community:2', weight: 1 }],
+			() => undefined,
+			COLOR,
+		);
+
+		expect(buffers.count).toBe(0);
+		expect(buffers.positions.length).toBe(0);
+		expect(buffers.colors.length).toBe(0);
 	});
 });

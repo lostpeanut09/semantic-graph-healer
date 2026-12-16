@@ -8,7 +8,8 @@
  */
 import type { EdgeKind } from '../../model/graph';
 import { THREE_D_CONSTANTS, type GeometryConstants } from './constants';
-import { communityColor, ghostColor, type EdgeColorFn } from './palette';
+import type { AggregateEdge, AggregateNode } from './lod';
+import { communityColor, ghostColor, type EdgeColorFn, type Rgb } from './palette';
 
 /** One node as the buffers see it: a path, an optional placed position and its visual weight. */
 export interface VisualNode {
@@ -166,4 +167,30 @@ function edgeEndpoints(
 	const target = finitePosition(positionOf(edge.target ?? edge.linktext));
 	if (target === undefined) return undefined;
 	return [source, target];
+}
+
+/** Mean position per community bucket; a bucket whose members all lack positions is absent. */
+export function communityCentroids(
+	_paths: readonly string[],
+	_communityByPath: ReadonlyMap<string, number | null>,
+	_positionOf: (path: string) => readonly [number, number, number] | undefined,
+): ReadonlyMap<number | null, readonly [number, number, number]> {
+	return new Map();
+}
+
+/** Community buckets as renderable nodes; an aggregate with no centroid is skipped. */
+export function aggregatesToVisualNodes(
+	_aggregates: readonly AggregateNode[],
+	_centroids: ReadonlyMap<number | null, readonly [number, number, number]>,
+): VisualNode[] {
+	return [];
+}
+
+/** One segment per aggregated edge, both vertices in the neutral aggregate color. */
+export function buildAggregateEdgeSegments(
+	_edges: readonly AggregateEdge[],
+	_positionOf: (key: string) => readonly [number, number, number] | undefined,
+	_color: Rgb,
+): EdgeBuffers {
+	return { positions: new Float32Array(0), colors: new Float32Array(0), count: 0 };
 }
