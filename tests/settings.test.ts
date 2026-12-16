@@ -293,6 +293,17 @@ describe('control persistence (WR-06, WR-07)', () => {
 		expect(rebuild).toHaveBeenCalledTimes(1);
 	});
 
+	it('bounds persisted AI timeout leaves into the pinned budget range at parse', () => {
+		const parsed = parseJsonSafe(
+			{ ai: { primaryTimeoutMs: 1_000_000_000, validatorTimeoutMs: 1_000_000_000, system1TimeoutMs: -5 } },
+			settingsSchema,
+			DEFAULT_SETTINGS,
+		);
+		expect(parsed.ai.primaryTimeoutMs).toBe(60000);
+		expect(parsed.ai.validatorTimeoutMs).toBe(60000);
+		expect(parsed.ai.system1TimeoutMs).toBe(3000);
+	});
+
 	it('does not rewrite data.json for an unhandled control key', async () => {
 		const { plugin, tab } = makeTab({ ai: {}, diagnostics: {}, thresholds: {} });
 		const save = vi.spyOn(plugin, 'saveData');
@@ -1175,7 +1186,7 @@ describe('settings persistence proofs (round-trip, secret values, preset invaria
 		await first.tab.setControlValue('ai-strict-output-filter', false);
 		await first.tab.setControlValue('ai-system1-enabled', true);
 		await first.tab.setControlValue('ai-system1-endpoint', 'http://reload-system1:8888');
-		await first.tab.setControlValue('ai-system1-timeout', 60606);
+		await first.tab.setControlValue('ai-system1-timeout', 59606);
 		// Reload from the fake store exactly as a restart would: parse the persisted payload.
 		const second = makeTab(structuredClone(first.plugin.data__));
 		const ai = (second.plugin.settings as PluginSettings).ai;
@@ -1191,11 +1202,11 @@ describe('settings persistence proofs (round-trip, secret values, preset invaria
 		expect(ai.strictOutputFilterEnabled).toBe(false);
 		expect(ai.system1Enabled).toBe(true);
 		expect(ai.system1Endpoint).toBe('http://reload-system1:8888');
-		expect(ai.system1TimeoutMs).toBe(60606);
+		expect(ai.system1TimeoutMs).toBe(59606);
 		expect(second.tab.getControlValue('ai-secondary-model')).toBe('reload-secondary-model');
 		expect(second.tab.getControlValue('ai-validator-timeout')).toBe(51515);
 		expect(second.tab.getControlValue('ai-in-plugin-path')).toBe('/reload/transformers');
-		expect(second.tab.getControlValue('ai-system1-timeout')).toBe(60606);
+		expect(second.tab.getControlValue('ai-system1-timeout')).toBe(59606);
 	});
 
 	it('never persists a secret value or Authorization string in any saveData payload', async () => {

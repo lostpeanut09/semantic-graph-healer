@@ -44,6 +44,11 @@ export interface SettingsProfileDeps {
  * one. The read is guarded: strict plugin test doubles throw on unmocked
  * property access, and the seam is simply absent there.
  */
+/** Bounds one AI timeout write into the pinned [3000, 60000] ms budget range. */
+function clampTimeoutMs(value: number): number {
+	return Math.min(60000, Math.max(3000, Math.round(value)));
+}
+
 function rebuildAiCompositionNow(plugin: Plugin): void {
 	try {
 		(plugin as Plugin & { rebuildAiComposition?: () => void }).rebuildAiComposition?.();
@@ -765,21 +770,22 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 				patches.push({ section: 'ai', values: { secondaryModel: value } });
 				break;
 			case 'ai-primary-timeout': {
-				// Raw milliseconds are stored; budget clamping lives at composition.
+				// Bounded at write into the pinned budget range (and clamped
+				// again at composition / parse).
 				if (typeof value !== 'number' || !Number.isFinite(value)) return;
-				next.ai.primaryTimeoutMs = Math.round(value);
+				next.ai.primaryTimeoutMs = clampTimeoutMs(value);
 				patches.push({ section: 'ai', values: { primaryTimeoutMs: next.ai.primaryTimeoutMs } });
 				break;
 			}
 			case 'ai-secondary-timeout': {
 				if (typeof value !== 'number' || !Number.isFinite(value)) return;
-				next.ai.secondaryTimeoutMs = Math.round(value);
+				next.ai.secondaryTimeoutMs = clampTimeoutMs(value);
 				patches.push({ section: 'ai', values: { secondaryTimeoutMs: next.ai.secondaryTimeoutMs } });
 				break;
 			}
 			case 'ai-validator-timeout': {
 				if (typeof value !== 'number' || !Number.isFinite(value)) return;
-				next.ai.validatorTimeoutMs = Math.round(value);
+				next.ai.validatorTimeoutMs = clampTimeoutMs(value);
 				patches.push({ section: 'ai', values: { validatorTimeoutMs: next.ai.validatorTimeoutMs } });
 				break;
 			}
@@ -816,7 +822,7 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 				break;
 			case 'ai-system1-timeout': {
 				if (typeof value !== 'number' || !Number.isFinite(value)) return;
-				next.ai.system1TimeoutMs = Math.round(value);
+				next.ai.system1TimeoutMs = clampTimeoutMs(value);
 				patches.push({ section: 'ai', values: { system1TimeoutMs: next.ai.system1TimeoutMs } });
 				break;
 			}

@@ -14,6 +14,7 @@ import { fnv1aHex } from '../model/hash';
 import { redactSecretAssignments } from '../model/noteFacts';
 import type { RepairValidator } from '../services/repairService';
 import {
+	clampBudgetMs,
 	errAi,
 	type AiError,
 	type AiProviderPort,
@@ -368,20 +369,18 @@ export interface AiValidatorSettings {
 /** Provider families that can answer a chat verdict; anything else stays local-only. */
 const CHAT_CAPABLE_PROVIDERS: ReadonlySet<string> = new Set(['ollama', 'openai']);
 
-/** A finite budget value, or the pinned fallback when settings carry junk. */
-function finiteOr(value: number, fallback: number): number {
-	return Number.isFinite(value) ? value : fallback;
-}
-
 /**
  * The config-gated registry: `[branch, tag]` validators exactly when AI is
  * enabled and the provider selects a chat-capable family, else `[]` - the
  * port factory is not even invoked, so unconfigured means zero behavior
- * change and local-only repair never blocks. Each validator's budget obeys
- * the coordinator rule `max(validatorTimeoutMs, primaryTimeoutMs + 5000)`:
- * the runner's race must outlast a healthy chat answer or every verdict
- * would spuriously time out. Pure and re-callable; production re-evaluates
- * it on every AI-composition rebuild (the live registry array in main), so
+ * change and local-only repair never blocks. Budgets are clamped to the
+ * pinned [3000, 60000] range and split per the coordinator rule: the inner
+ * chat budget is the clamped primary timeout, while the runner budget the
+ * repair seam races is `max(validatorTimeoutMs, chatBudget + 5000)` - the
+ * runner must outlast a healthy chat answer or every verdict would
+ * spuriously time out, and the two budgets must not be the same number
+ * racing to a tie. Pure and re-callable; production re-evaluates it on
+ * every AI-composition rebuild (the live registry array in main), so
  * registration follows the current settings within the session.
  */
 export function buildAiValidators(
@@ -389,13 +388,15 @@ export function buildAiValidators(
 	portFactory: () => AiProviderPort,
 ): RepairValidator[] {
 	if (!settings.enabled || !CHAT_CAPABLE_PROVIDERS.has(settings.provider)) return [];
-	const timeoutMs = Math.max(
-		finiteOr(settings.validatorTimeoutMs, DEFAULT_CHAT_TIMEOUT_MS),
-		finiteOr(settings.primaryTimeoutMs, 10000) + 5000,
+	const chatBudgetMs = clampBudgetMs(settings.primaryTimeoutMs, 10000);
+	const validatorBudgetMs = clampBudgetMs(settings.validatorTimeoutMs, DEFAULT_CHAT_TIMEOUT_MS);
+	const timeoutMs = clampBudgetMs(
+		Math.max(validatorBudgetMs, chatBudgetMs + 5000),
+		DEFAULT_CHAT_TIMEOUT_MS,
 	);
 	const port = portFactory();
 	return [
-		buildBranchValidator(port, { timeoutMs }),
-		buildTagValidator(port, { timeoutMs }),
+		buildBranchValidator(port, { timeoutMs, chatTimeoutMs: chatBudgetMs }),
+		buildTagValidator(port, { timeoutMs, chatTimeoutMs: chatBudgetMs }),
 	];
 }

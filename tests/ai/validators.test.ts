@@ -409,6 +409,45 @@ describe('config-gated registration', () => {
 		}
 	});
 
+	it('clamps unbounded budgets into the pinned range', () => {
+		const port = stubPort(textReply('VALID'));
+		const validators = buildAiValidators(
+			{ ...enabledOllama, primaryTimeoutMs: 1_000_000_000, validatorTimeoutMs: 1_000_000_000 },
+			() => port,
+		);
+		for (const validator of validators) {
+			expect(validator.timeoutMs).toBeLessThanOrEqual(60000);
+			expect(validator.timeoutMs).toBeGreaterThanOrEqual(3000);
+		}
+	});
+
+	it('budgets chat at the primary timeout, under the runner budget', async () => {
+		vi.useFakeTimers();
+		try {
+			const slowPort = stubPort(
+				() =>
+					new Promise((resolve) => {
+						window.setTimeout(
+							() => resolve(okAi({ text: '{"valid":true,"reason":"late"}', model: 'stub-model' })),
+							12000,
+						);
+					}),
+			);
+			const validators = buildAiValidators(
+				{ ...enabledOllama, primaryTimeoutMs: 10000, validatorTimeoutMs: 3000 },
+				() => slowPort,
+			);
+			const promise = validators[0]?.validate(branchSuggestion(), branchPlan());
+			await vi.advanceTimersByTimeAsync(10000);
+			const verdict = await promise;
+			// Chat answered at 12000 > its 10000 budget: fail-closed timeout,
+			// even though the runner budget (15000) had not yet expired.
+			expect(verdict).toEqual({ ok: false, reason: 'validator chat timeout after 10000ms' });
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it('fails closed on its own kinds when the configured provider is unreachable, others pass', async () => {
 		const port = stubPort(async () =>
 			errAi({ kind: 'unavailable', reason: 'provider disabled' }),

@@ -24,6 +24,23 @@ const section = <T extends z.core.$ZodShape>(shape: T) =>
 	);
 
 /**
+ * One persisted AI timeout leaf: bounded into the pinned [3000, 60000] ms
+ * budget range at parse (mirrors `clampBudgetMs` in ai/port.ts, duplicated
+ * here so this boundary stays dependency-free), so a hand-edited or synced
+ * huge/negative value can never wedge or instantly-fire a budget.
+ */
+const timeoutLeaf = (fallback: number) =>
+	z.catch(
+		z.pipe(
+			z.number(),
+			z.transform((value) =>
+				Number.isFinite(value) ? Math.min(60000, Math.max(3000, Math.round(value))) : fallback,
+			),
+		),
+		fallback,
+	);
+
+/**
  * The persisted settings boundary: every section and leaf carries a `.catch()` default, so a
  * malformed or partial `data.json` always parses to a complete settings object.
  */
@@ -60,12 +77,12 @@ export const settingsSchema = z.object({
 		secondaryEndpoint: z.catch(z.string(), ''),
 		secondaryModel: z.catch(z.string(), ''),
 		secondaryApiKeySecretId: z.catch(z.string(), ''),
-		// Per-route total budgets in ms; clamped to [3000, 60000] at the
-		// composition site (see ai/port.ts clampBudgetMs).
-		primaryTimeoutMs: z.catch(z.number(), 10000),
-		secondaryTimeoutMs: z.catch(z.number(), 20000),
-		validatorTimeoutMs: z.catch(z.number(), 15000),
-		system1TimeoutMs: z.catch(z.number(), 10000),
+		// Per-route total budgets in ms; bounded to [3000, 60000] at parse
+		// (see timeoutLeaf) and clamped again at composition.
+		primaryTimeoutMs: timeoutLeaf(10000),
+		secondaryTimeoutMs: timeoutLeaf(20000),
+		validatorTimeoutMs: timeoutLeaf(15000),
+		system1TimeoutMs: timeoutLeaf(10000),
 		// Karpathy strict-boundary output filter ([ASSUMED A1], see ai/outputFilter.ts).
 		strictOutputFilterEnabled: z.catch(z.boolean(), true),
 		embeddingRoute: z.catch(z.string(), 'provider'),
