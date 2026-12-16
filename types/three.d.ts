@@ -58,13 +58,18 @@ declare module 'three' {
 	}
 
 	export class Object3D {
+		name: string;
 		position: Vector3;
 		rotation: Euler;
 		scale: Vector3;
 		quaternion: Quaternion;
 		visible: boolean;
+		children: Object3D[];
 		add(...objects: Object3D[]): this;
 		remove(...objects: Object3D[]): this;
+		lookAt(vector: Vector3): void;
+		getWorldDirection(target: Vector3): Vector3;
+		traverse(callback: (object: Object3D) => void): void;
 	}
 
 	export class Group extends Object3D {}

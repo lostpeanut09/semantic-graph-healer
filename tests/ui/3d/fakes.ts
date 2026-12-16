@@ -60,23 +60,19 @@ export class DisposableRegistry {
 }
 
 /**
- * A canvas-like whose `getContext` answers per mode: 'webgl2' serves only
- * webgl2, 'webgl' only webgl, null serves neither (the jsdom reality). Cast to
- * HTMLCanvasElement at the boundary - the probe only reads getContext.
+ * A real canvas element whose `getContext` answers per mode: 'webgl2' serves
+ * only webgl2, 'webgl' only webgl, null serves neither (the jsdom reality).
+ * A real element (not a cast object) so it can be mounted into a container -
+ * the view appends the renderer's canvas - while jsdom's unimplemented
+ * getContext is never reached.
  */
 export function fakeCanvas(mode: 'webgl2' | 'webgl' | null): HTMLCanvasElement {
+	const canvas = document.createElement('canvas');
 	const context: Record<string, unknown> = {};
-	const canvas = {
-		width: 300,
-		height: 150,
-		style: {},
-		addEventListener: (): void => undefined,
-		removeEventListener: (): void => undefined,
-		getContext: (kind: string): unknown => {
-			if (mode === 'webgl2' && kind === 'webgl2') return context;
-			if (mode === 'webgl' && kind === 'webgl') return context;
-			return null;
-		},
-	};
-	return canvas as unknown as HTMLCanvasElement;
+	canvas.getContext = ((kind: string): unknown => {
+		if (mode === 'webgl2' && kind === 'webgl2') return context;
+		if (mode === 'webgl' && kind === 'webgl') return context;
+		return null;
+	}) as HTMLCanvasElement['getContext'];
+	return canvas;
 }
