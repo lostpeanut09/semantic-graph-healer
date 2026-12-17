@@ -36,7 +36,7 @@ git push origin <version>
 ```
 
 - `<version>` must equal `version` in `manifest.json`; the release workflow re-checks this with `check-version-sync.mjs --tag`.
-- Bump with `npm version <x.y.z>` first if needed - it runs `version-bump.mjs` and updates `manifest.json` + `versions.json` together.
+- Bump with `npm version --no-git-tag-version <x.y.z>` first if needed - it runs `version-bump.mjs` and updates `manifest.json` + `versions.json` together. The flag matters: plain `npm version` also creates a commit and a `v`-prefixed tag, and the release workflow rejects the `v` prefix. Commit the bump yourself, then create the tag explicitly with `git tag <x.y.z>`.
 - `versions.json` only needs a new entry when `minAppVersion` changes; it is a repo-root file and is **not** a release asset.
 - Pushing the tag also publishes the local history. The pending history rewrite and the merge to `main` must happen first - `needs_human`.
 

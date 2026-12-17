@@ -165,6 +165,8 @@ describe('RELEASING.md', () => {
 		'BRAT',
 		'community.obsidian.md',
 		'--draft',
+		// Plain `npm version` also tags `v<x.y.z>`, which the release gate rejects.
+		'npm version --no-git-tag-version',
 	] as const;
 
 	function readReleasing(): string {
