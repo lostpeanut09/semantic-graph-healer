@@ -1,4 +1,37 @@
 /* Semantic Graph Healer - main plugin styles */
+.sgh-3d-view {
+	position: relative;
+	width: 100%;
+	height: 100%;
+	overflow: hidden;
+}
+.sgh-3d-view canvas {
+	display: block;
+	width: 100%;
+	height: 100%;
+}
+.sgh-3d-labels {
+	position: absolute;
+	inset: 0;
+	overflow: hidden;
+	pointer-events: none;
+}
+.sgh-3d-label {
+	position: absolute;
+	top: 0;
+	left: 0;
+	transform: translate(-50%, -50%);
+	color: var(--text-normal);
+	text-shadow: 0 0 2px var(--background-primary);
+	white-space: nowrap;
+}
+.sgh-3d-fallback,
+.sgh-3d-failure {
+	padding: 1em;
+}
+.sgh-finding-3d {
+	cursor: pointer;
+}
 .sgl-container {
 	padding: 1em;
 }

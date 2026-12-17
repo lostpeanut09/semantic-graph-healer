@@ -231,6 +231,7 @@ async function mountView3d(
 	/** Removes the label spans and the layer; null until the overlay exists. */
 	let detachLabels: (() => void) | null = null;
 	let labelLayer: HTMLElement | null = null;
+	let viewport: HTMLElement | null = null;
 
 	// Context loss after a successful mount: tear everything down through the
 	// same idempotent path, then leave the typed fallback in the container.
@@ -251,6 +252,8 @@ async function mountView3d(
 		detachLabels = null;
 		labelLayer?.remove();
 		labelLayer = null;
+		viewport?.remove();
+		viewport = null;
 		if (rafId !== null) {
 			cancelFrame(rafId);
 			rafId = null;
@@ -459,10 +462,15 @@ async function mountView3d(
 			renderer.render(scene, camera);
 		};
 
-		container.appendChild(canvas);
-		// The overlay sits after the canvas in DOM order; the caller positions it
-		// through CSS. When the plan drops labels the layer stays but holds none.
-		labelLayer = container.createDiv({ cls: 'sgh-3d-labels' });
+		viewport = document.createElement('div');
+		viewport.className = 'sgh-3d-view';
+		container.appendChild(viewport);
+		viewport.appendChild(canvas);
+		// The overlay sits after the canvas in DOM order and is positioned over
+		// the scene by CSS. When the plan drops labels the layer stays but holds none.
+		labelLayer = document.createElement('div');
+		labelLayer.className = 'sgh-3d-labels';
+		viewport.appendChild(labelLayer);
 		detachLabels = renderLabels(
 			labelLayer,
 			plan.dropLabels ? [] : labelEntries,

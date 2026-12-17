@@ -181,6 +181,16 @@ describe('View3d mount', () => {
 		expect(harness.view.contentEl.querySelector('canvas')).not.toBeNull();
 	});
 
+	it('mounts the canvas and label overlay inside the styled view container', async () => {
+		const harness = createHarness();
+		await harness.view.onOpen();
+
+		const viewport = harness.view.contentEl.querySelector('.sgh-3d-view');
+		expect(viewport).not.toBeNull();
+		expect(viewport!.querySelector('canvas')).not.toBeNull();
+		expect(viewport!.querySelector('.sgh-3d-labels')).not.toBeNull();
+	});
+
 	it('uses instance colors without a vertex color attribute on the node material', async () => {
 		const harness = createHarness();
 		await harness.view.onOpen();

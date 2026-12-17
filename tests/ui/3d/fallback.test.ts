@@ -334,6 +334,23 @@ describe('label overlay', () => {
 	});
 });
 
+describe('3D view stylesheet', () => {
+	it('styles the view container, full-size canvas, label overlay and fallback states', () => {
+		const css = readFileSync(join(process.cwd(), 'styles.css'), 'utf8');
+		for (const selector of [
+			'.sgh-3d-view',
+			'.sgh-3d-view canvas',
+			'.sgh-3d-labels',
+			'.sgh-3d-label',
+			'.sgh-3d-fallback',
+			'.sgh-3d-failure',
+			'.sgh-finding-3d',
+		]) {
+			expect(css).toContain(selector);
+		}
+	});
+});
+
 describe('labels in the mounted view', () => {
 	it('renders the visible notes highest-degree first with a code-unit tie-break', async () => {
 		const harness = createMigrationHarness({
