@@ -11,6 +11,7 @@
  * - close nulls the handle before disposing and empties the container in finally.
  */
 import { ItemView, type WorkspaceLeaf } from 'obsidian';
+import type { LodTier } from './lod';
 import type { View3dDeps, View3dEntryModule, View3dHandle } from './view3dEntry';
 
 /** The one view-type string consumed by both `registerView` and the open command. */
@@ -43,6 +44,8 @@ export class View3d extends ItemView {
 	private unregisterMigration: (() => void) | null = null;
 	/** Aborts the in-flight mount/layout when the view closes. */
 	private abortController: AbortController | null = null;
+	/** Hysteresis state scoped to this view instance, not a module global. */
+	private readonly lodState: { previousTier: LodTier | null } = { previousTier: null };
 
 	constructor(
 		leaf: WorkspaceLeaf,
@@ -78,6 +81,7 @@ export class View3d extends ItemView {
 			const handle = await entry.openView3d(this.contentEl, {
 				...this.deps,
 				signal: controller.signal,
+				lodState: this.deps.lodState ?? this.lodState,
 			});
 			if (this.abortController === controller) this.abortController = null;
 			// Closed while the mount itself was running: dispose, never apply.

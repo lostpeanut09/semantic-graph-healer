@@ -695,6 +695,51 @@ describe('LOD consumption', () => {
 		}
 	});
 
+	it('keeps LOD hysteresis per view instance instead of module-global state', async () => {
+		const constants = withLod({
+			fullMaxNodes: 2,
+			reducedMaxNodes: 100,
+			hysteresisRatio: 0.5,
+		});
+		const first = createHarness({ constants, files: ['a.md', 'b.md', 'c.md'] });
+		await first.view.onOpen();
+		await first.view.onClose();
+
+		const second = createHarness({ constants, files: ['a.md', 'b.md'] });
+		await second.view.onOpen();
+		expect(second.view.contentEl.querySelectorAll('.sgh-3d-label')).toHaveLength(2);
+		await second.view.onClose();
+	});
+
+	it('does not commit the LOD tier when the mount fails', async () => {
+		const constants = withLod({
+			fullMaxNodes: 2,
+			reducedMaxNodes: 100,
+			hysteresisRatio: 0,
+		});
+		const lodState: {
+			previousTier: null | 'full' | 'reduced' | 'aggregated';
+		} = { previousTier: null };
+		const harness = createHarness({
+			constants,
+			files: ['a.md', 'b.md', 'c.md'],
+			overrides: {
+				lodState,
+				createRenderer: (canvas) => {
+					const renderer = new FakeRendererPort(canvas);
+					renderer.render = () => {
+						throw new Error('render boom');
+					};
+					return renderer;
+				},
+			},
+		});
+
+		await harness.view.onOpen();
+		expect(harness.view.contentEl.textContent).toContain('could not start');
+		expect(lodState.previousTier).toBeNull();
+	});
+
 	it('mounts a hub note with more edge records than a spread call can accept', async () => {
 		const hubEdges = Array.from({ length: 130_000 }, (_, index) =>
 			edge('hub.md', 'leaf.md', { linktext: `leaf-${index}` }),

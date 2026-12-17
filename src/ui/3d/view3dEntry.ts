@@ -83,6 +83,8 @@ export interface View3dDeps {
 	chunk?: ChunkOptions;
 	/** Aborted by the view when it closes: stops the layout between slices. */
 	signal?: AbortSignal;
+	/** Per-view LOD hysteresis state; shared across remounts of the same handle. */
+	lodState?: { previousTier: LodTier | null };
 	constants?: ThreeDConstants;
 	/**
 	 * The view-level lazy-import seam: defaults to the real dynamic import. Only
@@ -104,9 +106,6 @@ export interface View3dHandle {
 	/** Re-mounts against a migrated (pop-out) window's document. */
 	reopen(win: Window): Promise<void>;
 }
-
-/** The entry's remembered tier: hysteresis needs the previous tier across opens. */
-let previousTier: LodTier | null = null;
 
 /** Maps the constants surface onto the layout's option bag. */
 function layoutOptions(constants: ThreeDConstants): LayoutOptions {
@@ -196,7 +195,9 @@ export async function openView3d(
 		current?.dispose();
 		current = null;
 	};
-	current = await mountView3d(container, container.ownerDocument, deps);
+	const mountDeps: View3dDeps =
+		deps.lodState === undefined ? { ...deps, lodState: { previousTier: null } } : deps;
+	current = await mountView3d(container, container.ownerDocument, mountDeps);
 	return {
 		focus: (path?: string, immediate?: boolean): void => current?.focus(path, immediate),
 		dispose: disposeCurrent,
@@ -205,7 +206,7 @@ export async function openView3d(
 		reopen: async (win: Window): Promise<void> => {
 			disposeCurrent();
 			container.textContent = '';
-			current = await mountView3d(container, win.document, deps);
+			current = await mountView3d(container, win.document, mountDeps);
 		},
 	};
 }
@@ -217,6 +218,7 @@ async function mountView3d(
 	deps: View3dDeps,
 ): Promise<MountedView> {
 	const constants = deps.constants ?? THREE_D_CONSTANTS;
+	const lodState = deps.lodState ?? { previousTier: null };
 	const now = deps.now ?? (() => Date.now());
 	const signal = deps.signal;
 	const isAborted = (): boolean => signal?.aborted === true;
@@ -344,10 +346,9 @@ async function mountView3d(
 
 		const plan = planLod(
 			{ nodeCount: view.stats.nodes, edgeCount: view.stats.edges },
-			previousTier,
+			lodState.previousTier,
 			constants.lod,
 		);
-		previousTier = plan.tier;
 
 		const allEdges: TypedEdge[] = [];
 		for (const path of view.sortedNotes) {
@@ -706,6 +707,8 @@ async function mountView3d(
 		updateLabels();
 		renderer.render(scene, camera);
 		rafId = requestFrame(frame);
+		// Commit the tier only after the scene mounted and rendered successfully.
+		lodState.previousTier = plan.tier;
 
 		return { focus, dispose: cleanup };
 	} catch (error) {
