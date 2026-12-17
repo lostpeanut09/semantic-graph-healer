@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createDetectionContext } from '../../../src/core/detection/context';
+import { mapBreadcrumbsEdges } from '../../../src/integrations/breadcrumbs';
 import {
 	INCONGRUENCE_RULES,
 	R1_MULTI_VALUE,
@@ -331,10 +332,14 @@ describe('DET-10 integration-provenance edges', () => {
 	});
 
 	it('feeds R4 from an integration up + down pair on the same target', () => {
-		const findings = detect(
-			[integration('a.md', 'b.md', 'up'), integration('a.md', 'b.md', 'down')],
-			[facts('a.md'), facts('b.md')],
-		);
+		// Route through the real Breadcrumbs mapping + merge: the pair must survive
+		// as two edges instead of collapsing to one direction.
+		const edges = mapBreadcrumbsEdges([
+			{ edgeType: 'up', sourcePath: 'a.md', targetPath: 'b.md', explicit: false, round: 1 },
+			{ edgeType: 'down', sourcePath: 'a.md', targetPath: 'b.md', explicit: false, round: 1 },
+		]);
+		expect(edges.map((entry) => entry.provenanceKey)).toEqual(['up', 'down']);
+		const findings = detect(edges, [facts('a.md'), facts('b.md')]);
 		expect(findings).toHaveLength(1);
 		expect(findings[0]?.suggestion).toEqual({
 			kind: 'resolve-conflict',

@@ -67,6 +67,18 @@ describe('mergeEdges', () => {
 		expect(result.map((edge) => edge.target)).toEqual(['b.md', 'a.md', 'c.md']);
 	});
 
+	it('mergeEdges keeps integration edges that differ only by direction label', () => {
+		const integration = (key: string): TypedEdge => ({
+			...edgeAt('a.md', 'b.md', 0.8),
+			kind: 'inferred',
+			provenance: 'integration',
+			provenanceKey: key,
+		});
+		const result = mergeEdges([integration('up'), integration('down')], []);
+		expect(result).toHaveLength(2);
+		expect(result.map((edge) => edge.provenanceKey)).toEqual(['up', 'down']);
+	});
+
 	it('mergeEdges returns the other side unchanged when one side is empty', () => {
 		const existing = [edgeAt('a.md', 'b.md', 0.5)];
 		const incoming = [edgeAt('c.md', 'd.md', 0.5)];

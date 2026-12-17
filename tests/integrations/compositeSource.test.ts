@@ -274,12 +274,14 @@ describe('CompositeMetadataSource', () => {
 			const adapterDuplicate = edge({
 				target: 'notes/shared.md',
 				provenance: 'integration',
+				provenanceKey: undefined,
 			});
 			const adapterInferred = edge({
 				target: 'notes/inferred.md',
 				kind: 'inferred',
 				confidence: 0.8,
 				provenance: 'integration',
+				provenanceKey: undefined,
 			});
 			const { composite, adapter, invalidations } = harness({
 				edgesByPath: { [PATH]: [nativeEdge] },

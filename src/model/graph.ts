@@ -51,6 +51,10 @@ export function classifyUnresolved(link: string): 'doc' | 'file' | 'external' {
  * REP-17: one edge per (source, target, kind), keeping the highest confidence and the existing
  * edge on a strict tie. Consumed by Phase 4/5 detectors; a per-edge rationale is deferred until
  * the first non-explicit producer exists.
+ *
+ * Integration edges additionally key on their direction label: an adapter can report the same
+ * note pair under both `up` and `down`, and collapsing the pair would hide the contradiction
+ * (and drop one direction) before any detector sees it.
  */
 export function mergeEdges(incoming: readonly TypedEdge[], existing: readonly TypedEdge[]): TypedEdge[] {
 	const byKey = new Map<string, TypedEdge>();
@@ -68,5 +72,11 @@ export function mergeEdges(incoming: readonly TypedEdge[], existing: readonly Ty
 
 function edgeKey(edge: TypedEdge): string {
 	const target = edge.target ?? `linktext:${edge.linktext}`;
-	return `${edge.source}\u0000${target}\u0000${edge.kind}`;
+	// Only a labeled integration edge gets its own identity: an unlabeled one
+	// still merges with native evidence as before.
+	const label =
+		edge.provenance === 'integration' && edge.provenanceKey
+			? `\u0000${edge.provenanceKey}`
+			: '';
+	return `${edge.source}\u0000${target}\u0000${edge.kind}${label}`;
 }
