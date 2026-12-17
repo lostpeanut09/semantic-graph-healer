@@ -120,6 +120,7 @@ import type { BatchItemInput } from './core/repair/batch';
 import {
 	SemanticGraphHealerSettingTab,
 	applyOnboardingFinish,
+	enqueuePersist,
 	markOnboardingCompleted,
 	type SettingsProfileDeps,
 } from './settings';
@@ -372,9 +373,6 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 	// The note count captured at pipeline setup: the first published state still has
 	// progress.total 0, so the one-time worker Notice must not read it from there.
 	private workerModeNoteCount = 0;
-	// Serializes learned-weight read-modify-write cycles (WR-06): concurrent
-	// records must never share a stale base and lose an increment.
-	private learningWriteChain: Promise<void> = Promise.resolve();
 	// The dashboard Apply All selection scope: one-shot, set by the dashboard
 	// button and read-and-cleared synchronously by the shared loadInputs, so
 	// the palette command (no scope) always keeps all-eligible behavior.
@@ -1335,7 +1333,15 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 	 * changed the repair section (or any other) since load, and a whole-object save
 	 * would clobber it. Evictions from the cap are surfaced, never silent.
 	 */
-	private async ignorePair(a: string, b: string): Promise<void> {
+	private ignorePair(a: string, b: string): Promise<void> {
+		// One chain for every merge-on-write settings mutation (ignore list,
+		// learned weights, settings-tab saves): a rapid second Ignore click or
+		// an Ignore concurrent with a settings save must never merge over a
+		// base read before the other write landed.
+		return enqueuePersist(this, () => this.writeIgnoredPair(a, b));
+	}
+
+	private async writeIgnoredPair(a: string, b: string): Promise<void> {
 		const normalized = normalizePair(a, b);
 		if (!normalized.ok) {
 			throw new Error(
@@ -1371,12 +1377,9 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 	 * concurrent edit to any other section survives a learning write.
 	 */
 	private recordLearnedWeight(kind: SuggestionKind, direction: LearningDirection): Promise<void> {
-		const run = this.learningWriteChain.then(() => this.writeLearnedWeight(kind, direction));
-		this.learningWriteChain = run.then(
-			() => undefined,
-			() => undefined,
-		);
-		return run;
+		// Same tail as every other merge-on-write settings mutation: a record
+		// racing an ignore (or a settings save) re-reads after it, never before.
+		return enqueuePersist(this, () => this.writeLearnedWeight(kind, direction));
 	}
 
 	private async writeLearnedWeight(kind: SuggestionKind, direction: LearningDirection): Promise<void> {

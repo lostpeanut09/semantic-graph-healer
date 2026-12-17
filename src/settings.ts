@@ -81,7 +81,14 @@ const PROFILED_CONTROL_KEYS: ReadonlySet<string> = new Set([
  */
 const persistTails = new WeakMap<object, Promise<void>>();
 
-function enqueuePersist(deps: SettingsProfileDeps, run: () => Promise<void>): Promise<void> {
+/**
+ * The one per-deps persist tail: every merge-on-write settings mutation for a
+ * given deps object (the settings tab's section patches, the repair ignore
+ * list, the learned weights, the keychain fallback record) queues here, so no
+ * two read-modify-write cycles ever share a stale base. The deps object is the
+ * plugin instance in production, which is what makes all writers share it.
+ */
+export function enqueuePersist(deps: SettingsProfileDeps, run: () => Promise<void>): Promise<void> {
 	const tail = persistTails.get(deps) ?? Promise.resolve();
 	const next = tail.then(run, run);
 	persistTails.set(deps, next.catch(() => undefined));
