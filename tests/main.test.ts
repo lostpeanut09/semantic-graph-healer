@@ -1144,6 +1144,46 @@ describe('SemanticGraphHealerPlugin', () => {
 			expect(mkdir).not.toHaveBeenCalled();
 		});
 
+		it('treats an unreadable stat size as invalid instead of empty (LO-08)', async () => {
+			const smart = createSmartConnectionsFakePlugin({
+				findConnections: () => {
+					throw new Error('env boom');
+				},
+				search: () => {
+					throw new Error('env boom');
+				},
+				find: () => {
+					throw new Error('env boom');
+				},
+			});
+			const { app, plugin } = setup();
+			pluginsOf(app).registerPlugin__('smart-connections', smart);
+			const adapter = app.vault.adapter;
+			const read = vi.spyOn(adapter, 'read');
+			vi.spyOn(adapter, 'exists').mockImplementation(async () => true);
+			vi.spyOn(adapter, 'list').mockImplementation(async () => ({
+				files: ['smart_sources.ajson'],
+				folders: [],
+			}));
+			vi.spyOn(adapter, 'stat').mockImplementation(async () => ({
+				size: Number.NaN,
+				ctime: 0,
+				mtime: 0,
+				type: 'file',
+			}));
+
+			await plugin.onload();
+			app.workspace.setLayoutReady__();
+			await vi.waitFor(() => expect(plugin.repairService).toBeDefined());
+			const smartAdapter = plugin.smartConnectionsAdapter;
+			expect(smartAdapter).not.toBeNull();
+			if (smartAdapter === null) return;
+
+			const result = await smartAdapter.findSimilar('notes/alpha.md');
+			expect(result.ok).toBe(false);
+			expect(read).not.toHaveBeenCalled();
+		});
+
 		it('constructs the Smart Connections adapter for the hidden-vector fallback when the deep probe fails (LO-01)', async () => {
 			const { app, plugin } = setup();
 			pluginsOf(app).registerPlugin__('smart-connections', {

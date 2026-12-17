@@ -920,7 +920,10 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 				const stat = await adapter.stat(path);
 				if (stat === null) return null;
 				const size: unknown = stat.size;
-				return { size: typeof size === 'number' && Number.isFinite(size) ? size : 0 };
+				// An unreadable size is not an empty file: null makes bounded readers
+				// skip the path instead of reading it as 0 bytes.
+				if (typeof size !== 'number' || !Number.isFinite(size) || size < 0) return null;
+				return { size };
 			},
 			list: async (path) => {
 				const listing = await adapter.list(path);
