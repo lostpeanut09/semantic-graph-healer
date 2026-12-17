@@ -4,12 +4,19 @@ on:
   push:
     tags: ['*']
 
+# One release at a time per ref: a second tag push waits instead of
+# interleaving two attestations or racing the draft release.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   # Dependency installs and the build run here with no write token: a
   # compromised dependency or build script cannot mint attestations or touch
   # releases. The checked-out credentials are also not persisted into git config.
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
@@ -47,6 +54,7 @@ jobs:
   release:
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: write
       id-token: write

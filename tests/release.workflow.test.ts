@@ -70,6 +70,14 @@ describe('release workflow (release.yml)', () => {
 		expect(c).toMatch(/name:\s*release-assets/);
 	});
 
+	it('bounds each job with a timeout and serializes concurrent tag runs', () => {
+		const c = workflow();
+		expect(c).toMatch(/concurrency:\s*\n\s+group:/);
+		expect(c).toMatch(/cancel-in-progress:\s*false/);
+		expect(jobBlock('build')).toMatch(/timeout-minutes:\s*\d+/);
+		expect(jobBlock('release')).toMatch(/timeout-minutes:\s*\d+/);
+	});
+
 	it('checks out, sets up Node 24 with npm cache, and installs from the lockfile', () => {
 		const c = workflow();
 		expect(c).toContain('actions/checkout@');
