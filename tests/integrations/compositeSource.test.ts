@@ -59,6 +59,10 @@ class FakeNativeSource implements IMetadataSource {
 
 	constructor(readonly edgesByPath: Record<string, TypedEdge[]> = {}) {}
 
+	markDirty(path: string): void {
+		this.dirty.add(path);
+	}
+
 	edgesForPath(path: string): Result<TypedEdge[]> {
 		this.edgeReads.push(path);
 		if (this.failingPaths.has(path)) return err({ kind: 'parse', path, issues: ['native boom'] });
@@ -229,6 +233,38 @@ describe('CompositeMetadataSource', () => {
 			breaker.transition('open');
 			expect(composite.edgesForPath(PATH)).toEqual(ok([nativeEdge]));
 			expect(adapter.calls).toEqual([]);
+		});
+
+		it('evicts a cached path that became dirty so a changed note refreshes its adapter edges', async () => {
+			const { composite, adapter, native } = harness({
+				adapter: new FakeCompositeAdapter(() =>
+					Promise.resolve(success([edge({ provenance: 'integration' })])),
+				),
+			});
+			composite.edgesForPath(PATH);
+			await composite.whenIdle();
+			expect(adapter.calls).toEqual([PATH]);
+
+			native.markDirty(PATH);
+			composite.edgesForPath(PATH);
+			await composite.whenIdle();
+			expect(adapter.calls).toEqual([PATH, PATH]);
+		});
+
+		it('drops cached adapter edges for every path drained as dirty before the index pass reads them', async () => {
+			const { composite, adapter, native } = harness({
+				adapter: new FakeCompositeAdapter(() =>
+					Promise.resolve(success([edge({ provenance: 'integration' })])),
+				),
+			});
+			composite.edgesForPath(PATH);
+			await composite.whenIdle();
+			native.markDirty(PATH);
+			expect(composite.drainDirtyPaths()).toContain(PATH);
+
+			composite.edgesForPath(PATH);
+			await composite.whenIdle();
+			expect(adapter.calls).toEqual([PATH, PATH]);
 		});
 	});
 

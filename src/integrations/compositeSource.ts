@@ -98,8 +98,15 @@ class BreadcrumbsCompositeMetadataSource implements CompositeMetadataSource {
 		if (!nativeEdges.ok) return nativeEdges;
 		const cached = this.cache.get(path);
 		if (cached !== undefined) {
-			// Cache hit: refresh-free by construction (no adapter call, no invalidation).
-			return ok(mergeEdges(cached, nativeEdges.value));
+			// A path dirtied since it was cached must refresh: drop the entry and
+			// fall through to a cache miss (the refresh's own invalidation then
+			// hits this cache, so the invalidate -> re-read loop still terminates).
+			if (this.native.dirtyPaths.has(path)) {
+				this.cache.delete(path);
+			} else {
+				// Cache hit: refresh-free by construction (no adapter call, no invalidation).
+				return ok(mergeEdges(cached, nativeEdges.value));
+			}
 		}
 		if (this.adapter === undefined || this.breaker.state === 'open') return nativeEdges;
 		if (this.inFlight.has(path) || this.inFlight.size >= this.maxPaths) return nativeEdges;
@@ -115,8 +122,15 @@ class BreadcrumbsCompositeMetadataSource implements CompositeMetadataSource {
 		return this.native.dirtyPaths;
 	}
 
+	/**
+	 * Drains the native dirty set AND evicts every drained path's cached adapter
+	 * edges: the index pass reads those paths right after draining, so the cache
+	 * must not serve stale adapter edges for a note that just changed.
+	 */
 	drainDirtyPaths(): string[] {
-		return this.native.drainDirtyPaths();
+		const paths = this.native.drainDirtyPaths();
+		for (const path of paths) this.cache.delete(path);
+		return paths;
 	}
 
 	/** Resolves once every refresh started so far has settled; never rejects. */
