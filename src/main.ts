@@ -7,6 +7,7 @@ import {
 	normalizePath,
 	parseLinktext,
 	requestUrl,
+	type DataAdapter,
 	type EventRef,
 } from 'obsidian';
 import { createAutomationApi, type HealerAutomationApi } from './automation/api';
@@ -74,10 +75,18 @@ import { MementoStore, openRepairDb, repairDbName } from './infra/mementoStore';
 import { SerialQueue } from './infra/serialQueue';
 import { WorkerGraphRunner } from './infra/workerGraphRunner';
 import { WorkerHost } from './infra/workerHost';
-import type { BreadcrumbsAdapter } from './integrations/breadcrumbs';
-import type { CompositeMetadataSource } from './integrations/compositeSource';
-import type { DatacoreAdapter } from './integrations/datacore';
-import type { SmartConnectionsAdapter } from './integrations/smartConnections';
+import { CircuitBreaker } from './integrations/breaker';
+import { createBreadcrumbsAdapter, type BreadcrumbsAdapter } from './integrations/breadcrumbs';
+import {
+	createCompositeMetadataSource,
+	type CompositeMetadataSource,
+} from './integrations/compositeSource';
+import { createDatacoreAdapter, type DatacoreAdapter } from './integrations/datacore';
+import type { HiddenVaultReader, IntegrationName } from './integrations/ports';
+import {
+	createSmartConnectionsAdapter,
+	type SmartConnectionsAdapter,
+} from './integrations/smartConnections';
 import { toGraphError } from './model/errors';
 import { mergeEdges, type TypedEdge } from './model/graph';
 import type { NoteFacts } from './model/noteFacts';
@@ -695,6 +704,9 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 		this.app.workspace.onLayoutReady(() => {
 			this.metadataSource.start();
 			this.capabilityMatrix.evaluate();
+			// Optional integrations attach only after evaluation, before the index
+			// pipeline reads its first file (T-12-15, T-12-17).
+			this.setupIntegrations();
 			// VIW-16 first run: fire-and-forget after evaluation so the dependency step
 			// receives post-evaluate records; a wizard failure never blocks load (T-09-12).
 			void runFirstRunOnboarding({
@@ -786,6 +798,102 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 	}
 
 	/**
+	 * Constructs the optional ecosystem adapters after capability evaluation
+	 * (T-12-15, T-12-17): every plugin object comes from
+	 * {@link CapabilityMatrix.pluginFor} - never a fresh `App.plugins` cast -
+	 * breakers get the real clock and a redacted logger hook, and a failing
+	 * construction is logged instead of aborting layout-ready. Datacore and
+	 * Smart Connections stay capability-only surfaces; Breadcrumbs feeds the
+	 * pipeline through the composite source.
+	 */
+	private setupIntegrations(): void {
+		const matrix = this.capabilityMatrix;
+		const breakerFor = (adapter: IntegrationName): CircuitBreaker =>
+			new CircuitBreaker(adapter, {
+				now: () => Date.now(),
+				onStateChange: (transition) => {
+					this.logger.debug(
+						`Integration ${transition.adapter}: ${transition.from} -> ${transition.to}`,
+					);
+				},
+			});
+		try {
+			if (matrix.hasDatacoreEnrichment()) {
+				this.datacoreAdapter = createDatacoreAdapter({
+					plugin: matrix.pluginFor('datacore'),
+					breaker: breakerFor('datacore'),
+				});
+			}
+			if (matrix.hasSmartSimilarity()) {
+				this.smartConnectionsAdapter = createSmartConnectionsAdapter({
+					gate: matrix,
+					plugin: matrix.pluginFor('smart-connections'),
+					reader: this.hiddenVaultReader(),
+					breaker: breakerFor('smart-connections'),
+				});
+			}
+			if (matrix.hasBreadcrumbsEdges()) {
+				this.breadcrumbsAdapter = createBreadcrumbsAdapter({
+					plugin: matrix.pluginFor('breadcrumbs'),
+					breaker: breakerFor('breadcrumbs'),
+				});
+			}
+		} catch (error) {
+			this.logger.warn(
+				`Integration setup failed: ${error instanceof Error ? error.message : String(error)}`,
+			);
+		}
+		try {
+			const breadcrumbsBreaker = breakerFor('breadcrumbs');
+			this.integrationSource = createCompositeMetadataSource({
+				native: this.metadataSource,
+				...(this.breadcrumbsAdapter === null ? {} : { adapter: this.breadcrumbsAdapter }),
+				breaker: breadcrumbsBreaker,
+				onInvalidate: (paths) => {
+					for (const path of paths) this.indexService?.invalidate(path);
+				},
+			});
+			this.register(() => this.integrationSource?.dispose());
+		} catch (error) {
+			this.logger.warn(
+				`Composite source setup failed: ${error instanceof Error ? error.message : String(error)}`,
+			);
+		}
+	}
+
+	/**
+	 * Read-only view over hidden vault folders (the `.smart-env` fallback): the
+	 * DataAdapter subset exists/stat/list/read only. `list` entries are
+	 * normalized to vault-relative full paths so a relative listing still
+	 * resolves against stat/read, and no write method is ever reachable.
+	 */
+	private hiddenVaultReader(): HiddenVaultReader {
+		const adapter: DataAdapter = this.app.vault.adapter;
+		const joinPath = (folder: string, entry: string): string => {
+			const normalized = entry.replace(/\\/gu, '/');
+			if (folder === '' || normalized.startsWith(`${folder}/`)) return normalized;
+			return `${folder.replace(/\/+$/u, '')}/${normalized}`;
+		};
+		return {
+			exists: (path) => adapter.exists(path),
+			stat: async (path) => {
+				const stat = await adapter.stat(path);
+				if (stat === null) return null;
+				const size: unknown = stat.size;
+				return { size: typeof size === 'number' && Number.isFinite(size) ? size : 0 };
+			},
+			list: async (path) => {
+				const listing = await adapter.list(path);
+				return {
+					files: listing.files.map((entry) => joinPath(path, entry)),
+					folders: listing.folders.map((entry) => joinPath(path, entry)),
+				};
+			},
+			read: (path) => adapter.read(path),
+		};
+	}
+
+	/**
 	 * Builds the whole-vault index after layout ready: vault identity, optional per-vault
 	 * IndexedDB store, threshold-routed runner, the service itself, its state/progress
 	 * forwarding and the vault-event invalidation bridge (04-CONTEXT locked decisions).
@@ -793,6 +901,9 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 	private async setupIndexPipeline(): Promise<void> {
 		const adapter = this.app.vault.adapter;
 		const basePath = adapter instanceof FileSystemAdapter ? adapter.getBasePath() : '';
+		// One source for the index, detection and repair reads: the composite
+		// when it exists (always after layout-ready), the native port otherwise.
+		const pipelineSource = this.integrationSource ?? this.metadataSource;
 		const store = this.settings.thresholds.persistIndex
 			? await openIndexDb(vaultDbName(basePath, Platform.isWin), {
 					log: (message) => this.logger.warn(message),
@@ -838,7 +949,7 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 					mtime: file.stat.mtime,
 					size: file.stat.size,
 				})),
-			source: this.metadataSource,
+			source: pipelineSource,
 			store,
 			runner: this.graphRunner,
 			cache: this.indexCache,
@@ -856,7 +967,7 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 		this.canvasSource = new NativeCanvasSource(this.app);
 		this.detectionService = new DetectionService({
 			runner: this.graphRunner,
-			source: this.metadataSource,
+			source: pipelineSource,
 			canvas: this.canvasSource,
 			index: this.indexService,
 			files: () => this.app.vault.getMarkdownFiles().map((file) => file.path),
@@ -939,6 +1050,8 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 	 */
 	private async setupRepairPipeline(basePath: string): Promise<void> {
 		const memento = await this.openRepairJournal(basePath);
+		// Repair reads share the composite source; the native port stays the fallback.
+		const pipelineSource = this.integrationSource ?? this.metadataSource;
 		const history = new SessionHistory();
 		const executor = new RepairExecutor({
 			queue: this.repairQueue,
@@ -1009,7 +1122,7 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 				if (report === null) return undefined;
 				const notes = new Map<string, NoteFacts>();
 				for (const file of this.app.vault.getMarkdownFiles()) {
-					const facts = this.metadataSource.factsForPath(file.path);
+					const facts = pipelineSource.factsForPath(file.path);
 					if (facts.ok) notes.set(file.path, facts.value);
 				}
 				const communities = new Map<string, number>();
@@ -1041,7 +1154,7 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 			// The one runtime producer of the merged typed-edge store: the conflict
 			// gate reads NativeMetadataSource's edges through the storage merge.
 			edges: (path) => {
-				const result = this.metadataSource.edgesForPath(path);
+				const result = pipelineSource.edgesForPath(path);
 				return result.ok ? mergeEdges(result.value, []) : [];
 			},
 			// Only the idle wait: the repair queue owns writes, the index chain is never held.

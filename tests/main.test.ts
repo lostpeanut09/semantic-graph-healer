@@ -814,11 +814,21 @@ describe('SemanticGraphHealerPlugin', () => {
 
 		const boot = async (files?: Record<string, string>) => {
 			const context = setup(files);
-			await context.plugin.onload();
+			// `load()` marks the plugin component loaded so `unload()` runs the
+			// registered cleanups later; `onload` itself is awaited through waitFor.
+			context.plugin.load();
 			context.app.workspace.setLayoutReady__();
 			await vi.waitFor(() => expect(context.plugin.repairService).toBeDefined());
 			return context;
 		};
+
+		/** JSON clone that drops every wall-clock field so two runs compare by content. */
+		const withoutTimestamps = (value: unknown): unknown =>
+			JSON.parse(
+				JSON.stringify(value, (key: string, entry: unknown): unknown =>
+					key === 'generatedAt' || key === 'analyzedAt' ? undefined : entry,
+				),
+			) as unknown;
 
 		/** The plugin's private detection service, observed without widening production types. */
 		const detectionOf = (plugin: SemanticGraphHealerPlugin): DetectionService => {
@@ -946,9 +956,10 @@ describe('SemanticGraphHealerPlugin', () => {
 			}
 
 			edgesRead.mockClear();
+			const factsRead = vi.spyOn(composite, 'factsForPath');
 			await plugin.automation.runAnalysis();
-			// DetectionService reads through the same composite.
-			expect(edgesRead).toHaveBeenCalled();
+			// DetectionService reads facts through the same composite.
+			expect(factsRead).toHaveBeenCalled();
 
 			edgesRead.mockClear();
 			await plugin.repairService.review({
@@ -984,13 +995,11 @@ describe('SemanticGraphHealerPlugin', () => {
 			const analyzed = await plugin.automation.runAnalysis();
 			await plugin.integrationSource?.whenIdle();
 
-			expect(analyzed).toEqual(baselineAnalysis);
+			expect(withoutTimestamps(analyzed)).toEqual(withoutTimestamps(baselineAnalysis));
 			const report = detectionOf(plugin).getLastReport();
 			expect(report).not.toBeNull();
 			if (report === null || baselineReport === null) return;
-			const { generatedAt: _faultyAt, ...faultyRest } = report;
-			const { generatedAt: _baselineAt, ...baselineRest } = baselineReport;
-			expect(faultyRest).toEqual(baselineRest);
+			expect(withoutTimestamps(report)).toEqual(withoutTimestamps(baselineReport));
 			expect(calls).toBeGreaterThan(0);
 		});
 
@@ -1026,7 +1035,9 @@ describe('SemanticGraphHealerPlugin', () => {
 			});
 			vi.spyOn(adapter, 'read').mockImplementation(async (path) => {
 				calls.push(`read:${path}`);
-				return '{}';
+				return JSON.stringify({
+					'notes/alpha.md': { embeddings: { 'model-1': { vec: [1, 0] } } },
+				});
 			});
 			const write = vi.spyOn(adapter, 'write');
 			const mkdir = vi.spyOn(adapter, 'mkdir');
