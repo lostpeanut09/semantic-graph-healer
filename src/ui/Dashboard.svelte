@@ -2,6 +2,7 @@
 	import { onDestroy, tick } from 'svelte';
 	import type { FileOutcome } from '../core/repair/repairPlan';
 	import type { Finding } from '../core/detection/types';
+	import type { MocSuggestion } from '../core/analysis/moc';
 	import type { DashboardStore } from './dashboardStore.svelte';
 	import type { DashboardExportFormat } from './dashboardView';
 	import { DETECTOR_FILTER_OPTIONS, type DashboardFilters } from './filters';
@@ -47,6 +48,8 @@
 		onReReason?: (findingId: string) => void | Promise<void>;
 		/** Hands one finding to the 3D view; absent hides the row's 3D action. */
 		onShow3d?: (finding: Finding) => void;
+		/** Hands one MOC suggestion to the repair token flow; absent renders rows read-only. */
+		onCreateMoc?: (suggestion: MocSuggestion) => void;
 	}
 
 	let {
@@ -60,6 +63,7 @@
 		subscribeRationales,
 		onReReason,
 		onShow3d,
+		onCreateMoc,
 	}: Props = $props();
 
 	// --- Dashboard tabs ------------------------------------------------------------------
@@ -138,6 +142,9 @@
 	const analysisMetrics = $derived(store.report?.metrics ?? []);
 	const analysisTotalNotes = $derived(store.report?.graph.nodes ?? 0);
 	const analysisTruncated = $derived(analysisMetrics.length < analysisTotalNotes);
+	// MOC suggestions ride the analysis report; the section is outside the
+	// findings list, so its rows never join the roving-tabindex registry.
+	const mocSuggestions = $derived(store.mocSuggestions);
 
 	// --- Graph popup ---------------------------------------------------------------------
 	// Node detail derives from the invoking finding's first path: its metric
@@ -569,6 +576,26 @@
 	</div>
 	{#if activeTab === 'findings'}
 		<div role="tabpanel" id="sgh-panel-findings" aria-labelledby="sgh-tab-findings">
+		{#if mocSuggestions.length > 0}
+			<section class="sgh-dashboard-mocs" aria-label="Map of content suggestions">
+				<h3 class="sgh-dashboard-mocs-title">Suggested maps of content</h3>
+				<ul class="sgh-dashboard-moc-list">
+					{#each mocSuggestions as moc}
+						<li class="sgh-dashboard-moc-row">
+							<span class="sgh-dashboard-moc-title">{moc.suggestedTitle}</span>
+							<span class="sgh-dashboard-moc-meta">{moc.totalMembers} notes · {percent(moc.score)}</span>
+							{#if onCreateMoc}
+								<button
+									type="button"
+									class="sgh-dashboard-moc-create"
+									onclick={() => onCreateMoc?.(moc)}>Create MOC</button
+								>
+							{/if}
+						</li>
+					{/each}
+				</ul>
+			</section>
+		{/if}
 		<div
 			class="sgh-dashboard-findings"
 			role="list"

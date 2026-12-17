@@ -9,6 +9,7 @@
 import { ItemView, type WorkspaceLeaf } from 'obsidian';
 import { mount, unmount } from 'svelte';
 import type { DetectionReport, Finding } from '../core/detection/types';
+import type { MocSuggestion } from '../core/analysis/moc';
 import Dashboard from './Dashboard.svelte';
 import { DashboardStore } from './dashboardStore.svelte';
 import type { RationaleSubscriber, RationaleSupplier } from './graphDetail';
@@ -39,6 +40,11 @@ export interface DashboardViewDeps {
 	onReReason?: (findingId: string) => void | Promise<void>;
 	/** Hands one finding to the 3D view; absent hides the dashboard's 3D actions. */
 	onShow3d?: (finding: Finding) => void;
+	/**
+	 * Hands one MOC suggestion back to the host's token-gated repair flow.
+	 * The view never writes: the host reviews, confirms and applies.
+	 */
+	onCreateMoc?: (suggestion: MocSuggestion) => void;
 }
 
 /** The dashboard leaf: one Svelte mount per open, disposed store per close. */
@@ -86,6 +92,7 @@ export class DashboardView extends ItemView {
 						: { subscribeRationales: this.deps.subscribeRationales }),
 					...(this.deps.onReReason === undefined ? {} : { onReReason: this.deps.onReReason }),
 					...(this.deps.onShow3d === undefined ? {} : { onShow3d: this.deps.onShow3d }),
+					...(this.deps.onCreateMoc === undefined ? {} : { onCreateMoc: this.deps.onCreateMoc }),
 				},
 			});
 		} catch (error) {

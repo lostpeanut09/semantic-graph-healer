@@ -11,6 +11,7 @@
  * filter values), and every filter mutation also bumps the version counter,
  * so no stale slice can survive a property-by-property filter change.
  */
+import type { MocSuggestion } from '../core/analysis/moc';
 import type { AnalysisReport } from '../core/analysis/types';
 import type {
 	DetectionReport,
@@ -57,6 +58,12 @@ interface FilterMemo {
 	readonly minConfidence: number;
 	readonly result: readonly Finding[];
 }
+
+/**
+ * One shared frozen empty list: with no analysis report the MOC getter returns
+ * this exact identity on every access, so components never see a fresh array.
+ */
+const EMPTY_MOC_SUGGESTIONS: readonly MocSuggestion[] = Object.freeze([]);
 
 /**
  * One store per dashboard leaf, owned by the view and disposed on close -
@@ -152,9 +159,16 @@ export class DashboardStore {
 		return result;
 	}
 
+	/**
+	 * The last analysis report's MOC suggestions by reference, or the shared
+	 * frozen empty list - never a fresh array per access.
+	 */
+	get mocSuggestions(): readonly MocSuggestion[] {
+		return this.analysisReport?.mocSuggestions ?? EMPTY_MOC_SUGGESTIONS;
+	}
+
 	/** Applies a partial filter change by reassigning a fresh filters object and bumping the version. */
-	setFilters(partial: Partial<DashboardFilters>): void {
-		this.filters = { ...this.filters, ...partial };
+	setFilters(partial: Partial<DashboardFilters>): void {		this.filters = { ...this.filters, ...partial };
 		this.version += 1;
 	}
 

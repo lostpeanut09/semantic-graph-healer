@@ -1,6 +1,11 @@
 import { afterEach, describe, it, expect, vi } from 'vitest';
-import { App, Notice, Platform, Plugin } from 'obsidian';
+import { App, Notice, Platform, Plugin, WorkspaceLeaf } from 'obsidian';
+import { flushSync } from 'svelte';
 import SemanticGraphHealerPlugin from '../src/main';
+import type { AnalysisReport } from '../src/core/analysis/types';
+import type { MocSuggestion } from '../src/core/analysis/moc';
+import { DASHBOARD_VIEW_TYPE, DashboardView } from '../src/ui/dashboardView';
+import { RepairConfirmationModal } from '../src/ui/repairConfirmationModal';
 import { INDEX_PROGRESS_EVENT, INDEX_STATE_EVENT } from '../src/core/index/indexState';
 import { VaultIndexService } from '../src/core/index/vaultIndexService';
 import { IndexedDbIndex, vaultDbName } from '../src/infra/indexedDbIndex';
@@ -1311,5 +1316,137 @@ describe('SemanticGraphHealerPlugin', () => {
 			expect(() => plugin.unload()).not.toThrow();
 			expect(dispose).toHaveBeenCalledTimes(1);
 		});
+	});
+});
+
+/**
+ * The mock leaf is constructed with its app (the public typings declare a
+ * no-arg constructor because Obsidian creates leaves itself); cast once.
+ */
+const MockLeaf = WorkspaceLeaf as unknown as new (app: App) => WorkspaceLeaf;
+
+/** One analysis MOC suggestion: the planner's typed payload plus its ranking fields. */
+const mocSuggestion: MocSuggestion = {
+	community: 7,
+	members: ['moc-members/Alpha.md', 'moc-members/Beta.md'],
+	totalMembers: 2,
+	suggestedTitle: 'MOC - Topic',
+	score: 0.75,
+	suggestion: {
+		kind: 'create-moc',
+		payload: {
+			community: 7,
+			title: 'MOC - Topic',
+			members: ['moc-members/Alpha.md', 'moc-members/Beta.md'],
+		},
+	},
+};
+
+describe('MOC creation from the dashboard', () => {
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+
+	const setup = () => {
+		const app = App.createConfigured__({ files: {} });
+		const plugin = new SemanticGraphHealerPlugin(app, createManifest());
+		(plugin as unknown as { data__: unknown }).data__ = {
+			thresholds: { persistIndex: false },
+		};
+		return { app, plugin };
+	};
+
+	/** The factory main registered for the dashboard view type. */
+	const dashboardFactory = (registerSpy: {
+		mock: { calls: [string, unknown][] };
+	}): ((leaf: WorkspaceLeaf) => DashboardView) => {
+		const factory = registerSpy.mock.calls.find(([type]) => type === DASHBOARD_VIEW_TYPE)?.[1];
+		expect(factory).toBeDefined();
+		return factory as (leaf: WorkspaceLeaf) => DashboardView;
+	};
+
+	it('creates the MOC from a dashboard row through review, the confirmation token and the gated apply', async () => {
+		const { app, plugin } = setup();
+		const registerSpy = vi.spyOn(plugin, 'registerView');
+		await plugin.onload();
+		app.workspace.setLayoutReady__();
+		await vi.waitFor(() => expect(plugin.repairService).toBeDefined());
+
+		const view = dashboardFactory(registerSpy)(new MockLeaf(app));
+		await view.onOpen();
+
+		const service = plugin.repairService;
+		const review = vi.spyOn(service, 'review');
+		const apply = vi.spyOn(service, 'apply');
+		const confirm = vi
+			.spyOn(RepairConfirmationModal.prototype, 'confirm')
+			.mockImplementation(async (summary) => ({
+				confirmedByUser: true,
+				planId: summary.planId,
+			}));
+
+		const bus = (plugin as unknown as { reportBus: EventTarget }).reportBus;
+		bus.dispatchEvent(
+			new CustomEvent(ANALYSIS_REPORT_EVENT, {
+				detail: { mocSuggestions: [mocSuggestion] } as unknown as AnalysisReport,
+			}),
+		);
+		flushSync();
+
+		const create = view.contentEl.querySelector<HTMLButtonElement>('.sgh-dashboard-moc-create');
+		expect(create).not.toBeNull();
+		create?.click();
+
+		await vi.waitFor(() => expect(app.vault.getFileByPath('MOC - Topic.md')).not.toBeNull());
+		const file = app.vault.getFileByPath('MOC - Topic.md');
+		if (file !== null) {
+			// The planner's deterministic output: heading plus one link line per member.
+			expect(await app.vault.read(file)).toBe(
+				'# MOC - Topic\n- [[moc-members/Alpha]]\n- [[moc-members/Beta]]\n',
+			);
+		}
+
+		expect(review).toHaveBeenCalledTimes(1);
+		expect(review.mock.calls[0]?.[0]).toEqual(mocSuggestion.suggestion);
+		expect(confirm).toHaveBeenCalledTimes(1);
+		// The MOC path renames the summary it confirms, never forks the flow.
+		expect(confirm.mock.calls[0]?.[0]?.title).toContain('MOC');
+		expect(apply).toHaveBeenCalledTimes(1);
+		expect(apply.mock.calls[0]?.[0]?.id).toBe(confirm.mock.calls[0]?.[0]?.planId);
+		expect(apply.mock.calls[0]?.[1]).toEqual({
+			confirmedByUser: true,
+			planId: confirm.mock.calls[0]?.[0]?.planId,
+		});
+		await view.onClose();
+	});
+
+	it('forwards onCreateMoc to the mounted dashboard and exposes no executor or vault handle to the view', async () => {
+		const { app, plugin } = setup();
+		const registerSpy = vi.spyOn(plugin, 'registerView');
+		await plugin.onload();
+
+		const view = dashboardFactory(registerSpy)(new MockLeaf(app));
+		const deps = (view as unknown as { deps: Record<string, unknown> }).deps;
+		expect(typeof deps['onCreateMoc']).toBe('function');
+		for (const forbidden of ['vault', 'executor', 'repairService']) {
+			expect(Object.prototype.hasOwnProperty.call(deps, forbidden)).toBe(false);
+			// The view is a strict-proxy mock: an unmocked property access throws,
+			// so ownership is checked without ever reading the property.
+			expect(Object.prototype.hasOwnProperty.call(view, forbidden)).toBe(false);
+		}
+
+		await view.onOpen();
+		const bus = (plugin as unknown as { reportBus: EventTarget }).reportBus;
+		bus.dispatchEvent(
+			new CustomEvent(ANALYSIS_REPORT_EVENT, {
+				detail: { mocSuggestions: [mocSuggestion] } as unknown as AnalysisReport,
+			}),
+		);
+		flushSync();
+
+		// The mounted component received the prop: the row renders its Create control.
+		expect(view.contentEl.querySelectorAll('.sgh-dashboard-moc-row')).toHaveLength(1);
+		expect(view.contentEl.querySelector('.sgh-dashboard-moc-create')).not.toBeNull();
+		await view.onClose();
 	});
 });

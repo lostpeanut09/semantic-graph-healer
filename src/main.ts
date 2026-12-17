@@ -37,6 +37,7 @@ import { InlineGraphRunner } from './core/index/inlineGraphRunner';
 import { routeGraphRunner } from './core/index/thresholds';
 import { VaultIndexService } from './core/index/vaultIndexService';
 import type { AnalysisReport } from './core/analysis/types';
+import type { MocSuggestion } from './core/analysis/moc';
 import type { DetectionReport, Finding, Suggestion, SuggestionKind } from './core/detection/types';
 import { compareCodeUnits } from './core/detection/id';
 import { DEFAULT_REPAIR_CONSTANTS } from './core/repair/constants';
@@ -526,6 +527,7 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 				onRepair: (finding) => this.repairFinding(finding),
 				onApplyAll: (selectedIds) => this.applyAllFromDashboard(selectedIds),
 				onIgnore: (finding) => this.ignoreFinding(finding),
+				onCreateMoc: (suggestion) => this.createMocFromSuggestion(suggestion),
 				onExport: (format, snapshot) => {
 					void this.exportFromDashboard(format, snapshot);
 				},
@@ -1573,26 +1575,55 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 	}
 
 	/**
+	 * The one token-gated repair flow behind every single-suggestion surface:
+	 * review into a plan, confirm through the modal, apply exactly once with
+	 * its token, and report the typed outcome. The optional title lets a
+	 * surface name the plan it confirms without forking the flow, so the MOC
+	 * path and the finding path cannot drift.
+	 */
+	private async runRepairTokenFlow(suggestion: Suggestion, title?: string): Promise<void> {
+		const reviewed = await this.reviewSuggestion(suggestion);
+		if (reviewed === null) {
+			new Notice('Nothing to repair for this suggestion');
+			return;
+		}
+		const summary = title === undefined ? reviewed.summary : { ...reviewed.summary, title };
+		const token = await new RepairConfirmationModal(this.app).confirm(summary);
+		if (token === null) return;
+		new Notice(await reviewed.apply(token));
+	}
+
+	/** One repair failure becomes a typed Notice; only a vault error keeps its message. */
+	private notifyRepairFailure(cause: unknown): void {
+		const error = toGraphError(cause);
+		const detail = error.kind === 'vault' ? `: ${error.message}` : '';
+		new Notice(`Semantic Graph Healer: repair failed (${error.kind})${detail}`);
+	}
+
+	/**
 	 * A dashboard row's Repair action: the same bounded token flow as the
 	 * repair command - review this finding's suggestion, confirmation modal,
 	 * then apply with the modal's token exactly once. The UI reaches this only
 	 * through the injected callback and holds no executor (T-09-02).
 	 */
 	private repairFinding(finding: Finding): void {
-		void (async () => {
-			const reviewed = await this.reviewSuggestion(finding.suggestion);
-			if (reviewed === null) {
-				new Notice('Nothing to repair for this finding');
-				return;
-			}
-			const token = await new RepairConfirmationModal(this.app).confirm(reviewed.summary);
-			if (token === null) return;
-			new Notice(await reviewed.apply(token));
-		})().catch((cause: unknown) => {
-			const error = toGraphError(cause);
-			const detail = error.kind === 'vault' ? `: ${error.message}` : '';
-			new Notice(`Semantic Graph Healer: repair failed (${error.kind})${detail}`);
+		void this.runRepairTokenFlow(finding.suggestion).catch((cause: unknown) => {
+			this.notifyRepairFailure(cause);
 		});
+	}
+
+	/**
+	 * A dashboard MOC row's Create action: the analysis suggestion re-enters
+	 * the same review/modal/token/apply seam as every repair, with the summary
+	 * retitled for the created map of content. The planner - never the UI -
+	 * owns the target path and its safety checks (T-131-03, T-131-04).
+	 */
+	private createMocFromSuggestion(moc: MocSuggestion): void {
+		void this.runRepairTokenFlow(moc.suggestion, `Create map of content: ${moc.suggestedTitle}`).catch(
+			(cause: unknown) => {
+				this.notifyRepairFailure(cause);
+			},
+		);
 	}
 
 	/**
