@@ -9,7 +9,7 @@
 import { compareCodeUnits } from '../../core/detection/id';
 import type { EdgeKind } from '../../model/graph';
 import { THREE_D_CONSTANTS } from './constants';
-import type { PaletteConstants, Rgb } from './constants';
+import type { EdgeColorConstants, PaletteConstants, Rgb } from './constants';
 
 export type { Rgb };
 
@@ -63,13 +63,16 @@ export type EdgeColorFn = (kind: EdgeKind, confidence: number) => Rgb;
  * lightness between the configured bounds. Out-of-range and non-finite
  * confidence clamp (non-finite to the dimmest color).
  */
-export const defaultEdgeColor: EdgeColorFn = (kind, confidence) => {
+export function defaultEdgeColor(
+	kind: EdgeKind,
+	confidence: number,
+	constants: EdgeColorConstants = THREE_D_CONSTANTS.edgeColor,
+): Rgb {
 	const clamped = clamp01(Number.isFinite(confidence) ? confidence : 0);
 	const lightness =
-		THREE_D_CONSTANTS.edgeColor.minLightness +
-		clamped * (THREE_D_CONSTANTS.edgeColor.maxLightness - THREE_D_CONSTANTS.edgeColor.minLightness);
-	return withLightness(THREE_D_CONSTANTS.edgeColor.kindBases[kind], lightness);
-};
+		constants.minLightness + clamped * (constants.maxLightness - constants.minLightness);
+	return withLightness(constants.kindBases[kind], lightness);
+}
 
 /** Ghost node color: the palette's neutral ghost tone. */
 export function ghostColor(

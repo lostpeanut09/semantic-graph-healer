@@ -98,6 +98,21 @@ describe('defaultEdgeColor', () => {
 		}
 	});
 
+	it('honors injected edge color constants', () => {
+		const edgeColor = {
+			kindBases: {
+				explicit: { r: 0, g: 0, b: 1 },
+				semantic: { r: 0, g: 1, b: 0 },
+				inferred: { r: 1, g: 0, b: 0 },
+				ai_generated: { r: 1, g: 1, b: 0 },
+			},
+			minLightness: 0.5,
+			maxLightness: 0.5,
+		};
+
+		expect(defaultEdgeColor('explicit', 0.25, edgeColor)).toEqual({ r: 0, g: 0, b: 1 });
+	});
+
 	it('clamps out-of-range and non-finite confidence into the lightness range', () => {
 		expect(defaultEdgeColor('explicit', 4)).toEqual(defaultEdgeColor('explicit', 1));
 		expect(defaultEdgeColor('explicit', -2)).toEqual(defaultEdgeColor('explicit', 0));

@@ -7,7 +7,11 @@
  * That keeps the eager bundle clean and the contents exactly assertable (T-11-07).
  */
 import type { EdgeKind } from '../../model/graph';
-import { THREE_D_CONSTANTS, type GeometryConstants } from './constants';
+import {
+	THREE_D_CONSTANTS,
+	type GeometryConstants,
+	type PaletteConstants,
+} from './constants';
 import type { AggregateEdge, AggregateNode } from './lod';
 import { communityColor, ghostColor, type EdgeColorFn, type Rgb } from './palette';
 
@@ -57,6 +61,7 @@ export function buildNodeInstances(
 	nodes: readonly VisualNode[],
 	ranks: ReadonlyMap<number, number>,
 	constants: GeometryConstants = THREE_D_CONSTANTS.geometry,
+	palette: PaletteConstants = THREE_D_CONSTANTS.palette,
 ): NodeBuffers {
 	let count = 0;
 	for (const node of nodes) {
@@ -82,7 +87,10 @@ export function buildNodeInstances(
 		matrices[base + 14] = position[2];
 		matrices[base + 15] = 1;
 
-		const color = node.ghost === true ? ghostColor() : communityColor(node.community, ranks);
+		const color =
+			node.ghost === true
+				? ghostColor(palette)
+				: communityColor(node.community, ranks, palette);
 		colors[cursor * 3] = color.r;
 		colors[cursor * 3 + 1] = color.g;
 		colors[cursor * 3 + 2] = color.b;

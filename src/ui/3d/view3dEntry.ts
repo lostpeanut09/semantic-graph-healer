@@ -412,6 +412,7 @@ async function mountView3d(
 				[...aggregateNodes, ...ghostNodes],
 				ranks,
 				constants.geometry,
+				constants.palette,
 			);
 			edgeBuffers = buildAggregateEdgeSegments(
 				[...aggregateEdgeMap.values()].slice(0, plan.edgeLimit),
@@ -437,11 +438,16 @@ async function mountView3d(
 					ghost: true,
 				});
 			}
-			nodeBuffers = buildNodeInstances(nodes, ranks, constants.geometry);
+			nodeBuffers = buildNodeInstances(
+				nodes,
+				ranks,
+				constants.geometry,
+				constants.palette,
+			);
 			edgeBuffers = buildEdgeSegments(
 				sampleEdges(allEdges, plan.edgeLimit).map(toVisualEdge),
 				positionOf,
-				defaultEdgeColor,
+				(kind, confidence) => defaultEdgeColor(kind, confidence, constants.edgeColor),
 			);
 			labelEntries = nodes
 				.filter((node) => node.position !== undefined)

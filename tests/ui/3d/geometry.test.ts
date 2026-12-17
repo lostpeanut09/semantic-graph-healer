@@ -79,6 +79,26 @@ describe('buildNodeInstances', () => {
 		});
 	});
 
+	it('uses the injected palette for ranked, tail and ghost colors', () => {
+		const palette = {
+			...THREE_D_CONSTANTS.palette,
+			okabeIto: [{ r: 1, g: 0, b: 0 }],
+			neutralTail: { r: 0.1, g: 0.2, b: 0.3 },
+			ghost: { r: 0.4, g: 0.5, b: 0.6 },
+		};
+		const nodes = [
+			node({ path: 'ranked.md', position: [0, 0, 0], community: 7 }),
+			node({ path: 'tail.md', position: [1, 0, 0], community: null }),
+			node({ path: 'ghost', position: [2, 0, 0], community: null, ghost: true }),
+		];
+
+		const buffers = buildNodeInstances(nodes, RANKS, GEOMETRY, palette);
+
+		expect(colorAt(buffers, 0)).toBe(colorKey(palette.okabeIto[0]!));
+		expect(colorAt(buffers, 1)).toBe(colorKey(palette.neutralTail));
+		expect(colorAt(buffers, 2)).toBe(colorKey(palette.ghost));
+	});
+
 	it('skips a node with no position instead of writing a matrix at the origin', () => {
 		const nodes = [
 			node({ path: 'placed.md', position: [5, -1, 2], degree: 1 }),

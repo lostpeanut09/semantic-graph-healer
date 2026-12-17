@@ -655,6 +655,46 @@ describe('LOD consumption', () => {
 		expect(edges.geometry.getAttribute('position').array.length).toBe(12);
 	});
 
+	it('threads injected palette and edge color constants into the scene buffers', async () => {
+		const customPalette = [{ r: 0.123, g: 0.456, b: 0.789 }];
+		const constants: ThreeDConstants = {
+			...THREE_D_CONSTANTS,
+			palette: { ...THREE_D_CONSTANTS.palette, okabeIto: customPalette },
+			edgeColor: {
+				...THREE_D_CONSTANTS.edgeColor,
+				kindBases: {
+					...THREE_D_CONSTANTS.edgeColor.kindBases,
+					explicit: { r: 1, g: 0, b: 0 },
+				},
+				minLightness: 0.5,
+				maxLightness: 0.5,
+			},
+		};
+		const harness = createHarness({
+			constants,
+			metrics: [metric('a.md', 5)],
+			files: ['a.md', 'b.md'],
+			edges: { 'a.md': [edge('a.md', 'b.md')] },
+		});
+
+		await harness.view.onOpen();
+
+		const scene = harness.renderers[0]!.renders[0]!.scene;
+		const nodes = findBySceneName(scene, 'nodes') as InstancedMesh;
+		const nodeColors = nodes.instanceColor!.array;
+		expect(`${nodeColors[0]!},${nodeColors[1]!},${nodeColors[2]!}`).toBe(
+			`${Math.fround(customPalette[0]!.r)},${Math.fround(customPalette[0]!.g)},${Math.fround(customPalette[0]!.b)}`,
+		);
+		const edges = findBySceneName(scene, 'edges') as LineSegments;
+		const edgeColors = edges.geometry.getAttribute('color').array;
+		for (let vertex = 0; vertex < 2; vertex += 1) {
+			const base = vertex * 3;
+			expect(`${edgeColors[base]!},${edgeColors[base + 1]!},${edgeColors[base + 2]!}`).toBe(
+				'1,0,0',
+			);
+		}
+	});
+
 	it('samples edges to the plan limit by priority in the reduced tier', async () => {
 		const constants = withLod({
 			fullMaxNodes: 4,
