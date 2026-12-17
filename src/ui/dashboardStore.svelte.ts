@@ -91,7 +91,11 @@ export class DashboardStore {
 	report = $state.raw<DetectionReport | null>(null);
 	/** The last analysis report, by reference; the analysis views derive from it. */
 	analysisReport = $state.raw<AnalysisReport | null>(null);
-	/** Bumped once per applied report and per filter mutation; lets tests count live subscriptions. */
+	/**
+	 * Bumped once per applied report (detection or analysis), per filter mutation
+	 * and per ignore-list change; it is the memo's invalidation counter, so every
+	 * derived slice recomputes when a source behind it changed.
+	 */
 	version = $state(0);
 	/** Session-only filter state (never persisted); reassigned per mutation. */
 	filters: DashboardFilters = $state({ ...DEFAULT_DASHBOARD_FILTERS });
@@ -225,7 +229,10 @@ export class DashboardStore {
 		this.version += 1;
 	}
 
-	/** Unsubscribes from all three event targets. Idempotent and terminal, like the refresh scheduler. */
+	/**
+	 * Unsubscribes every listener it registered (two event targets, five
+	 * listeners). Idempotent and terminal, like the refresh scheduler.
+	 */
 	dispose(): void {
 		if (this.disposed) return;
 		this.disposed = true;

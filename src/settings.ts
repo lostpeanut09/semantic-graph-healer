@@ -77,7 +77,8 @@ const PROFILED_CONTROL_KEYS: ReadonlySet<string> = new Set([
  * Per-deps save tails: overlapping persist cycles are serialized so a second
  * cycle never merges over a snapshot taken before the first cycle saved
  * (which would silently resurrect the first edit). Keyed weakly by the deps
- * object, mirroring the learned-weight write chain in main.
+ * object - the plugin instance in production - so every writer in this module
+ * and the keychain's fresh-read commit share one tail.
  */
 const persistTails = new WeakMap<object, Promise<void>>();
 
