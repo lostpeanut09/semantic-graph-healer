@@ -48,6 +48,23 @@ const datacoreReady = (version = '0.1.29', api: unknown = datacoreApi()) => ({
 	api,
 });
 
+/** The exact Breadcrumbs 4.x BCAPI surface the deep probe requires. */
+const breadcrumbsApi = (overrides: Record<string, unknown> = {}) => ({
+	get_neighbours: (path?: string) => {
+		void path;
+		return undefined;
+	},
+	fields: [{ label: 'up' }],
+	field_groups: [{ label: 'Directions', fields: ['up', 'down'] }],
+	...overrides,
+});
+
+/** A Breadcrumbs plugin-shaped fixture on the moved 4.x line (version overridable for probes). */
+const breadcrumbsReady = (version = '4.23.0', api: unknown = breadcrumbsApi()) => ({
+	manifest: { id: 'breadcrumbs', name: 'Breadcrumbs', version },
+	api,
+});
+
 type NoticeHook = { constructor__(message: DocumentFragment | string, duration?: number): void };
 const noticeSpy = () => vi.spyOn(Notice.prototype as unknown as NoticeHook, 'constructor__');
 
@@ -184,10 +201,14 @@ describe('CapabilityMatrix', () => {
 		it('reports all ready without any install label', () => {
 			const app = createConfiguredApp();
 			for (const id of CAPABILITY_CANDIDATES) {
-				// Datacore and Smart Connections are ready only through their deep
-				// surface probes, so their all-ready fixtures carry the exact shapes.
+				// Datacore, Breadcrumbs and Smart Connections are ready only through
+				// their deep surface probes, so their all-ready fixtures carry the exact shapes.
 				if (id === 'datacore') {
 					pluginsOf(app).registerPlugin__('datacore', datacoreReady());
+					continue;
+				}
+				if (id === 'breadcrumbs') {
+					pluginsOf(app).registerPlugin__('breadcrumbs', breadcrumbsReady());
 					continue;
 				}
 				const extra =
@@ -333,6 +354,123 @@ describe('CapabilityMatrix', () => {
 			});
 			expect(() => matrix.pluginFor('datacore')).not.toThrow();
 			expect(matrix.pluginFor('datacore')).toBeUndefined();
+		});
+	});
+
+	describe('breadcrumbs deep probe', () => {
+		it('is api-ready only for a 4.x manifest with callable get_neighbours and reachable fields/field_groups', () => {
+			const app = createConfiguredApp();
+			pluginsOf(app).registerPlugin__('breadcrumbs', breadcrumbsReady());
+			const matrix = new CapabilityMatrix(app);
+
+			expect(matrix.hasBreadcrumbsEdges()).toBe(false);
+			matrix.evaluate();
+
+			expect(matrix.stateOf('breadcrumbs')).toBe('api-ready');
+			expect(matrix.hasBreadcrumbsEdges()).toBe(true);
+			expect(matrix.pluginFor('breadcrumbs')).toBeDefined();
+		});
+
+		it('reaches api-ready through the global BCAPI fallback on a 4.x manifest', () => {
+			const globals = globalThis as unknown as Record<string, unknown>;
+			const previous = globals['BCAPI'];
+			globals['BCAPI'] = breadcrumbsApi();
+			try {
+				const app = createConfiguredApp();
+				pluginsOf(app).registerPlugin__('breadcrumbs', {
+					manifest: { id: 'breadcrumbs', name: 'Breadcrumbs', version: '4.23.0' },
+				});
+				const matrix = new CapabilityMatrix(app);
+				matrix.evaluate();
+
+				expect(matrix.stateOf('breadcrumbs')).toBe('api-ready');
+				expect(matrix.hasBreadcrumbsEdges()).toBe(true);
+			} finally {
+				if (previous === undefined) delete globals['BCAPI'];
+				else globals['BCAPI'] = previous;
+			}
+		});
+
+		it('never flips to api-ready for absent, disabled, 3.x, wrong-shape or hostile surfaces', () => {
+			const absent = new CapabilityMatrix(createConfiguredApp());
+			absent.evaluate();
+			expect(absent.stateOf('breadcrumbs')).toBe('missing');
+			expect(absent.hasBreadcrumbsEdges()).toBe(false);
+
+			const manifestOnlyApp = createConfiguredApp();
+			pluginsOf(manifestOnlyApp).manifests['breadcrumbs'] = {
+				id: 'breadcrumbs',
+				name: 'Breadcrumbs',
+				version: '4.23.0',
+			};
+			const manifestOnly = new CapabilityMatrix(manifestOnlyApp);
+			manifestOnly.evaluate();
+			expect(manifestOnly.stateOf('breadcrumbs')).toBe('installed');
+			expect(manifestOnly.hasBreadcrumbsEdges()).toBe(false);
+
+			const hostileApi: Record<string, unknown> = {};
+			for (const key of ['get_neighbours', 'fields', 'field_groups']) {
+				Object.defineProperty(hostileApi, key, {
+					enumerable: true,
+					configurable: true,
+					get(): never {
+						throw new Error(`hostile api getter: ${key}`);
+					},
+				});
+			}
+			const hostilePlugin: Record<string, unknown> = {
+				manifest: { id: 'breadcrumbs', name: 'Breadcrumbs', version: '4.23.0' },
+			};
+			Object.defineProperty(hostilePlugin, 'api', {
+				enumerable: true,
+				configurable: true,
+				get(): never {
+					throw new Error('hostile plugin getter: api');
+				},
+			});
+
+			const variants: unknown[] = [
+				installed('breadcrumbs', { api: {} }),
+				breadcrumbsReady('3.9.0'),
+				breadcrumbsReady('4.23.0', { get_neighbours: () => undefined }),
+				breadcrumbsReady('4.23.0', { get_neighbours: () => undefined, fields: [] }),
+				breadcrumbsReady('4.23.0', { fields: [], field_groups: [] }),
+				hostilePlugin,
+				breadcrumbsReady('4.23.0', hostileApi),
+			];
+			for (const plugin of variants) {
+				const app = createConfiguredApp();
+				pluginsOf(app).registerPlugin__('breadcrumbs', plugin);
+				const matrix = new CapabilityMatrix(app);
+
+				expect(() => matrix.evaluate()).not.toThrow();
+				expect(matrix.stateOf('breadcrumbs')).toBe('enabled');
+				expect(matrix.hasBreadcrumbsEdges()).toBe(false);
+			}
+		});
+
+		it('keeps hasBreadcrumbsEdges false for a hostile global BCAPI without throwing', () => {
+			const globals = globalThis as unknown as Record<string, unknown>;
+			const previous = globals['BCAPI'];
+			globals['BCAPI'] = {
+				get get_neighbours(): never {
+					throw new Error('hostile global BCAPI getter');
+				},
+			};
+			try {
+				const app = createConfiguredApp();
+				pluginsOf(app).registerPlugin__('breadcrumbs', {
+					manifest: { id: 'breadcrumbs', name: 'Breadcrumbs', version: '4.23.0' },
+				});
+				const matrix = new CapabilityMatrix(app);
+
+				expect(() => matrix.evaluate()).not.toThrow();
+				expect(matrix.stateOf('breadcrumbs')).toBe('enabled');
+				expect(matrix.hasBreadcrumbsEdges()).toBe(false);
+			} finally {
+				if (previous === undefined) delete globals['BCAPI'];
+				else globals['BCAPI'] = previous;
+			}
 		});
 	});
 

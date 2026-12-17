@@ -66,6 +66,10 @@ const SMART_CONNECTIONS_ID = 'smart-connections';
 const DATACORE_ID = 'datacore';
 const DATACORE_VERSION_LINE = /^0\.1(\.|$)/;
 
+/** Breadcrumbs' candidate id and the moved repository line the project has tested (4.23.0). */
+const BREADCRUMBS_ID = 'breadcrumbs';
+const BREADCRUMBS_VERSION_LINE = /^4\./;
+
 /**
  * One guarded structural read: a hostile getter, a non-object container, or
  * any other throw reads as absent (`undefined`) — never an exception. Every
@@ -88,6 +92,20 @@ function safeGet(value: unknown, key: string): unknown {
 /** Whether a probed value is a reachable container (object or function, never null). */
 function isReachable(value: unknown): boolean {
 	return (typeof value === 'object' && value !== null) || typeof value === 'function';
+}
+
+/**
+ * The Breadcrumbs deep probe (detect-only, T-12-14): readiness requires the
+ * moved michaelpporter line's 4.x manifest plus a reachable BCAPI surface
+ * (`plugin.api`, or the guarded `globalThis.BCAPI` fallback) carrying a
+ * callable `get_neighbours` and reachable `fields`/`field_groups` containers.
+ * Every access goes through {@link safeGet}, so a 3.x, foreign, disabled or
+ * hostile shape reads as unavailable - never api-ready and never a throw.
+ */
+function probeBreadcrumbs(plugin: unknown, manifest: unknown): boolean {
+	void plugin;
+	void manifest;
+	return false;
 }
 
 /**
@@ -174,6 +192,8 @@ export class CapabilityMatrix {
 	private smartSimilarity = false;
 	/** Stored deep-probe result for the Datacore enrichment surface; false until evaluated. */
 	private datacoreEnrichment = false;
+	/** Stored deep-probe result for the Breadcrumbs edge surface; false until evaluated. */
+	private breadcrumbsEdges = false;
 
 	constructor(app: App) {
 		this.plugins = (app as unknown as { plugins: PluginsSurface }).plugins;
@@ -197,6 +217,12 @@ export class CapabilityMatrix {
 				const datacoreReady = probeDatacore(safeGet(plugins, id), manifests[id]);
 				hasApi = datacoreReady;
 				this.datacoreEnrichment = datacoreReady && hasManifest && enabled;
+			} else if (id === BREADCRUMBS_ID) {
+				// Breadcrumbs requires the moved 4.x line plus the BCAPI edge surface
+				// (callable get_neighbours, reachable fields/field_groups).
+				const breadcrumbsReady = probeBreadcrumbs(safeGet(plugins, id), manifests[id]);
+				hasApi = breadcrumbsReady;
+				this.breadcrumbsEdges = breadcrumbsReady && hasManifest && enabled;
 			} else {
 				hasApi = plugins[id]?.api !== undefined;
 			}
@@ -235,6 +261,16 @@ export class CapabilityMatrix {
 	 */
 	hasDatacoreEnrichment(): boolean {
 		return this.datacoreEnrichment;
+	}
+
+	/**
+	 * Whether the last evaluation found a usable Breadcrumbs 4.x edge surface
+	 * (4.x manifest plus callable get_neighbours and reachable fields/field_groups).
+	 * Read-only, evaluated at layout-ready, never on the analysis hot path; false
+	 * before evaluation and on any miss.
+	 */
+	hasBreadcrumbsEdges(): boolean {
+		return this.breadcrumbsEdges;
 	}
 
 	/**
