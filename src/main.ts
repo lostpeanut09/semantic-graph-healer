@@ -467,8 +467,10 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 			},
 			// The fresh-read commit for fallback mutations: on the same persist
 			// tail as every other settings write, it re-reads raw data.json,
-			// applies the mutator to the parsed value, and writes back ONLY the
-			// ai section - a synced change to any other section survives.
+			// applies the (possibly async) mutator to the parsed value, and
+			// writes back ONLY the ai section - a synced change to any other
+			// section survives. The mutator runs inside the tail so a seal reads
+			// the seed this commit will actually persist.
 			update: (mutate) =>
 				enqueuePersist(this, async () => {
 					const raw: unknown = await this.loadData();
@@ -476,7 +478,9 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 						raw && typeof raw === 'object' && !Array.isArray(raw)
 							? (raw as Record<string, unknown>)
 							: {};
-					const mergedRaw = { ...base, ai: mutate(parseJsonSafe(raw, settingsSchema, this.settings)).ai };
+					const current = parseJsonSafe(raw, settingsSchema, this.settings);
+					const mutated = await mutate(current);
+					const mergedRaw = { ...base, ai: mutated.ai };
 					await this.saveData(mergedRaw);
 					this.settings = parseJsonSafe(mergedRaw, settingsSchema, this.settings);
 				}),

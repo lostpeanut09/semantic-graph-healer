@@ -33,19 +33,25 @@ function makeSettings() {
 }
 
 /**
- * A double whose `update` mutates the live value at call time (the production
- * accessor serializes and re-reads; here the fresh read is what matters).
+ * A double whose `update` serializes mutators on a tail and mutates the live
+ * value at call time - the production accessor's two guarantees (enqueuePersist
+ * serialization plus the fresh read) are exactly what the seal relies on.
  */
 function makeUpdatingSettings() {
 	let current: PluginSettings = settingsSchema.parse({ ai: {}, diagnostics: {}, thresholds: {} });
+	let tail: Promise<unknown> = Promise.resolve();
 	return {
 		accessor: {
 			read: () => current,
 			write: (next: PluginSettings) => {
 				current = next;
 			},
-			update: (mutate: (current: PluginSettings) => PluginSettings) => {
-				current = mutate(current);
+			update: (mutate: (current: PluginSettings) => PluginSettings | Promise<PluginSettings>) => {
+				const run = tail.then(async () => {
+					current = await mutate(current);
+				});
+				tail = run.catch(() => undefined);
+				return run;
 			},
 		},
 		snapshot: () => current,
@@ -270,11 +276,12 @@ describe('KeychainService sghk1 fallback', () => {
 		expect(await service.get('third-id')).toBeNull();
 	});
 
-	it('keeps both records when two fallback writes race and a clear drops only its own id', async () => {
+	it('keeps both records when two fallback writes race on a device with no seed and a clear drops only its own id', async () => {
+		// No pre-seeded seed: both writes start from `fallbackSeed: null`, so the
+		// race exercises the mint path. A seed captured before the serialized
+		// commit would let the second write mint and persist its own seed,
+		// orphaning the first record (the AES-GCM key derives from seed + salt).
 		const settings = makeUpdatingSettings();
-		const base = settings.snapshot();
-		const seed = btoa(String.fromCharCode(...new Uint8Array(32)));
-		settings.accessor.write({ ...base, ai: { ...base.ai, fallbackSeed: seed } });
 		const service = new KeychainService(unavailableStorage(), settings.accessor);
 
 		await Promise.all([
@@ -290,6 +297,34 @@ describe('KeychainService sghk1 fallback', () => {
 		await service.clear('first-id');
 		expect(settings.snapshot().ai.fallbackKeys['first-id']).toBeUndefined();
 		expect(settings.snapshot().ai.fallbackKeys['second-id']).toBeDefined();
+	});
+
+	it('seals against a seed that changed between read and commit instead of overwriting it', async () => {
+		// A synced data.json can land after `writeFallback` reads its snapshot but
+		// before the serialized commit applies the mutator. Overwriting the newer
+		// seed would leave every record sealed under it permanently undecryptable.
+		const external = btoa(String.fromCharCode(...new Uint8Array(32).fill(7)));
+		let current: PluginSettings = settingsSchema.parse({ ai: {}, diagnostics: {}, thresholds: {} });
+		let changed = false;
+		const accessor: SettingsAccessor = {
+			read: () => current,
+			write: (next) => {
+				current = next;
+			},
+			update: async (mutate) => {
+				if (!changed) {
+					changed = true;
+					current = { ...current, ai: { ...current.ai, fallbackSeed: external } };
+				}
+				current = await mutate(current);
+			},
+		};
+		const service = new KeychainService(unavailableStorage(), accessor);
+
+		await service.set('first-id', 'secret-value');
+
+		expect(current.ai.fallbackSeed).toBe(external);
+		await expect(service.get('first-id')).resolves.toBe('secret-value');
 	});
 
 	it('derives the fallback key at exactly 220000 iterations', () => {

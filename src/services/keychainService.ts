@@ -39,7 +39,9 @@ export interface SettingsAccessor {
 	 * snapshot read earlier. Without it the service falls back to
 	 * `write(mutate(read()))`, which is only safe when nothing else writes.
 	 */
-	update?(mutate: (current: PluginSettings) => PluginSettings): void | Promise<void>;
+	update?(
+		mutate: (current: PluginSettings) => PluginSettings | Promise<PluginSettings>,
+	): void | Promise<void>;
 }
 
 /**
@@ -302,47 +304,58 @@ export class KeychainService {
 	}
 
 	private async writeFallback(id: string, value: string): Promise<void> {
-		const settings = this.settings.read();
-		let seed = settings.ai.fallbackSeed;
-		let seedBytes = seed === null ? null : decodeBase64(seed);
-		if (!seedBytes || seedBytes.length !== SEED_BYTES) {
-			// The seed is the only key-wrapping material; there is no trustworthy device-bound
-			// source when SecretStorage is absent. Mint once (or re-mint over a corrupt or
-			// wrong-length persisted value), persist, and disclose honestly. WR-02: a
-			// wrong-length seed would write a record that can never be read back.
-			const minted = crypto.getRandomValues(new Uint8Array(SEED_BYTES));
-			seed = toBase64(minted);
-			seedBytes = minted;
-			new Notice(DISCLOSURE_MESSAGE);
-		}
-		const existingRecord = this.ownFallback(id);
-		const existing = existingRecord ? this.parseRecord(existingRecord) : null;
-		const salt = existing?.salt ?? crypto.getRandomValues(new Uint8Array(SALT_BYTES));
-		const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES));
-		const key = await deriveFallbackKey(seedBytes, salt);
-		const sealed = new Uint8Array(
-			await crypto.subtle.encrypt(
-				{ name: 'AES-GCM', iv },
-				key,
-				new Uint8Array(new TextEncoder().encode(value)),
-			),
-		);
-		const ciphertext = sealed.subarray(0, sealed.length - TAG_BYTES);
-		const tag = sealed.subarray(sealed.length - TAG_BYTES);
-		const record = new Uint8Array(SALT_BYTES + IV_BYTES + TAG_BYTES + ciphertext.length);
-		record.set(salt, 0);
-		record.set(iv, SALT_BYTES);
-		record.set(tag, SALT_BYTES + IV_BYTES);
-		record.set(ciphertext, SALT_BYTES + IV_BYTES + TAG_BYTES);
-		const sealedRecord = SGHK1_PREFIX + toBase64(record);
-		await this.commitFallback((current) => ({
-			...current,
-			ai: {
-				...current.ai,
-				fallbackKeys: { ...current.ai.fallbackKeys, [id]: sealedRecord },
-				fallbackSeed: seed,
-			},
-		}));
+		// The whole seal runs inside the serialized commit: the seed is read from
+		// the freshly persisted settings, minted only when absent, and never
+		// overwritten from a snapshot captured before a concurrent change. The
+		// seed is the only wrapping material for every existing record, so a
+		// stale write would leave the sibling records permanently undecryptable.
+		let disclosed = false;
+		await this.commitFallback(async (current) => {
+			const persistedSeed = current.ai.fallbackSeed;
+			let seed = persistedSeed;
+			let seedBytes = persistedSeed === null ? null : decodeBase64(persistedSeed);
+			if (!seedBytes || seedBytes.length !== SEED_BYTES) {
+				// The seed is the only key-wrapping material; there is no trustworthy device-bound
+				// source when SecretStorage is absent. Mint once (or re-mint over a corrupt or
+				// wrong-length persisted value), persist, and disclose honestly. WR-02: a
+				// wrong-length seed would write a record that can never be read back.
+				const minted = crypto.getRandomValues(new Uint8Array(SEED_BYTES));
+				seed = toBase64(minted);
+				seedBytes = minted;
+				disclosed = true;
+			}
+			const existingRecord = Object.prototype.hasOwnProperty.call(current.ai.fallbackKeys, id)
+				? current.ai.fallbackKeys[id]
+				: undefined;
+			const existing = existingRecord ? this.parseRecord(existingRecord) : null;
+			const salt = existing?.salt ?? crypto.getRandomValues(new Uint8Array(SALT_BYTES));
+			const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES));
+			const key = await deriveFallbackKey(seedBytes, salt);
+			const sealed = new Uint8Array(
+				await crypto.subtle.encrypt(
+					{ name: 'AES-GCM', iv },
+					key,
+					new Uint8Array(new TextEncoder().encode(value)),
+				),
+			);
+			const ciphertext = sealed.subarray(0, sealed.length - TAG_BYTES);
+			const tag = sealed.subarray(sealed.length - TAG_BYTES);
+			const record = new Uint8Array(SALT_BYTES + IV_BYTES + TAG_BYTES + ciphertext.length);
+			record.set(salt, 0);
+			record.set(iv, SALT_BYTES);
+			record.set(tag, SALT_BYTES + IV_BYTES);
+			record.set(ciphertext, SALT_BYTES + IV_BYTES + TAG_BYTES);
+			return {
+				...current,
+				ai: {
+					...current.ai,
+					fallbackKeys: { ...current.ai.fallbackKeys, [id]: SGHK1_PREFIX + toBase64(record) },
+					fallbackSeed: seed,
+				},
+			};
+		});
+		// Outside the critical section: the disclosure fires once per mint that actually committed.
+		if (disclosed) new Notice(DISCLOSURE_MESSAGE);
 	}
 
 	/**
@@ -364,11 +377,13 @@ export class KeychainService {
 	 * settings write), so a synced change or a sibling record is never
 	 * clobbered by a stale snapshot. Plain read/write doubles keep working.
 	 */
-	private async commitFallback(mutate: (current: PluginSettings) => PluginSettings): Promise<void> {
+	private async commitFallback(
+		mutate: (current: PluginSettings) => PluginSettings | Promise<PluginSettings>,
+	): Promise<void> {
 		if (this.settings.update) {
 			await this.settings.update(mutate);
 			return;
 		}
-		await this.settings.write(mutate(this.settings.read()));
+		await this.settings.write(await mutate(this.settings.read()));
 	}
 }
