@@ -125,6 +125,23 @@ describe('check-version-sync', () => {
 		expect(problems.join('\n')).toMatch(/README/);
 	});
 
+	it('checks every README claim, not only the first', () => {
+		const root = fixture({
+			'README.md': `- \`minAppVersion\`: **${FLOOR}**\n\nLater: \`minAppVersion\`: **1.14.5**\n`,
+		});
+		const { ok, problems } = checkVersionSync({ root });
+		expect(ok).toBe(false);
+		expect(problems.join('\n')).toMatch(/README/);
+		expect(problems.join('\n')).toMatch(/1\.14\.5/);
+	});
+
+	it('accepts repeated README claims when all agree with the manifest', () => {
+		const root = fixture({
+			'README.md': `- \`minAppVersion\`: **${FLOOR}**\n\nAgain: \`minAppVersion\`: **${FLOOR}**\n`,
+		});
+		expect(checkVersionSync({ root })).toEqual({ ok: true, problems: [] });
+	});
+
 	it('reports a missing README.md as a named problem, not a crash', () => {
 		const root = fixture({ 'README.md': undefined });
 		const { ok, problems } = checkVersionSync({ root });

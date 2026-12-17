@@ -11,7 +11,7 @@ import { pathToFileURL } from 'node:url';
 
 const STRICT_SEMVER = /^\d+\.\d+\.\d+$/;
 // The one README claim line in the Requirements block: `minAppVersion`: **1.2.3**
-const README_CLAIM = /`minAppVersion`:\s*\*\*(\d+\.\d+\.\d+)\*\*/;
+const README_CLAIM = /`minAppVersion`:\s*\*\*(\d+\.\d+\.\d+)\*\*/g;
 
 export class VersionFileError extends Error {
 	constructor(file, reason) {
@@ -44,13 +44,13 @@ function readVersion(root, file) {
 	return version;
 }
 
-// Returns { claim } when README.md states a floor, else { problem } naming the file.
-function readReadmeClaim(root) {
+// Returns { claims } for every README floor statement, else { problem } naming the file.
+function readReadmeClaims(root) {
 	const path = join(root, 'README.md');
 	if (!existsSync(path)) return { problem: 'README.md: file is missing' };
-	const match = README_CLAIM.exec(readFileSync(path, 'utf8'));
-	if (match === null) return { problem: 'README.md: no `minAppVersion` claim found' };
-	return { claim: match[1] };
+	const claims = [...readFileSync(path, 'utf8').matchAll(README_CLAIM)].map((match) => match[1]);
+	if (claims.length === 0) return { problem: 'README.md: no `minAppVersion` claim found' };
+	return { claims };
 }
 
 export function readVersions({ root = process.cwd() } = {}) {
@@ -97,13 +97,17 @@ export function checkVersionSync({ root = process.cwd(), tag = '' } = {}) {
 	} else if (tag.length > 0 && tag !== manifestVersion) {
 		problems.push(`release tag ${tag} does not match manifest.json version ${manifestVersion}`);
 	}
-	const readme = readReadmeClaim(root);
+	const readme = readReadmeClaims(root);
 	if (readme.problem !== undefined) {
 		problems.push(readme.problem);
-	} else if (readme.claim !== minAppVersion) {
-		problems.push(
-			`README.md claims minAppVersion ${readme.claim} but manifest.json declares ${minAppVersion}`,
-		);
+	} else {
+		for (const claim of readme.claims) {
+			if (claim !== minAppVersion) {
+				problems.push(
+					`README.md claims minAppVersion ${claim} but manifest.json declares ${minAppVersion}`,
+				);
+			}
+		}
 	}
 	return { ok: problems.length === 0, problems };
 }
