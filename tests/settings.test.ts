@@ -11,7 +11,9 @@ import {
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import { SemanticGraphHealerSettingTab, applySettingsProfile, type SettingsProfileDeps } from '../src/settings';
 import { MAX_BATCH_SIZE, SMALL_VAULT_CUTOFF } from '../src/core/index/thresholds';
-import { IGNORE_MAX_PAIRS } from '../src/core/repair/ignore';
+import { IGNORE_MAX_PAIRS, isIgnored } from '../src/core/repair/ignore';
+import { DashboardStore, IGNORE_LIST_CHANGED_EVENT } from '../src/ui/dashboardStore.svelte';
+import { makeDetectionReport, makeFinding } from './automation/fixtures';
 import { AI_PROVIDER_KEY_ID, KeychainService } from '../src/services/keychainService';
 import { AI_PROVIDERS, DEFAULT_SETTINGS, parseJsonSafe, settingsSchema, type PluginSettings } from '../src/types';
 import { createConfiguredApp, createManifest } from './conftest';
@@ -246,7 +248,7 @@ type DataPlugin = Plugin & { data__: unknown };
  * Builds the settings tab over an in-memory `data.json` stand-in, mirroring `main.ts` wiring:
  * the plugin settings are the PARSED form of the same raw data the tab persists back into.
  */
-const makeTab = (data: unknown) => {
+const makeTab = (data: unknown, onIgnoreListChanged?: () => void) => {
 	const app = createConfiguredApp();
 	const plugin = new TestPlugin(app, createManifest()) as DataPlugin;
 	plugin.data__ = data;
@@ -260,7 +262,14 @@ const makeTab = (data: unknown) => {
 			return plugin.saveData(next);
 		},
 	});
-	const tab = new SemanticGraphHealerSettingTab(app, plugin, keychain, () => 42);
+	const tab = new SemanticGraphHealerSettingTab(
+		app,
+		plugin,
+		keychain,
+		() => 42,
+		null,
+		onIgnoreListChanged,
+	);
 	// The mock PluginSettingTab does not populate `plugin`; assign the stand-in explicitly.
 	tab.plugin = plugin;
 	return { app, plugin, tab, keychain };
@@ -496,6 +505,46 @@ describe('repair ignore-list persistence (REP-07)', () => {
 		expect(setDesc).toHaveBeenCalledWith(expect.stringContaining('1 of 2000'));
 		setting.controlEl.querySelector('button')?.click();
 		expect(setControlValue).toHaveBeenCalledWith('repair-ignored-pairs', []);
+	});
+});
+
+describe('ignore-list invalidation from the settings tab (REP-07)', () => {
+	it('dispatches the ignore-list-changed event so an open dashboard stops hiding a cleared pair', async () => {
+		// The production chain: the tab's clear persists through the merge-on-write
+		// tail, then notifies, and the dashboard store listening on the repair bus
+		// drops its memo and re-reads the matcher - no new detection report.
+		const bus = new EventTarget();
+		const ignoredPair = { pair: 'notes/A.md|notes/B.md', addedAt: 1 };
+		const { plugin, tab } = makeTab(
+			{ ai: {}, diagnostics: {}, thresholds: {}, repair: { ignoredPairs: [ignoredPair] } },
+			() => bus.dispatchEvent(new CustomEvent(IGNORE_LIST_CHANGED_EVENT)),
+		);
+		const finding = makeFinding({ notes: ['notes/A.md', 'notes/B.md'] });
+		const store = new DashboardStore({
+			reports: bus,
+			repairReports: bus,
+			getLastReport: () => makeDetectionReport({ findings: [finding] }),
+			isIgnored: (a, b) =>
+				isIgnored((plugin.settings as PluginSettings).repair.ignoredPairs, a, b),
+		});
+		try {
+			expect(store.filteredFindings).toHaveLength(0);
+
+			await tab.setControlValue('repair-ignored-pairs', []);
+
+			expect(store.filteredFindings).toHaveLength(1);
+		} finally {
+			store.dispose();
+		}
+	});
+
+	it('does not dispatch for an unrelated control change', async () => {
+		const notify = vi.fn();
+		const { tab } = makeTab({ ai: {}, diagnostics: {}, thresholds: {} }, notify);
+
+		await tab.setControlValue('ai-enabled', false);
+
+		expect(notify).not.toHaveBeenCalled();
 	});
 });
 

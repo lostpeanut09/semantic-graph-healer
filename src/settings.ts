@@ -237,6 +237,13 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 		private readonly keychain: KeychainService,
 		private readonly now: () => number = () => Date.now(),
 		private readonly onOpenOnboarding: (() => void) | null = null,
+		/**
+		 * Dispatches the ignore-list invalidation on the repair bus: the dashboard
+		 * projection memo re-reads the matcher on this event only, so every
+		 * ignore-list mutation (the row action in main, this settings clear) must
+		 * go through it.
+		 */
+		private readonly onIgnoreListChanged: (() => void) | null = null,
 	) {
 		super(app, plugin);
 	}
@@ -943,6 +950,11 @@ export class SemanticGraphHealerSettingTab extends PluginSettingTab {
 			patches.push({ section: 'profile', values: { active: 'custom', overrides } });
 		}
 		await persistSectionPatches(this.plugin as unknown as SettingsProfileDeps, patches, next);
+		// The dashboard projection memo is invalidated only by this event: a
+		// settings clear must reach an open dashboard exactly like the row action.
+		if (key === 'repair-ignored-pairs') {
+			this.onIgnoreListChanged?.();
+		}
 		// AI leaves feed the live composition (ports, tribunal, validators,
 		// embed split, System-1): rebuild it now so a save - above all the
 		// kill-switch off - takes effect this session, not at next reload.

@@ -523,8 +523,14 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 		// never the index queue (a repair holds the writer for its whole batch).
 		this.repairQueue = new SerialQueue();
 		this.addSettingTab(
-			new SemanticGraphHealerSettingTab(this.app, this, this.keychain, undefined, () =>
-				this.openOnboardingFromSettings(),
+			new SemanticGraphHealerSettingTab(
+				this.app,
+				this,
+				this.keychain,
+				undefined,
+				() => this.openOnboardingFromSettings(),
+				// Same invalidation path as the row action: the store memo keys on this event.
+				() => this.repairBus.dispatchEvent(new CustomEvent(IGNORE_LIST_CHANGED_EVENT)),
 			),
 		);
 		// The dashboard leaf: the factory builds one store per open from the real
