@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { err, ok, type Result } from '../../src/model/errors';
 import type { TypedEdge } from '../../src/model/graph';
 import type { NoteFacts } from '../../src/model/noteFacts';
@@ -89,7 +89,7 @@ class FakeCompositeAdapter implements CompositeAdapterPort {
 	readonly calls: string[] = [];
 	available = true;
 
-	constructor(private readonly handler: AdapterHandler = () => Promise.resolve(ok([]))) {}
+	constructor(private readonly handler: AdapterHandler = () => Promise.resolve({ ok: true, value: [] })) {}
 
 	isAvailable(): boolean {
 		return this.available;
@@ -171,6 +171,16 @@ async function flush(): Promise<void> {
 	await Promise.resolve();
 }
 
+/** A successful adapter refresh result in the integration envelope. */
+function success(edges: readonly TypedEdge[]): IntegrationResult<readonly TypedEdge[]> {
+	return { ok: true, value: edges };
+}
+
+/** A failed adapter refresh result in the integration envelope. */
+function failure(error: IntegrationError): IntegrationResult<readonly TypedEdge[]> {
+	return { ok: false, error };
+}
+
 describe('CompositeMetadataSource', () => {
 	describe('native delegation', () => {
 		it('delegates factsForPath, dirtyPaths and drainDirtyPaths unchanged', () => {
@@ -238,7 +248,7 @@ describe('CompositeMetadataSource', () => {
 			const { composite, adapter, invalidations } = harness({
 				edgesByPath: { [PATH]: [nativeEdge] },
 				adapter: new FakeCompositeAdapter(() =>
-					Promise.resolve(ok([adapterDuplicate, adapterInferred])),
+					Promise.resolve(success([adapterDuplicate, adapterInferred])),
 				),
 			});
 			composite.edgesForPath(PATH);
@@ -267,7 +277,7 @@ describe('CompositeMetadataSource', () => {
 		it('stores no cache entry for a failed refresh and retries only on the next cache-miss read', async () => {
 			const unavailable: IntegrationError = { kind: 'unavailable', adapter: 'breadcrumbs' };
 			const { composite, adapter, invalidations } = harness({
-				adapter: new FakeCompositeAdapter(() => Promise.resolve(err(unavailable))),
+				adapter: new FakeCompositeAdapter(() => Promise.resolve(failure(unavailable))),
 			});
 			expect(composite.edgesForPath(PATH)).toEqual(ok([]));
 			await composite.whenIdle();
@@ -333,7 +343,7 @@ describe('CompositeMetadataSource', () => {
 			expect(invalidations).toEqual([[PATH]]);
 
 			// The late resolution must not write the cache nor emit a second invalidation.
-			settle(ok([edge({ provenance: 'integration' })]));
+			settle(success([edge({ provenance: 'integration' })]));
 			await flush();
 			expect(invalidations).toEqual([[PATH]]);
 
