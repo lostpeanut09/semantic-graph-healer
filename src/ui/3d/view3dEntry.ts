@@ -323,14 +323,15 @@ async function mountView3d(
 				constants.lod,
 			);
 			const centroids = communityCentroids(view.sortedNotes, communityOf, positionOf);
-			nodeBuffers = buildNodeInstances(
-				aggregatesToVisualNodes(aggregates.nodes, centroids),
-				ranks,
-				constants.geometry,
-			);
+			const aggregateNodes = aggregatesToVisualNodes(aggregates.nodes, centroids);
+			const aggregatePositions = new Map<string, readonly [number, number, number]>();
+			for (const node of aggregateNodes) {
+				if (node.position !== undefined) aggregatePositions.set(node.path, node.position);
+			}
+			nodeBuffers = buildNodeInstances(aggregateNodes, ranks, constants.geometry);
 			edgeBuffers = buildAggregateEdgeSegments(
 				aggregates.edges,
-				positionOf,
+				(key) => aggregatePositions.get(key),
 				constants.palette.neutralTail,
 			);
 		} else {

@@ -452,7 +452,29 @@ describe('LOD consumption', () => {
 		expect(nodes.count).toBeLessThanOrEqual(plan.nodeLimit);
 		const edges = findBySceneName(scene, 'edges') as LineSegments;
 		const positions = edges.geometry.getAttribute('position').array;
-		expect(positions.length / 6).toBeLessThanOrEqual(plan.edgeLimit);
+		const colors = edges.geometry.getAttribute('color').array;
+		// Both inter-community edges survive: community:1--community:2 and
+		// community:2--unassigned. Each segment has two vertices (six floats).
+		expect(positions.length).toBe(12);
+		expect(colors.length).toBe(12);
+		const neutral = THREE_D_CONSTANTS.palette.neutralTail;
+		for (let vertex = 0; vertex < 4; vertex += 1) {
+			const base = vertex * 3;
+			expect(`${colors[base]!},${colors[base + 1]!},${colors[base + 2]!}`).toBe(
+				`${Math.fround(neutral.r)},${Math.fround(neutral.g)},${Math.fround(neutral.b)}`,
+			);
+		}
+		// Every segment endpoint is one of the three rendered aggregate node positions.
+		const nodePositions = new Set<string>();
+		const matrix = nodes.instanceMatrix.array;
+		for (let index = 0; index < nodes.count; index += 1) {
+			const base = index * 16;
+			nodePositions.add(`${matrix[base + 12]!},${matrix[base + 13]!},${matrix[base + 14]!}`);
+		}
+		for (let vertex = 0; vertex < 4; vertex += 1) {
+			const base = vertex * 3;
+			expect(nodePositions.has(`${positions[base]!},${positions[base + 1]!},${positions[base + 2]!}`)).toBe(true);
+		}
 	});
 
 	it('samples edges to the plan limit by priority in the reduced tier', async () => {
