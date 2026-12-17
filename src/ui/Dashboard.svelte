@@ -152,6 +152,19 @@
 	// MOC suggestions ride the analysis report; the section is outside the
 	// findings list, so its rows never join the roving-tabindex registry.
 	const mocSuggestions = $derived(store.mocSuggestions);
+	// Keyed rows with an occurrence suffix: community plus title keeps a
+	// surviving row's DOM identity across reports, and the suffix keeps a
+	// verbatim duplicate (hostile or imported data) from throwing Svelte's
+	// each_key_duplicate and blanking the dashboard.
+	const mocRows = $derived.by(() => {
+		const seen = new Map<string, number>();
+		return mocSuggestions.map((moc) => {
+			const base = `${moc.community}\u0000${moc.suggestedTitle}`;
+			const occurrence = seen.get(base) ?? 0;
+			seen.set(base, occurrence + 1);
+			return { moc, key: `${base}\u0000${occurrence}` };
+		});
+	});
 
 	// --- Graph popup ---------------------------------------------------------------------
 	// Node detail derives from the invoking finding's first path: its metric
@@ -594,7 +607,7 @@
 			<section class="sgh-dashboard-mocs" aria-label="Map of content suggestions">
 				<h3 class="sgh-dashboard-mocs-title">Suggested maps of content</h3>
 				<ul class="sgh-dashboard-moc-list">
-					{#each mocSuggestions as moc (`${moc.community}\u0000${moc.suggestedTitle}`)}
+					{#each mocRows as { moc, key } (key)}
 						<li class="sgh-dashboard-moc-row">
 							<span class="sgh-dashboard-moc-title">{moc.suggestedTitle}</span>
 							<span class="sgh-dashboard-moc-meta">{moc.totalMembers} notes · {percent(moc.score)}</span>

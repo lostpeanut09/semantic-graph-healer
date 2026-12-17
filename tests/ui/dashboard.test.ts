@@ -354,6 +354,17 @@ describe('dashboard MOC section', () => {
 		expect(rows[0]).toBe(otherRow);
 	});
 
+	it('renders two identical MOC suggestions without a duplicate-key crash', () => {
+		// Hostile/imported data can repeat a suggestion verbatim; Svelte's keyed
+		// each throws on a duplicate key, which would blank the whole dashboard.
+		const twin = makeMoc({ community: 3, suggestedTitle: 'MOC - Twin' });
+		const harness = createHarness();
+
+		harness.dispatchAnalysis(makeAnalysisReport([twin, twin]));
+
+		expect(harness.container.querySelectorAll('.sgh-dashboard-moc-row')).toHaveLength(2);
+	});
+
 	it('renders a row safely for a suggestion whose payload title is empty and still hands it on', () => {
 		const empty = makeMoc({
 			suggestedTitle: '',
