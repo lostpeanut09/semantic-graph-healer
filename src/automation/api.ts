@@ -7,6 +7,7 @@
  * envelope, never throws and never emits a Notice. Services, `prepareBatch`,
  * settings and pre-confirmation plan ids never leave this boundary.
  */
+import * as z from 'zod/mini';
 import type { AnalysisReport } from '../core/analysis/types';
 import type { BatchItemInput, BatchItemResult, BatchResult, PreparedBatch } from '../core/repair/batch';
 import type { BatchReport, RepairError } from '../core/repair/repairPlan';
@@ -113,6 +114,45 @@ type ErrorEnvelope =
 	| { readonly kind: 'vault'; readonly message: string }
 	| { readonly kind: 'not_found'; readonly path: string }
 	| { readonly kind: 'parse'; readonly path: string; readonly issues: readonly string[] };
+
+/** Strict filter boundary: unknown keys and wrong value types are parse errors. */
+const suggestionsFilterSchema = z.strictObject({
+	kind: z.optional(z.string()),
+	detector: z.optional(z.string()),
+	minConfidence: z.optional(
+		z
+			.number()
+			.check(
+				z.refine((value) => Number.isFinite(value)),
+				z.gte(0),
+				z.lte(1),
+			),
+	),
+	note: z.optional(z.string()),
+});
+
+/** Strict batch item boundary, capped at 200 items. */
+const batchItemsSchema = z.array(
+	z.strictObject({
+		findingId: z.string().check(z.minLength(1), z.maxLength(256)),
+	}),
+);
+
+/** Flattens zod issues into the GraphError parse issue strings. */
+function issuesOf(error: {
+	issues: ReadonlyArray<{ readonly path: ReadonlyArray<PropertyKey>; readonly message: string }>;
+}): string[] {
+	return error.issues.map((issue) => `${issue.path.join('.') || 'root'}: ${issue.message}`);
+}
+
+/** True when one finding passes every supplied suggestion filter criterion. */
+function matchesFilter(finding: Finding, filter: SuggestionsFilter): boolean {
+	if (filter.kind !== undefined && finding.suggestion.kind !== filter.kind) return false;
+	if (filter.detector !== undefined && finding.kind !== filter.detector) return false;
+	if (filter.minConfidence !== undefined && finding.confidence < filter.minConfidence) return false;
+	if (filter.note !== undefined && !finding.notes.includes(filter.note)) return false;
+	return true;
+}
 
 /** Deep-clones plain report data so callers never alias stored reports. */
 function clone<T>(value: T): T {
@@ -225,11 +265,26 @@ export function createAutomationApi(deps: AutomationApiDeps): HealerAutomationAp
 
 	const getSuggestions = (filter?: SuggestionsFilter): Result<readonly SuggestionView[]> => {
 		try {
-			void filter;
+			let parsedFilter: SuggestionsFilter = {};
+			if (filter !== undefined) {
+				const parsed = suggestionsFilterSchema.safeParse(filter);
+				if (!parsed.success) {
+					return err({
+						kind: 'parse',
+						path: 'automation:suggestions',
+						issues: issuesOf(parsed.error),
+					});
+				}
+				parsedFilter = parsed.data;
+			}
 			const detection = deps.getDetection();
 			const report = detection?.getLastReport() ?? null;
 			if (report === null) return ok([]);
-			return ok(report.findings.map(toSuggestionView));
+			return ok(
+				report.findings
+					.filter((finding) => matchesFilter(finding, parsedFilter))
+					.map(toSuggestionView),
+			);
 		} catch (cause) {
 			return err(toGraphError(cause));
 		}
@@ -265,12 +320,20 @@ export function createAutomationApi(deps: AutomationApiDeps): HealerAutomationAp
 		token?: { readonly confirmedByUser: true; readonly planId: string },
 	): Promise<Result<AutomationBatchResult, RepairError>> => {
 		try {
+			const parsedItems = batchItemsSchema.safeParse(items);
+			if (
+				!parsedItems.success ||
+				parsedItems.data.length === 0 ||
+				parsedItems.data.length > 200
+			) {
+				return err({ kind: 'vault', message: 'invalid batch input' });
+			}
 			const detection = deps.getDetection();
 			const report = detection?.getLastReport() ?? lastDetection;
 			const findings = new Map<string, Finding>();
 			for (const finding of report?.findings ?? []) findings.set(finding.id, finding);
 			const inputs: BatchItemInput[] = [];
-			for (const item of items) {
+			for (const item of parsedItems.data) {
 				const finding = findings.get(item.findingId);
 				if (finding === undefined) {
 					return err({
@@ -279,13 +342,23 @@ export function createAutomationApi(deps: AutomationApiDeps): HealerAutomationAp
 						message: `finding ${item.findingId} is not in the last report`,
 					});
 				}
-				inputs.push({ suggestion: finding.suggestion, finding });
+				inputs.push({
+					suggestion: clone(finding.suggestion),
+					finding: clone(finding),
+				});
 			}
 			const repair = deps.getRepair();
 			if (repair === null) {
 				return err({ kind: 'vault', message: 'repair service unavailable' });
 			}
 			const prepared = await repair.prepareBatch(inputs);
+			if (prepared.requiresConfirmation && token === undefined) {
+				return err({
+					kind: 'confirmation_required',
+					planId: '',
+					message: 'confirmation required for a destructive batch',
+				});
+			}
 			const executed = await repair.executeBatch(prepared, token);
 			if (!executed.ok) return err(normalizeRepairError(executed.error));
 			return { ok: true, value: projectBatchResult(executed.value) };
@@ -298,11 +371,19 @@ export function createAutomationApi(deps: AutomationApiDeps): HealerAutomationAp
 		batchId: string,
 	): Promise<Result<AutomationBatchReport, RepairError>> => {
 		try {
+			const trimmed = typeof batchId === 'string' ? batchId.trim() : '';
+			if (
+				trimmed === '' ||
+				trimmed.length > 128 ||
+				!/^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(trimmed)
+			) {
+				return err({ kind: 'vault', message: 'invalid batch id' });
+			}
 			const repair = deps.getRepair();
 			if (repair === null) {
 				return err({ kind: 'vault', message: 'repair service unavailable' });
 			}
-			const undone = await repair.undoBatch(batchId);
+			const undone = await repair.undoBatch(trimmed);
 			if (!undone.ok) return err(normalizeRepairError(undone.error));
 			return { ok: true, value: projectBatchReport(undone.value) };
 		} catch (cause) {
