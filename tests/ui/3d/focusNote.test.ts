@@ -8,11 +8,15 @@ import { App, WorkspaceLeaf } from 'obsidian';
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DetectionReport, Finding } from '../../../src/core/detection/types';
+import { buildOpen3dCommand } from '../../../src/commands';
+import SemanticGraphHealerPlugin from '../../../src/main';
 import { DETECTION_REPORT_EVENT } from '../../../src/services/detectionService';
+import { View3d, VIEW3D_VIEW_TYPE } from '../../../src/ui/3d/view3d';
 import Dashboard from '../../../src/ui/Dashboard.svelte';
 import { DashboardStore } from '../../../src/ui/dashboardStore.svelte';
 import { DashboardView, type DashboardViewDeps } from '../../../src/ui/dashboardView';
 import { openViewLeaf, type LeafWorkspace, type ViewLeaf } from '../../../src/ui/openViewLeaf';
+import { createManifest } from '../../conftest';
 
 /** One leaf whose setViewState records into the shared call log. */
 function makeLeaf(
@@ -267,5 +271,77 @@ describe('show in 3D action', () => {
 		const buttons = Array.from(harness.container.querySelectorAll<HTMLButtonElement>('.sgh-finding-3d'));
 
 		expect(buttons.map((button) => button.tabIndex)).toEqual([0, -1]);
+	});
+});
+
+describe('open 3D command', () => {
+	it('resolves the open-3D command and bounds a rejecting open', async () => {
+		const open = vi.fn<(focusPath?: string) => Promise<void>>().mockResolvedValue(undefined);
+		const notify = vi.fn<(message: string) => void>();
+		const command = buildOpen3dCommand((path) => open(path), notify);
+
+		expect(command.id).toBe('sgh-open-3d');
+		command.callback?.(false);
+		expect(open).toHaveBeenCalledTimes(1);
+
+		const failing = vi
+			.fn<(focusPath?: string) => Promise<void>>()
+			.mockRejectedValue(new Error('open boom'));
+		const failingNotify = vi.fn<(message: string) => void>();
+		const failingCommand = buildOpen3dCommand((path) => failing(path), failingNotify);
+		failingCommand.callback?.(false);
+		await vi.waitFor(() => {
+			expect(failingNotify).toHaveBeenCalledTimes(1);
+		});
+		expect(failingNotify.mock.calls[0]?.[0]).toContain('3D view failed');
+	});
+
+	it('registers the 3D view and reuses its single leaf across command calls', async () => {
+		const app = App.createConfigured__({ files: {} });
+		const plugin = new SemanticGraphHealerPlugin(app, createManifest());
+		const registerSpy = vi.spyOn(plugin, 'registerView');
+		const commandSpy = vi.spyOn(plugin, 'addCommand');
+		const openSpy = vi.spyOn(View3d.prototype, 'onOpen').mockResolvedValue(undefined);
+		await plugin.onload();
+
+		expect(registerSpy).toHaveBeenCalledWith(VIEW3D_VIEW_TYPE, expect.any(Function));
+		const factory = registerSpy.mock.calls.find(([type]) => type === VIEW3D_VIEW_TYPE)?.[1];
+		expect(factory).toBeDefined();
+		const probe = (factory as (leaf: WorkspaceLeaf) => View3d)(new MockLeaf(app));
+		expect(probe).toBeInstanceOf(View3d);
+		expect(probe.getViewType()).toBe(VIEW3D_VIEW_TYPE);
+
+		const command = commandSpy.mock.calls
+			.map(([cmd]) => cmd)
+			.find((cmd) => cmd.id === 'sgh-open-3d');
+		expect(command).toBeDefined();
+		command?.callback?.(false);
+		await vi.waitFor(() => {
+			expect(app.workspace.getLeavesOfType(VIEW3D_VIEW_TYPE)).toHaveLength(1);
+		});
+		command?.callback?.(false);
+		await vi.waitFor(() => {
+			expect(app.workspace.getLeavesOfType(VIEW3D_VIEW_TYPE)).toHaveLength(1);
+		});
+		expect(openSpy).toHaveBeenCalled();
+		openSpy.mockRestore();
+	});
+
+	it('hands the focus path to the view on first open and when already open', async () => {
+		const app = App.createConfigured__({ files: {} });
+		const plugin = new SemanticGraphHealerPlugin(app, createManifest());
+		const openSpy = vi.spyOn(View3d.prototype, 'onOpen').mockResolvedValue(undefined);
+		const focusSpy = vi.spyOn(View3d.prototype, 'focusNote');
+		await plugin.onload();
+		const open3d = (plugin as unknown as { open3d?: (focusPath?: string) => Promise<void> }).open3d;
+
+		expect(open3d).toBeTypeOf('function');
+		await open3d?.call(plugin, 'notes/A.md');
+		await open3d?.call(plugin, 'notes/B.md');
+
+		expect(focusSpy.mock.calls.map(([path]) => path)).toEqual(['notes/A.md', 'notes/B.md']);
+		expect(app.workspace.getLeavesOfType(VIEW3D_VIEW_TYPE)).toHaveLength(1);
+		openSpy.mockRestore();
+		focusSpy.mockRestore();
 	});
 });

@@ -248,3 +248,21 @@ export function buildDetectionCommand(
 		},
 	};
 }
+
+/**
+ * Opens (or reveals) the 3D graph view. The open function owns the leaf and
+ * focus handoff; this command only bounds it - a rejection notifies a typed
+ * failure line instead of escaping into Obsidian's dispatcher (T-11-14).
+ */
+export function buildOpen3dCommand(
+	open: (focusPath?: string) => Promise<void>,
+	notify: (message: string) => void = (message) => new Notice(message),
+): Command {
+	void open;
+	void notify;
+	return {
+		id: 'sgh-open-3d',
+		name: 'Open 3D graph view',
+		callback: () => undefined,
+	};
+}
