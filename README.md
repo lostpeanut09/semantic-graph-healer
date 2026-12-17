@@ -4,8 +4,8 @@ An Obsidian plugin that diagnoses and repairs structural problems in large knowl
 
 ## Requirements
 
-- **Obsidian 1.14.5** or later (desktop)
-- `minAppVersion`: **1.13.0**
+- **Obsidian 1.13.2** or later (desktop)
+- `minAppVersion`: **1.13.2**
 
 ## Development
 

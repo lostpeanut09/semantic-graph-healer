@@ -30,10 +30,10 @@ describe('README.md compliance', () => {
 		expect(c).toMatch(/no network|no-network|offline|local-only|local only/);
 	});
 
-	it('contains minAppVersion 1.13.0', () => {
+	it('contains minAppVersion 1.13.2', () => {
 		if (!existsSync(readme)) expect.fail('README.md does not exist');
 		const c = readFileSync(readme, 'utf8');
-		expect(c).toContain('1.13.0');
+		expect(c).toContain('1.13.2');
 	});
 
 	it('documents the test-vault development loop with hot reload and deploy', () => {
