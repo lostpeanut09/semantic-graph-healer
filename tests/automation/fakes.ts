@@ -287,6 +287,11 @@ export function createFakeOutputAdapter(
 		},
 		write(path: string, data: string): Promise<void> {
 			calls.push({ method: 'write', path, data });
+			// Model a real DataAdapter: a write fails when the parent folder is absent.
+			const parent = path.split('/').slice(0, -1).join('/');
+			if (parent !== '' && !folders.has(parent)) {
+				return Promise.reject(new Error(`Parent folder does not exist: ${parent}`));
+			}
 			files.set(path, data);
 			return Promise.resolve();
 		},

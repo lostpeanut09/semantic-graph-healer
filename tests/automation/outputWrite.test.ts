@@ -111,6 +111,11 @@ describe('automation output writer', () => {
 		expect(nestedResult.ok).toBe(true);
 		if (nestedResult.ok) expect(nestedResult.path).toBe('.sgh/sub/report.json');
 		expect(nested.calls.some((call) => call.method === 'write' && call.path === '.sgh/sub/report.json')).toBe(true);
+		// Every parent segment is created in order before the write.
+		expect(nested.calls.filter((call) => call.method === 'mkdir').map((call) => call.path)).toEqual([
+			'.sgh',
+			'.sgh/sub',
+		]);
 
 		const slashed = createFakeOutputAdapter();
 		const normalizePath = vi.fn((path: string) => path.replace(/\\/g, '/'));

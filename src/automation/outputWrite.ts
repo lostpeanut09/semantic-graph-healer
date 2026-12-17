@@ -109,8 +109,9 @@ function errorMessage(cause: unknown): string {
 
 /**
  * Sanitizes the path, serializes pretty-printed JSON before touching the
- * adapter, then ensures the hidden root exists and writes once. Every failure
- * is a typed OutputWriteResult; nothing throws out of this function.
+ * adapter, then ensures every parent folder exists (in order) and writes once.
+ * Every failure is a typed OutputWriteResult; nothing throws out of this
+ * function.
  */
 export async function writeAutomationJson(
 	deps: OutputWriteDeps,
@@ -129,8 +130,13 @@ export async function writeAutomationJson(
 		return { ok: false, error: { kind: 'write_failed', path, message: errorMessage(cause) } };
 	}
 	try {
-		const rootExists = await deps.exists(AUTOMATION_OUTPUT_ROOT);
-		if (!rootExists) await deps.mkdir(AUTOMATION_OUTPUT_ROOT);
+		// `DataAdapter.write` never creates intermediate folders, so every parent
+		// segment of a nested path is ensured in order before the write.
+		const parents = path.split('/').slice(0, -1);
+		for (let depth = 1; depth <= parents.length; depth += 1) {
+			const folder = parents.slice(0, depth).join('/');
+			if (!(await deps.exists(folder))) await deps.mkdir(folder);
+		}
 		await deps.write(path, content);
 		return { ok: true, path };
 	} catch (cause) {
