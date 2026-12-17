@@ -970,6 +970,54 @@ describe('SemanticGraphHealerPlugin', () => {
 			expect(edgesRead).toHaveBeenCalledWith('notes/alpha.md');
 		});
 
+		it('shares one Breadcrumbs breaker so an open circuit purges cached adapter edges (HI-01)', async () => {
+			const breadcrumbs = createBreadcrumbsFake({
+				edges: [
+					{
+						edgeType: 'up',
+						sourcePath: 'notes/alpha.md',
+						targetPath: 'notes/beta.md',
+						explicit: false,
+						round: 1,
+					},
+				],
+			});
+			const { app, plugin } = setup();
+			pluginsOf(app).registerPlugin__('breadcrumbs', breadcrumbs.plugin);
+			await plugin.onload();
+			app.workspace.setLayoutReady__();
+			const composite = plugin.integrationSource;
+			const adapter = plugin.breadcrumbsAdapter;
+			expect(composite).not.toBeNull();
+			expect(adapter).not.toBeNull();
+			if (composite === null || adapter === null) return;
+			await vi.waitFor(() =>
+				expect(plugin.indexService.getIndexState().analyzedAt).not.toBeNull(),
+			);
+
+			const cached = composite.edgesForPath('notes/alpha.md');
+			expect(
+				cached.ok &&
+					cached.value.some(
+						(entry) => entry.provenance === 'integration' && entry.provenanceKey === 'up',
+					),
+			).toBe(true);
+
+			// Two failing adapter reads open the breaker through the adapter alone.
+			// The composite must observe the SAME instance and drop its cache.
+			breadcrumbs.api.get_neighbours = () => {
+				throw new Error('boom');
+			};
+			await adapter.edgesForPath('notes/beta.md');
+			await adapter.edgesForPath('notes/gamma.md');
+
+			const afterOpen = composite.edgesForPath('notes/alpha.md');
+			expect(
+				afterOpen.ok &&
+					afterOpen.value.some((entry) => entry.provenance === 'integration'),
+			).toBe(false);
+		});
+
 		it('leaves detection and analysis baseline-identical with a faulty Breadcrumbs surface', async () => {
 			const baseline = await boot();
 			const baselineAnalysis = await baseline.plugin.automation.runAnalysis();

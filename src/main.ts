@@ -817,6 +817,11 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 					);
 				},
 			});
+		// ONE Breadcrumbs breaker shared by the adapter and the composite: the
+		// composite purges cached adapter edges only when it observes the same
+		// breaker transition the adapter's calls drive. Two instances would leave
+		// the composite's breaker permanently closed (HI-01).
+		const breadcrumbsBreaker = breakerFor('breadcrumbs');
 		try {
 			if (matrix.hasDatacoreEnrichment()) {
 				this.datacoreAdapter = createDatacoreAdapter({
@@ -835,7 +840,7 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 			if (matrix.hasBreadcrumbsEdges()) {
 				this.breadcrumbsAdapter = createBreadcrumbsAdapter({
 					plugin: matrix.pluginFor('breadcrumbs'),
-					breaker: breakerFor('breadcrumbs'),
+					breaker: breadcrumbsBreaker,
 				});
 			}
 		} catch (error) {
@@ -844,7 +849,6 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 			);
 		}
 		try {
-			const breadcrumbsBreaker = breakerFor('breadcrumbs');
 			this.integrationSource = createCompositeMetadataSource({
 				native: this.metadataSource,
 				...(this.breadcrumbsAdapter === null ? {} : { adapter: this.breadcrumbsAdapter }),
