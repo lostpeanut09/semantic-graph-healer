@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 // @ts-expect-error -- untyped ESM build script, intentionally outside the TS project
 import * as rawVersionSync from '../../scripts/check-version-sync.mjs';
 
@@ -18,6 +20,8 @@ type VersionSync = {
 };
 
 const { readVersions, checkVersionSync } = rawVersionSync as unknown as VersionSync;
+
+const SCRIPT = resolve(dirname(fileURLToPath(import.meta.url)), '../../scripts/check-version-sync.mjs');
 
 const roots: string[] = [];
 
@@ -149,5 +153,42 @@ describe('check-version-sync', () => {
 
 	it('the real repository tree is in sync', () => {
 		expect(checkVersionSync()).toEqual({ ok: true, problems: [] });
+	});
+});
+
+describe('check-version-sync CLI tag parsing', () => {
+	function runCli(root: string, args: string[]) {
+		return spawnSync(process.execPath, [SCRIPT, ...args], {
+			cwd: root,
+			encoding: 'utf8',
+		});
+	}
+
+	it('exits 1 with a usage error when --tag has no value', () => {
+		const result = runCli(fixture(), ['--tag']);
+		expect(result.status).toBe(1);
+		expect(result.stderr).toMatch(/--tag|usage/i);
+	});
+
+	it('exits 1 with a usage error when --tag= is empty', () => {
+		const result = runCli(fixture(), ['--tag=']);
+		expect(result.status).toBe(1);
+		expect(result.stderr).toMatch(/--tag|usage/i);
+	});
+
+	it('accepts --tag=<matching version>', () => {
+		const result = runCli(fixture(), ['--tag=1.0.0']);
+		expect(result.status, result.stderr).toBe(0);
+	});
+
+	it('rejects --tag=<mismatched version> instead of silently skipping the check', () => {
+		const result = runCli(fixture(), ['--tag=1.0.1']);
+		expect(result.status).toBe(1);
+		expect(result.stderr).toMatch(/tag/);
+	});
+
+	it('still accepts the space-separated --tag <version> form', () => {
+		const result = runCli(fixture(), ['--tag', '1.0.0']);
+		expect(result.status, result.stderr).toBe(0);
 	});
 });

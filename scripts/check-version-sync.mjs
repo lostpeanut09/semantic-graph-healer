@@ -114,8 +114,22 @@ const isCli =
 
 if (isCli) {
 	const args = process.argv.slice(2);
-	const tagIndex = args.indexOf('--tag');
-	const tag = tagIndex === -1 ? '' : (args[tagIndex + 1] ?? '');
+	const usage = (message) => {
+		console.error(`check-version-sync: ${message}`);
+		console.error('usage: node scripts/check-version-sync.mjs [--tag <x.y.z>]');
+		process.exit(1);
+	};
+	const tagArgs = args.filter((arg) => arg === '--tag' || arg.startsWith('--tag='));
+	if (tagArgs.length > 1) usage('--tag was given more than once');
+	let tag = '';
+	if (tagArgs.length === 1) {
+		const arg = tagArgs[0];
+		const value = arg === '--tag' ? args[args.indexOf('--tag') + 1] : arg.slice('--tag='.length);
+		if (value === undefined || value === '' || value.startsWith('--')) {
+			usage('--tag requires a version value');
+		}
+		tag = value;
+	}
 	const { ok, problems } = checkVersionSync({ tag });
 	if (!ok) {
 		for (const problem of problems) console.error(problem);
