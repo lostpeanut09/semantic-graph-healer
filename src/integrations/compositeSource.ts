@@ -62,9 +62,28 @@ function normalizeMaxPaths(value: number | undefined): number {
 	return Math.max(1, Math.trunc(value));
 }
 
-/** Runtime narrowing for a foreign refresh payload: only a real edge array is cached. */
+/** Runtime narrowing for a foreign refresh payload: only real edges are cached. */
+function isEdge(value: unknown): value is TypedEdge {
+	if (typeof value !== 'object' || value === null) return false;
+	const record = value as Record<string, unknown>;
+	return (
+		typeof record.source === 'string' &&
+		(record.target === null || typeof record.target === 'string') &&
+		typeof record.kind === 'string' &&
+		typeof record.confidence === 'number' &&
+		typeof record.linktext === 'string' &&
+		typeof record.provenance === 'string' &&
+		typeof record.resolved === 'boolean'
+	);
+}
+
+/** `Array.isArray` plus a per-element shape check a hostile proxy cannot turn into a throw. */
 function isEdgeArray(value: unknown): value is readonly TypedEdge[] {
-	return Array.isArray(value);
+	try {
+		return Array.isArray(value) && value.every((entry) => isEdge(entry));
+	} catch {
+		return false;
+	}
 }
 
 class BreadcrumbsCompositeMetadataSource implements CompositeMetadataSource {

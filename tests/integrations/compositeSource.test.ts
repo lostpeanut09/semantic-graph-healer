@@ -339,6 +339,21 @@ describe('CompositeMetadataSource', () => {
 			expect(adapter.calls).toEqual([PATH, PATH]);
 		});
 
+		it('stores no cache entry for an array of malformed edges', async () => {
+			const garbage = {
+				ok: true,
+				value: [null, { source: 'notes/alpha.md' }],
+			} as unknown as IntegrationResult<readonly TypedEdge[]>;
+			const { composite, adapter, invalidations } = harness({
+				adapter: new FakeCompositeAdapter(() => Promise.resolve(garbage)),
+			});
+			expect(composite.edgesForPath(PATH)).toEqual(ok([]));
+			await composite.whenIdle();
+			expect(invalidations).toEqual([]);
+			expect(composite.edgesForPath(PATH)).toEqual(ok([]));
+			expect(adapter.calls).toEqual([PATH, PATH]);
+		});
+
 		it('never throws or leaves a rejection unhandled when the adapter rejects or throws synchronously', async () => {
 			const rejecting = harness({
 				adapter: new FakeCompositeAdapter(() => Promise.reject(new Error('boom'))),
