@@ -1184,6 +1184,42 @@ describe('AI & privacy page completion (semantic layer close-out)', () => {
 	});
 });
 
+describe('persist tail (merge-on-write serialization)', () => {
+	it('serializes two runs for the same deps so the second run reads the first write', async () => {
+		const { enqueuePersist } = (await import('../src/settings')) as unknown as {
+			enqueuePersist?: (deps: SettingsProfileDeps, run: () => Promise<void>) => Promise<void>;
+		};
+		expect(typeof enqueuePersist).toBe('function');
+		const reads: number[] = [];
+		const releases: (() => void)[] = [];
+		let stored = 0;
+		const deps: SettingsProfileDeps = {
+			loadData: async () => ({ stored }),
+			saveData: async (data) => {
+				await new Promise<void>((resolve) => releases.push(resolve));
+				stored = (data as { stored: number }).stored;
+			},
+		};
+		const run = async () => {
+			const raw = (await deps.loadData()) as { stored: number };
+			reads.push(raw.stored);
+			await deps.saveData({ stored: raw.stored + 1 });
+		};
+		const first = enqueuePersist!(deps, run);
+		const second = enqueuePersist!(deps, run);
+
+		await vi.waitFor(() => expect(releases).toHaveLength(1));
+		// The second run has not read yet: it waits for the first save to settle.
+		expect(reads).toEqual([0]);
+		releases.shift()?.();
+		await vi.waitFor(() => expect(releases).toHaveLength(1));
+		// The second read observed the first write, so no increment is lost.
+		expect(reads).toEqual([0, 1]);
+		releases.shift()?.();
+		await Promise.all([first, second]);
+	});
+});
+
 describe('settings persistence proofs (round-trip, secret values, preset invariant)', () => {
 	it('reloads every new ai leaf from the fake store after setting distinctive values through the switches', async () => {
 		const first = makeTab({ ai: {}, diagnostics: {}, thresholds: {} });

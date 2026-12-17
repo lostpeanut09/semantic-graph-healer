@@ -742,6 +742,74 @@ describe('SemanticGraphHealerPlugin', () => {
 				'x.md|y.md',
 			]);
 		});
+
+		it('keeps both pairs when two ignores race', async () => {
+			const { app, plugin } = setup({ thresholds: { persistIndex: false } });
+			plugin.load();
+			app.workspace.setLayoutReady__();
+			await vi.waitFor(() => expect(plugin.repairService).toBeDefined());
+			const saves: { release: () => void }[] = [];
+			const host = plugin as unknown as Record<string, unknown>;
+			host['saveData'] = async (data: unknown) => {
+				await new Promise<void>((resolve) => saves.push({ release: resolve }));
+				(plugin as unknown as { data__: unknown }).data__ = data;
+			};
+			host['loadData'] = async () => (plugin as unknown as { data__: unknown }).data__;
+
+			const first = plugin.repairService.ignorePair('a.md', 'b.md');
+			const second = plugin.repairService.ignorePair('c.md', 'd.md');
+			for (let i = 0; i < 20; i += 1) {
+				await new Promise((resolve) => window.setTimeout(resolve, 0));
+				saves.shift()?.release();
+			}
+			const [firstResult, secondResult] = await Promise.all([first, second]);
+
+			expect(firstResult.ok && secondResult.ok).toBe(true);
+			const persisted = (
+				plugin as unknown as { data__: { repair?: { ignoredPairs?: { pair: string }[] } } }
+			).data__;
+			expect(persisted.repair?.ignoredPairs?.map((entry) => entry.pair)).toEqual([
+				'a.md|b.md',
+				'c.md|d.md',
+			]);
+		});
+
+		it('keeps an ignored pair and a concurrently recorded learned weight', async () => {
+			const { app, plugin } = setup({ thresholds: { persistIndex: false } });
+			plugin.load();
+			app.workspace.setLayoutReady__();
+			await vi.waitFor(() => expect(plugin.repairService).toBeDefined());
+			const saves: { release: () => void }[] = [];
+			const host = plugin as unknown as Record<string, unknown>;
+			host['saveData'] = async (data: unknown) => {
+				await new Promise<void>((resolve) => saves.push({ release: resolve }));
+				(plugin as unknown as { data__: unknown }).data__ = data;
+			};
+			host['loadData'] = async () => (plugin as unknown as { data__: unknown }).data__;
+			const record = (
+				plugin as unknown as {
+					recordLearnedWeight(kind: string, direction: string): Promise<void>;
+				}
+			).recordLearnedWeight.bind(plugin);
+
+			const ignored = plugin.repairService.ignorePair('a.md', 'b.md');
+			const learned = record('add-reciprocal', 'accepted');
+			for (let i = 0; i < 20; i += 1) {
+				await new Promise((resolve) => window.setTimeout(resolve, 0));
+				saves.shift()?.release();
+			}
+			await Promise.all([ignored, learned]);
+
+			const persisted = (
+				plugin as unknown as {
+					data__: {
+						repair?: { ignoredPairs?: { pair: string }[]; learnedWeights?: Record<string, number> };
+					};
+				}
+			).data__;
+			expect(persisted.repair?.ignoredPairs?.map((entry) => entry.pair)).toEqual(['a.md|b.md']);
+			expect(persisted.repair?.learnedWeights?.['add-reciprocal']).toBeCloseTo(1.1);
+		});
 	});
 
 	describe('automation wiring', () => {
