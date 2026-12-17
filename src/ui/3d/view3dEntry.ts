@@ -258,6 +258,7 @@ async function mountView3d(
 	let detachLabels: (() => void) | null = null;
 	let labelLayer: HTMLElement | null = null;
 	let viewport: HTMLElement | null = null;
+	let instancedNodes: InstancedMesh | null = null;
 	let width = 0;
 	let height = 0;
 	let sized = false;
@@ -294,6 +295,8 @@ async function mountView3d(
 			cancelFrame(rafId);
 			rafId = null;
 		}
+		instancedNodes?.dispose();
+		instancedNodes = null;
 		for (const geometry of geometries) geometry.dispose();
 		for (const material of materials) material.dispose();
 		renderer.dispose();
@@ -462,6 +465,7 @@ async function mountView3d(
 		const nodeMaterial = new MeshBasicMaterial({ vertexColors: false });
 		materials.push(nodeMaterial);
 		const nodesMesh = new InstancedMesh(nodeGeometry, nodeMaterial, nodeBuffers.count);
+		instancedNodes = nodesMesh;
 		nodesMesh.name = 'nodes';
 		const matrix = new Matrix4();
 		const color = new Color();

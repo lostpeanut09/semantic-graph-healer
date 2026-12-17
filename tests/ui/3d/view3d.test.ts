@@ -243,6 +243,7 @@ describe('View3d disposal', () => {
 	it('disposes in finally and returns every counter to baseline across two open/close cycles', async () => {
 		const geometrySpy = vi.spyOn(BufferGeometry.prototype, 'dispose');
 		const materialSpy = vi.spyOn(Material.prototype, 'dispose');
+		const instancedSpy = vi.spyOn(InstancedMesh.prototype, 'dispose');
 		try {
 			const harness = createHarness();
 
@@ -254,6 +255,7 @@ describe('View3d disposal', () => {
 			// node sphere, edge segments and focus-highlight segments.
 			expect(geometrySpy).toHaveBeenCalledTimes(3);
 			expect(materialSpy).toHaveBeenCalledTimes(3);
+			expect(instancedSpy).toHaveBeenCalledTimes(1);
 			expect(harness.raf.cancelled).toHaveLength(1);
 			expect(harness.raf.pending()).toBe(0);
 			expect(harness.view.contentEl.childElementCount).toBe(0);
@@ -265,12 +267,14 @@ describe('View3d disposal', () => {
 			expect(harness.renderers[1]!.contextLosses).toBe(1);
 			expect(geometrySpy).toHaveBeenCalledTimes(6);
 			expect(materialSpy).toHaveBeenCalledTimes(6);
+			expect(instancedSpy).toHaveBeenCalledTimes(2);
 			expect(harness.raf.cancelled).toHaveLength(2);
 			expect(harness.raf.pending()).toBe(0);
 			expect(harness.view.contentEl.childElementCount).toBe(0);
 		} finally {
 			geometrySpy.mockRestore();
 			materialSpy.mockRestore();
+			instancedSpy.mockRestore();
 		}
 	});
 });
