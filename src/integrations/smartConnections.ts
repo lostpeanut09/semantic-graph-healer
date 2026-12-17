@@ -35,7 +35,8 @@ import type {
 const SMART_CONNECTIONS = 'smart-connections' as const;
 
 /** Hidden Smart Environment directory at the vault root. */
-const SMART_ENV_DIR = '.smart-env';
+/** Hidden Smart Connections data directory the ajson fallback reads. */
+export const SMART_ENV_DIR = '.smart-env';
 
 /** One normalized similarity hit: a vault-relative note path and a clamped score. */
 export interface SmartSimilarityMatch {

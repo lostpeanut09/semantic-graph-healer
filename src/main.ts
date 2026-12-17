@@ -89,6 +89,7 @@ import { createDatacoreAdapter, type DatacoreAdapter } from './integrations/data
 import type { HiddenVaultReader, IntegrationName } from './integrations/ports';
 import {
 	createSmartConnectionsAdapter,
+	SMART_ENV_DIR,
 	type SmartConnectionsAdapter,
 } from './integrations/smartConnections';
 import { toGraphError } from './model/errors';
@@ -833,7 +834,10 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 					breaker: breakerFor('datacore'),
 				});
 			}
-			if (matrix.hasSmartSimilarity()) {
+			// The similarity face is optional: the hidden-vector fallback is
+			// attachable whenever the plugin is installed (the deep probe gates
+			// only the env-surface precedence, never the ajson path).
+			if (matrix.hasSmartSimilarity() || !matrix.isMissing('smart-connections')) {
 				this.smartConnectionsAdapter = createSmartConnectionsAdapter({
 					gate: matrix,
 					plugin: matrix.pluginFor('smart-connections'),
@@ -870,6 +874,28 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 			this.logger.warn(
 				`Composite source setup failed: ${error instanceof Error ? error.message : String(error)}`,
 			);
+		}
+		// A hidden-vector directory alone (no plugin, no deep probe) still gets
+		// the fallback adapter: the read is async, so it attaches right after the
+		// synchronous wiring instead of gating it.
+		if (this.smartConnectionsAdapter === null) {
+			void (async () => {
+				try {
+					const reader = this.hiddenVaultReader();
+					if (!(await reader.exists(SMART_ENV_DIR))) return;
+					if (this.smartConnectionsAdapter !== null) return;
+					this.smartConnectionsAdapter = createSmartConnectionsAdapter({
+						gate: matrix,
+						plugin: matrix.pluginFor('smart-connections'),
+						reader,
+						breaker: breakerFor('smart-connections'),
+					});
+				} catch (error) {
+					this.logger.warn(
+						`Smart Connections fallback setup failed: ${error instanceof Error ? error.message : String(error)}`,
+					);
+				}
+			})();
 		}
 	}
 

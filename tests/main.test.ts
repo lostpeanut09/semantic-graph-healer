@@ -1144,6 +1144,25 @@ describe('SemanticGraphHealerPlugin', () => {
 			expect(mkdir).not.toHaveBeenCalled();
 		});
 
+		it('constructs the Smart Connections adapter for the hidden-vector fallback when the deep probe fails (LO-01)', async () => {
+			const { app, plugin } = setup();
+			pluginsOf(app).registerPlugin__('smart-connections', {
+				manifest: { id: 'smart-connections', name: 'Smart Connections', version: '4.7.2' },
+				env: {},
+			});
+			await plugin.onload();
+			app.workspace.setLayoutReady__();
+			expect(plugin.smartConnectionsAdapter).not.toBeNull();
+		});
+
+		it('attaches the hidden-vector fallback from .smart-env alone, without the plugin (LO-01)', async () => {
+			const { app, plugin } = setup();
+			vi.spyOn(app.vault.adapter, 'exists').mockImplementation(async (path) => path === '.smart-env');
+			await plugin.onload();
+			app.workspace.setLayoutReady__();
+			await vi.waitFor(() => expect(plugin.smartConnectionsAdapter).not.toBeNull());
+		});
+
 		it('disposes the composite through the registered cleanup on unload', async () => {
 			const { plugin } = await boot();
 			const composite = plugin.integrationSource;
