@@ -37,6 +37,8 @@ export interface DashboardViewDeps {
 	subscribeRationales?: RationaleSubscriber;
 	/** Forces a fresh tribunal vote for one finding from the reasoning tab. */
 	onReReason?: (findingId: string) => void | Promise<void>;
+	/** Hands one finding to the 3D view; absent hides the dashboard's 3D actions. */
+	onShow3d?: (finding: Finding) => void;
 }
 
 /** The dashboard leaf: one Svelte mount per open, disposed store per close. */
@@ -83,6 +85,7 @@ export class DashboardView extends ItemView {
 						? {}
 						: { subscribeRationales: this.deps.subscribeRationales }),
 					...(this.deps.onReReason === undefined ? {} : { onReReason: this.deps.onReReason }),
+					...(this.deps.onShow3d === undefined ? {} : { onShow3d: this.deps.onShow3d }),
 				},
 			});
 		} catch (error) {

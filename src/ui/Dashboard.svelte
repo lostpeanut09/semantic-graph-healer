@@ -45,6 +45,8 @@
 		subscribeRationales?: RationaleSubscriber;
 		/** Forces a fresh tribunal vote for one finding (Re-reason); absent hides the control. */
 		onReReason?: (findingId: string) => void | Promise<void>;
+		/** Hands one finding to the 3D view; absent hides the row's 3D action. */
+		onShow3d?: (finding: Finding) => void;
 	}
 
 	let {
@@ -57,6 +59,7 @@
 		rationaleSupplier = NULL_RATIONALE_SUPPLIER,
 		subscribeRationales,
 		onReReason,
+		onShow3d,
 	}: Props = $props();
 
 	// --- Dashboard tabs ------------------------------------------------------------------
@@ -596,6 +599,7 @@
 							{onIgnore}
 							{onReasoning}
 							{onGraph}
+							{onShow3d}
 							onToggleSelect={(id) => store.toggleSelection(id)}
 						/>
 					{/each}

@@ -8,6 +8,7 @@
 		onIgnore: (finding: Finding) => void;
 		onReasoning?: (finding: Finding) => void;
 		onGraph?: (finding: Finding) => void;
+		onShow3d?: (finding: Finding) => void;
 		onToggleSelect: (id: string) => void;
 		/** Roving-tabindex state: only the focused row is a tab stop. */
 		focused?: boolean;
@@ -24,6 +25,7 @@
 		onIgnore,
 		onReasoning,
 		onGraph,
+		onShow3d,
 		onToggleSelect,
 		focused = false,
 		onFocus,
@@ -97,6 +99,15 @@
 			aria-label="Graph detail for finding"
 			tabindex={focused ? 0 : -1}
 			onclick={() => onGraph(finding)}>Graph</button
+		>
+	{/if}
+	{#if onShow3d !== undefined}
+		<button
+			type="button"
+			class="sgh-finding-3d"
+			aria-label="Show finding in 3D"
+			tabindex={focused ? 0 : -1}
+			onclick={() => onShow3d(finding)}>3D</button
 		>
 	{/if}
 </div>
