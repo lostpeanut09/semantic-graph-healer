@@ -1,11 +1,11 @@
-import { spawnSync } from 'node:child_process';
-import { readFileSync, statSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
 // @ts-expect-error -- untyped ESM build script, intentionally outside the TS project
 import * as rawSizeGate from '../../scripts/check-bundle-size.mjs';
 import { VIEW3D_VIEW_TYPE } from '../../src/ui/3d/view3d';
 import { DASHBOARD_VIEW_TYPE } from '../../src/ui/dashboardView';
+import { buildAndReadProductionBundle, type ProductionBundle } from './productionBundle';
 
 /**
  * Production-bundle smoke gate: the build itself runs here (CI tests before it
@@ -72,23 +72,15 @@ function staticImports(source: string): StaticImport[] {
 // process.cwd() is the repo root under vitest (the tsconfig.split precedent);
 // import.meta.url is an http URL in the jsdom environment, so it cannot locate disk.
 const repoRoot = process.cwd();
-const metafilePath = join(repoRoot, 'bundle-metafile.json');
-const bundlePath = join(repoRoot, 'main.js');
 
-beforeAll(() => {
-	const result = spawnSync(process.execPath, ['esbuild.config.mjs', 'production'], {
-		cwd: repoRoot,
-		encoding: 'utf8',
-		timeout: 300_000,
-	});
-	expect(result.status, result.stderr || result.stdout).toBe(0);
+let bundle: ProductionBundle;
+
+beforeAll(async () => {
+	bundle = await buildAndReadProductionBundle();
 }, 300_000);
 
 function metafileInputs(): string[] {
-	const metafile = JSON.parse(readFileSync(metafilePath, 'utf8')) as {
-		outputs: Record<string, { inputs: Record<string, unknown> }>;
-	};
-	const output = metafile.outputs['main.js'];
+	const output = bundle.metafile.outputs['main.js'];
 	expect(output, 'production metafile has a main.js output').toBeDefined();
 	return Object.keys(output?.inputs ?? {}).map((path) => path.replace(/\\/g, '/'));
 }
@@ -131,20 +123,18 @@ describe('bundle smoke', () => {
 	});
 
 	it('built main.js contains the dashboard view-type string', () => {
-		const bundle = readFileSync(bundlePath, 'utf8');
-		expect(bundle).toContain(DASHBOARD_VIEW_TYPE);
+		expect(bundle.source).toContain(DASHBOARD_VIEW_TYPE);
 	});
 
 	it('built main.js keeps the 3D view eager and the 3D payload behind a deferred factory', () => {
-		const bundle = readFileSync(bundlePath, 'utf8');
-		expect(bundle).toContain(VIEW3D_VIEW_TYPE);
+		expect(bundle.source).toContain(VIEW3D_VIEW_TYPE);
 		// esbuild's minified identifier alphabet includes $, so the class is [\w$].
 		const deferredFactory = /Promise\.resolve\(\)\.then\(\(\)=>\([\w$]+\(\),[\w$]+\)\)/g;
-		expect(bundle.match(deferredFactory)?.length ?? 0).toBeGreaterThan(0);
+		expect(bundle.source.match(deferredFactory)?.length ?? 0).toBeGreaterThan(0);
 	});
 
 	it('built main.js stays within the soft-budget fail ceiling', () => {
-		const bytes = statSync(bundlePath).size;
+		const bytes = Buffer.byteLength(bundle.source, 'utf8');
 		const result = sizeGate.checkBundleSize(bytes);
 		const printed =
 			result.level === 'warn'
