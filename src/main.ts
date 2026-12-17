@@ -491,7 +491,12 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 				onReReason: (findingId) => this.reReasonFinding(findingId),
 				onShow3d: (finding) => {
 					const path = finding.notes[0];
-					if (path !== undefined) void this.open3d(path);
+					if (path === undefined) return;
+					void this.open3d(path).catch((error: unknown) => {
+						this.logger.warn(
+							`3D view failed: ${error instanceof Error ? error.message : String(error)}`,
+						);
+					});
 				},
 			});
 		});
@@ -1403,7 +1408,8 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 		try {
 			await openViewLeaf(this.app.workspace, VIEW3D_VIEW_TYPE);
 			const leaf = this.app.workspace.getLeavesOfType(VIEW3D_VIEW_TYPE)[0];
-			if (leaf !== undefined) (leaf.view as View3d).focusNote(focusPath);
+			const view = leaf?.view;
+			if (view instanceof View3d) view.focusNote(focusPath);
 		} finally {
 			this.pending3dFocus = undefined;
 		}

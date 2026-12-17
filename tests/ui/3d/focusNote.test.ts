@@ -14,7 +14,11 @@ import { DETECTION_REPORT_EVENT } from '../../../src/services/detectionService';
 import { View3d, VIEW3D_VIEW_TYPE } from '../../../src/ui/3d/view3d';
 import Dashboard from '../../../src/ui/Dashboard.svelte';
 import { DashboardStore } from '../../../src/ui/dashboardStore.svelte';
-import { DashboardView, type DashboardViewDeps } from '../../../src/ui/dashboardView';
+import {
+	DASHBOARD_VIEW_TYPE,
+	DashboardView,
+	type DashboardViewDeps,
+} from '../../../src/ui/dashboardView';
 import { openViewLeaf, type LeafWorkspace, type ViewLeaf } from '../../../src/ui/openViewLeaf';
 import { createManifest } from '../../conftest';
 
@@ -324,6 +328,48 @@ describe('open 3D command', () => {
 			expect(app.workspace.getLeavesOfType(VIEW3D_VIEW_TYPE)).toHaveLength(1);
 		});
 		expect(openSpy).toHaveBeenCalled();
+		openSpy.mockRestore();
+	});
+
+	it('guards against a leaf holding a non-3D view and logs dashboard open failures', async () => {
+		const app = App.createConfigured__({ files: {} });
+		const plugin = new SemanticGraphHealerPlugin(app, createManifest());
+		const registerSpy = vi.spyOn(plugin, 'registerView');
+		const openSpy = vi.spyOn(View3d.prototype, 'onOpen').mockResolvedValue(undefined);
+		await plugin.onload();
+		const open3d = (plugin as unknown as { open3d?: (focusPath?: string) => Promise<void> })
+			.open3d;
+
+		const fakeLeaf = {
+			view: { getViewType: () => 'markdown' },
+		} as unknown as WorkspaceLeaf;
+		const leavesSpy = vi
+			.spyOn(app.workspace, 'getLeavesOfType')
+			.mockReturnValue([fakeLeaf]);
+		const revealSpy = vi
+			.spyOn(app.workspace, 'revealLeaf')
+			.mockResolvedValue(undefined);
+		await expect(open3d?.call(plugin, 'notes/A.md')).resolves.toBeUndefined();
+		revealSpy.mockRestore();
+		leavesSpy.mockRestore();
+
+		const factory = registerSpy.mock.calls.find(([type]) => type === DASHBOARD_VIEW_TYPE)?.[1];
+		expect(factory).toBeDefined();
+		const dashboard = (factory as (leaf: WorkspaceLeaf) => DashboardView)(new MockLeaf(app));
+		const deps = (dashboard as unknown as { deps: DashboardViewDeps }).deps;
+		const fanout = vi
+			.spyOn(plugin as unknown as { open3d: () => Promise<void> }, 'open3d')
+			.mockRejectedValue(new Error('open boom'));
+		const logger = (plugin as unknown as { logger: { warn: (message: string) => void } })
+			.logger;
+		const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+		deps.onShow3d?.(makeFinding());
+		await vi.waitFor(() => {
+			expect(logger.warn).toHaveBeenCalled();
+		});
+		expect(String(warnSpy.mock.calls[0]?.[0])).toContain('3D view failed');
+		warnSpy.mockRestore();
+		fanout.mockRestore();
 		openSpy.mockRestore();
 	});
 
