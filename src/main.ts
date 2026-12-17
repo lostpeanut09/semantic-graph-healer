@@ -1423,7 +1423,10 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 		const report = this.detectionService?.getLastReport() ?? null;
 		if (report === null) return [];
 		const supported = new Set(REPAIR_PLANNERS.map((planner) => planner.kind));
-		return scopeApplyAllInputs(report, effectiveScope ?? [], supported);
+		// The second read-only call site of the projection helper: a permanently
+		// ignored pair is never re-proposed by a batch, scoped or not.
+		const findings = excludeIgnoredFindings(report.findings, (a, b) => this.isPairIgnored(a, b));
+		return scopeApplyAllInputs({ ...report, findings }, effectiveScope ?? [], supported);
 	}
 
 	/**
