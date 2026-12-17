@@ -209,4 +209,45 @@
 .sgh-graph-popup-link-card {
 	padding: 0.5em 0;
 }
+.sgh-dashboard-mocs {
+	padding: 0.5em 0;
+}
+.sgh-dashboard-mocs-title {
+	margin: 0 0 0.25em;
+	font-size: var(--font-ui-medium);
+}
+.sgh-dashboard-moc-list {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+}
+.sgh-dashboard-moc-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.5em;
+	padding: 0.25em 0;
+}
+.sgh-dashboard-moc-title {
+	font-weight: var(--font-semibold);
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.sgh-dashboard-moc-meta,
+.sgh-dashboard-moc-members {
+	color: var(--text-muted);
+}
+.sgh-dashboard-moc-members {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.sgh-dashboard-moc-create {
+	min-height: 44px;
+	min-width: 44px;
+}
 

@@ -2,8 +2,10 @@ import { App, WorkspaceLeaf } from 'obsidian';
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DetectionReport, Finding, SuggestionKind } from '../../src/core/detection/types';
+import type { MocSuggestion } from '../../src/core/analysis/moc';
+import type { AnalysisReport } from '../../src/core/analysis/types';
 import type { BatchReport } from '../../src/core/repair/repairPlan';
-import { DETECTION_REPORT_EVENT } from '../../src/services/detectionService';
+import { ANALYSIS_REPORT_EVENT, DETECTION_REPORT_EVENT } from '../../src/services/detectionService';
 import {
 	BATCH_PROGRESS_EVENT,
 	REPAIR_REPORT_EVENT,
@@ -77,6 +79,27 @@ function makeReport(findings: readonly Finding[]): DetectionReport {
 	};
 }
 
+/** One MOC suggestion: ranking fields plus the typed create-moc payload. */
+function makeMoc(overrides: Partial<MocSuggestion> = {}): MocSuggestion {
+	return {
+		community: 1,
+		members: ['notes/A.md', 'notes/B.md'],
+		totalMembers: 2,
+		suggestedTitle: 'MOC - Notes',
+		score: 0.5,
+		suggestion: {
+			kind: 'create-moc',
+			payload: { community: 1, title: 'MOC - Notes', members: ['notes/A.md', 'notes/B.md'] },
+		},
+		...overrides,
+	};
+}
+
+/** The store reads only mocSuggestions today; the rest of the report is out of scope here. */
+function makeAnalysisReport(mocs: readonly MocSuggestion[]): AnalysisReport {
+	return { mocSuggestions: mocs } as unknown as AnalysisReport;
+}
+
 interface Harness {
 	container: HTMLElement;
 	reports: EventTarget;
@@ -85,15 +108,17 @@ interface Harness {
 	onApplyAll: ReturnType<typeof vi.fn<(selectedIds: readonly string[]) => void>>;
 	onIgnore: ReturnType<typeof vi.fn<(finding: Finding) => void>>;
 	onExport: ReturnType<typeof vi.fn<(format: DashboardExportFormat) => void>>;
+	onCreateMoc: ReturnType<typeof vi.fn<(suggestion: MocSuggestion) => void>>;
 	component: ReturnType<typeof mount>;
 	setLastReport(report: DetectionReport | null): void;
 	dispatch(report: DetectionReport): void;
+	dispatchAnalysis(report: AnalysisReport): void;
 	unmountComponent(): void;
 }
 
 const mounted: Harness[] = [];
 
-function createHarness(seed: DetectionReport | null = null): Harness {
+function createHarness(seed: DetectionReport | null = null, withCreateMoc = true): Harness {
 	const container = createDiv();
 	document.body.appendChild(container);
 	const reports = new EventTarget();
@@ -106,9 +131,17 @@ function createHarness(seed: DetectionReport | null = null): Harness {
 	const onApplyAll = vi.fn<(selectedIds: readonly string[]) => void>();
 	const onIgnore = vi.fn<(finding: Finding) => void>();
 	const onExport = vi.fn<(format: DashboardExportFormat) => void>();
+	const onCreateMoc = vi.fn<(suggestion: MocSuggestion) => void>();
 	const component = mount(Dashboard, {
 		target: container,
-		props: { store, onRepair, onApplyAll, onIgnore, onExport },
+		props: {
+			store,
+			onRepair,
+			onApplyAll,
+			onIgnore,
+			onExport,
+			...(withCreateMoc ? { onCreateMoc } : {}),
+		},
 	});
 	const harness: Harness = {
 		container,
@@ -118,6 +151,7 @@ function createHarness(seed: DetectionReport | null = null): Harness {
 		onApplyAll,
 		onIgnore,
 		onExport,
+		onCreateMoc,
 		component,
 		setLastReport(report) {
 			lastReport = report;
@@ -125,6 +159,10 @@ function createHarness(seed: DetectionReport | null = null): Harness {
 		dispatch(report) {
 			lastReport = report;
 			reports.dispatchEvent(new CustomEvent(DETECTION_REPORT_EVENT, { detail: report }));
+			flushSync();
+		},
+		dispatchAnalysis(report) {
+			reports.dispatchEvent(new CustomEvent(ANALYSIS_REPORT_EVENT, { detail: report }));
 			flushSync();
 		},
 		unmountComponent() {
@@ -225,6 +263,116 @@ describe('dashboard tracer', () => {
 
 		harness.dispatch(makeReport(findings));
 		expect(harness.store.findings).toBe(findings);
+	});
+});
+
+describe('dashboard MOC section', () => {
+	it('renders one MOC row per suggestion with title, total member count and score, and hands the exact suggestion to Create MOC', () => {
+		const first = makeMoc({ community: 1, suggestedTitle: 'MOC - Alpha', totalMembers: 4, score: 0.5 });
+		const second = makeMoc({ community: 2, suggestedTitle: 'MOC - Beta', totalMembers: 2, score: 0.87 });
+		const harness = createHarness();
+		harness.dispatchAnalysis(makeAnalysisReport([first, second]));
+
+		const rows = Array.from(harness.container.querySelectorAll('.sgh-dashboard-moc-row'));
+		expect(rows).toHaveLength(2);
+		const text = harness.container.querySelector('.sgh-dashboard-mocs')?.textContent ?? '';
+		expect(text).toContain('MOC - Alpha');
+		expect(text).toContain('4 notes');
+		expect(text).toContain('50%');
+		expect(text).toContain('MOC - Beta');
+		expect(text).toContain('2 notes');
+		expect(text).toContain('87%');
+
+		const buttons = Array.from(
+			harness.container.querySelectorAll<HTMLButtonElement>('.sgh-dashboard-moc-create'),
+		);
+		expect(buttons).toHaveLength(2);
+		buttons[1]?.click();
+		expect(harness.onCreateMoc).toHaveBeenCalledTimes(1);
+		expect(harness.onCreateMoc).toHaveBeenCalledWith(second);
+	});
+
+	it('renders MOC rows read-only when no onCreateMoc callback is injected', () => {
+		const harness = createHarness(null, false);
+		harness.dispatchAnalysis(makeAnalysisReport([makeMoc()]));
+
+		expect(harness.container.querySelectorAll('.sgh-dashboard-moc-row')).toHaveLength(1);
+		expect(harness.container.querySelector('.sgh-dashboard-moc-create')).toBeNull();
+	});
+
+	it('renders a hostile MOC title and member path as literal text, never markup', () => {
+		const hostile = makeMoc({
+			suggestedTitle: '<img src=x onerror="alert(1)">',
+			members: ['<script>alert(1)</script>.md'],
+		});
+		const harness = createHarness();
+		harness.dispatchAnalysis(makeAnalysisReport([hostile]));
+
+		const section = harness.container.querySelector('.sgh-dashboard-mocs');
+		expect(section?.textContent).toContain('<img src=x onerror="alert(1)">');
+		expect(section?.textContent).toContain('<script>alert(1)</script>');
+		expect(harness.container.querySelectorAll('img')).toHaveLength(0);
+		expect(harness.container.querySelectorAll('script')).toHaveLength(0);
+	});
+
+	it('renders no MOC section before an analysis report arrives', () => {
+		const harness = createHarness();
+		harness.dispatch(makeReport([makeFinding()]));
+
+		expect(harness.container.querySelector('.sgh-dashboard-mocs')).toBeNull();
+	});
+
+	it('keeps duplicate-community rows distinct and ordered, and a smaller report reuses the surviving row', () => {
+		const shared = makeMoc({ community: 5, suggestedTitle: 'MOC - Shared' });
+		const other = makeMoc({ community: 5, suggestedTitle: 'MOC - Other' });
+		const harness = createHarness();
+		const titles = () =>
+			Array.from(harness.container.querySelectorAll('.sgh-dashboard-moc-title')).map(
+				(element) => element.textContent,
+			);
+
+		harness.dispatchAnalysis(makeAnalysisReport([shared, other]));
+		expect(titles()).toEqual(['MOC - Shared', 'MOC - Other']);
+		const otherRow = Array.from(harness.container.querySelectorAll('.sgh-dashboard-moc-row'))[1];
+
+		harness.dispatchAnalysis(makeAnalysisReport([other]));
+		const rows = Array.from(harness.container.querySelectorAll('.sgh-dashboard-moc-row'));
+		expect(rows).toHaveLength(1);
+		expect(titles()).toEqual(['MOC - Other']);
+		// Keyed by community plus title: the surviving row is the same DOM node.
+		expect(rows[0]).toBe(otherRow);
+	});
+
+	it('renders a row safely for a suggestion whose payload title is empty and still hands it on', () => {
+		const empty = makeMoc({
+			suggestedTitle: '',
+			suggestion: {
+				kind: 'create-moc',
+				payload: { community: 1, title: '', members: ['notes/A.md'] },
+			},
+		});
+		const harness = createHarness();
+		harness.dispatchAnalysis(makeAnalysisReport([empty]));
+
+		const row = harness.container.querySelector('.sgh-dashboard-moc-row');
+		expect(row).not.toBeNull();
+		expect(row?.textContent).toContain('2 notes');
+		// The UI never refuses it; the planner owns the typed refusal later.
+		harness.container.querySelector<HTMLButtonElement>('.sgh-dashboard-moc-create')?.click();
+		expect(harness.onCreateMoc).toHaveBeenCalledWith(empty);
+	});
+
+	it('keeps exactly one findings row in the roving tab order while the MOC section renders', () => {
+		const harness = createHarness();
+		harness.dispatch(makeReport([makeFinding({ id: 'nav-a' }), makeFinding({ id: 'nav-b' })]));
+		harness.dispatchAnalysis(makeAnalysisReport([makeMoc()]));
+
+		const tabbable = Array.from(
+			harness.container.querySelectorAll<HTMLElement>('.sgh-finding-row'),
+		).filter((row) => row.getAttribute('tabindex') === '0');
+		expect(tabbable).toHaveLength(1);
+		// The MOC section lives outside the findings list, so it never joins its registry.
+		expect(harness.container.querySelector('.sgh-dashboard-findings .sgh-dashboard-moc-row')).toBeNull();
 	});
 });
 

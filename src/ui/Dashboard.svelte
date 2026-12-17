@@ -199,6 +199,13 @@
 		return `${Math.round(value * 100)}%`;
 	}
 
+	/** First three members plus an overflow count: the MOC row's only path preview. */
+	function memberPreview(moc: MocSuggestion): string {
+		const shown = moc.members.slice(0, 3).join(', ');
+		const rest = moc.members.length - 3;
+		return rest > 0 ? `${shown} +${rest} more` : shown;
+	}
+
 	// Per-item batch state counts projected from the last repair report's
 	// per-file outcomes: written files applied; the restored family (an undo
 	// or rollback) reported as restored, never as failures; everything else
@@ -580,10 +587,11 @@
 			<section class="sgh-dashboard-mocs" aria-label="Map of content suggestions">
 				<h3 class="sgh-dashboard-mocs-title">Suggested maps of content</h3>
 				<ul class="sgh-dashboard-moc-list">
-					{#each mocSuggestions as moc}
+					{#each mocSuggestions as moc (`${moc.community}\u0000${moc.suggestedTitle}`)}
 						<li class="sgh-dashboard-moc-row">
 							<span class="sgh-dashboard-moc-title">{moc.suggestedTitle}</span>
 							<span class="sgh-dashboard-moc-meta">{moc.totalMembers} notes · {percent(moc.score)}</span>
+							<span class="sgh-dashboard-moc-members">{memberPreview(moc)}</span>
 							{#if onCreateMoc}
 								<button
 									type="button"

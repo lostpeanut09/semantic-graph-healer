@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { MocSuggestion } from '../../src/core/analysis/moc';
 import type { AnalysisReport } from '../../src/core/analysis/types';
 import type { DetectionReport, Finding } from '../../src/core/detection/types';
 import type { BatchReport } from '../../src/core/repair/repairPlan';
@@ -83,6 +84,26 @@ function makeAnalysisReport(overrides: Partial<AnalysisReport> = {}): AnalysisRe
 		predictions: [],
 		mocSuggestions: [],
 		truncated: {},
+		...overrides,
+	};
+}
+
+/** One MOC suggestion; overrides replace whole fields, payload included when given. */
+function makeMoc(overrides: Partial<MocSuggestion> = {}): MocSuggestion {
+	return {
+		community: 1,
+		members: ['notes/A.md', 'notes/B.md'],
+		totalMembers: 2,
+		suggestedTitle: 'MOC - Notes',
+		score: 0.5,
+		suggestion: {
+			kind: 'create-moc',
+			payload: {
+				community: 1,
+				title: 'MOC - Notes',
+				members: ['notes/A.md', 'notes/B.md'],
+			},
+		},
 		...overrides,
 	};
 }
@@ -273,5 +294,29 @@ describe('dashboard store expansion', () => {
 
 		expect(store.analysisReport).toBeNull();
 		expect(store.version).toBe(version);
+	});
+
+	it('exposes the analysis report MOC suggestions by reference and a later report replaces them', () => {
+		const reports = new EventTarget();
+		const store = new DashboardStore({ reports, getLastReport: () => null });
+		const first = makeAnalysisReport({ mocSuggestions: [makeMoc({ community: 1 })] });
+
+		reports.dispatchEvent(new CustomEvent(ANALYSIS_REPORT_EVENT, { detail: first }));
+		expect(store.mocSuggestions).toBe(first.mocSuggestions);
+
+		const second = makeAnalysisReport({ mocSuggestions: [makeMoc({ community: 2 })] });
+		reports.dispatchEvent(new CustomEvent(ANALYSIS_REPORT_EVENT, { detail: second }));
+		expect(store.mocSuggestions).toBe(second.mocSuggestions);
+		expect(store.mocSuggestions).not.toBe(first.mocSuggestions);
+	});
+
+	it('returns one shared empty MOC list before any analysis report', () => {
+		const reports = new EventTarget();
+		const store = new DashboardStore({ reports, getLastReport: () => null });
+		const empty = store.mocSuggestions;
+
+		expect(empty).toEqual([]);
+		// Same identity on every access: never a fresh array per render.
+		expect(store.mocSuggestions).toBe(empty);
 	});
 });
