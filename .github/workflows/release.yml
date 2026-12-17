@@ -82,4 +82,4 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           tag="${GITHUB_REF#refs/tags/}"
-          gh release create "$tag" --title="$tag" --draft main.js manifest.json styles.css
+          gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --title="$tag" --draft main.js manifest.json styles.css

@@ -129,4 +129,11 @@ describe('release workflow (release.yml)', () => {
 	it('does not use the archived upload-release-asset action', () => {
 		expect(workflow()).not.toContain('upload-release-asset');
 	});
+
+	it('makes draft creation re-runnable instead of failing on an existing release', () => {
+		const line = workflow()
+			.split('\n')
+			.find((entry) => entry.includes('gh release create')) ?? '';
+		expect(line).toMatch(/gh release view .*\|\|\s*gh release create/);
+	});
 });
