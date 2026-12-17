@@ -78,6 +78,14 @@ describe('release workflow (release.yml)', () => {
 		expect(jobBlock('release')).toMatch(/timeout-minutes:\s*\d+/);
 	});
 
+	it('runs the release policy checklist against the built artifacts', () => {
+		const c = workflow();
+		const build = c.indexOf('esbuild.config.mjs production');
+		const policy = c.indexOf('check-release-policy.mjs');
+		expect(build).toBeGreaterThanOrEqual(0);
+		expect(policy).toBeGreaterThan(build);
+	});
+
 	it('checks out, sets up Node 24 with npm cache, and installs from the lockfile', () => {
 		const c = workflow();
 		expect(c).toContain('actions/checkout@');

@@ -39,6 +39,9 @@ jobs:
       - name: Build
         run: node esbuild.config.mjs production
 
+      - name: Release policy gate
+        run: node scripts/check-release-policy.mjs
+
       - name: Upload release assets
         uses: actions/upload-artifact@v4
         with:
