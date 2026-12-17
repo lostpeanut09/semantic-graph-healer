@@ -732,7 +732,16 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 					);
 				},
 			});
-			void this.setupIndexPipeline();
+			// Contained at the call site: the host callback must never carry a
+			// rejection, and the plugin stays loaded in a degraded state
+			// (fail-open UI, fail-closed features) instead of tearing down.
+			void this.setupIndexPipeline().catch((error: unknown) => {
+				const message = error instanceof Error ? error.message : String(error);
+				this.logger.error(`Index pipeline setup failed: ${message}`);
+				new Notice(
+					'Index pipeline failed to start - detection and repair are unavailable this session',
+				);
+			});
 		});
 	}
 

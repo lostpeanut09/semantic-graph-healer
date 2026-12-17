@@ -12,7 +12,7 @@ import { WorkerHost } from '../src/infra/workerHost';
 import { IGNORE_MAX_PAIRS } from '../src/core/repair/ignore';
 import { AI_PROVIDER_KEY_ID } from '../src/services/keychainService';
 import { HealerLogger } from '../src/services/logger';
-import { DetectionService } from '../src/services/detectionService';
+import { ANALYSIS_REPORT_EVENT, DetectionService } from '../src/services/detectionService';
 import { CapabilityMatrix } from '../src/services/capabilityMatrix';
 import { REPAIR_REPORT_EVENT } from '../src/services/repairService';
 import { createManifest } from './conftest';
@@ -443,6 +443,105 @@ describe('SemanticGraphHealerPlugin', () => {
 			app.workspace.setLayoutReady__();
 
 			await vi.waitFor(() => expect(error).toHaveBeenCalledWith(expect.stringContaining('boom')));
+		});
+	});
+
+	describe('startup pipeline guard and analysis transport', () => {
+		afterEach(() => {
+			vi.restoreAllMocks();
+		});
+
+		const setup = (data?: unknown) => {
+			const app = App.createConfigured__({ files: {} });
+			const plugin = new SemanticGraphHealerPlugin(app, createManifest());
+			if (data !== undefined) {
+				(plugin as unknown as { data__: unknown }).data__ = data;
+			}
+			return { app, plugin };
+		};
+
+		/** The private setup step, overridden to reject without touching the real pipeline. */
+		type PipelineHost = { setupIndexPipeline(): Promise<void> };
+		const failPipeline = (plugin: SemanticGraphHealerPlugin) =>
+			vi
+				.spyOn(plugin as unknown as PipelineHost, 'setupIndexPipeline')
+				.mockRejectedValue(new Error('pipeline boom'));
+
+		/** The private detection service, observed without widening production types. */
+		const detectionOf = (plugin: SemanticGraphHealerPlugin): DetectionService | null =>
+			(plugin as unknown as { detectionService: DetectionService | null }).detectionService;
+
+		const noticeMessages = (notice: { mock: { calls: [DocumentFragment | string, number?][] } }) =>
+			notice.mock.calls.map(([message]) =>
+				typeof message === 'string' ? message : (message.textContent ?? ''),
+			);
+
+		it('contains a setup rejection with one logged error and one degraded Notice', async () => {
+			const { app, plugin } = setup({ thresholds: { persistIndex: false } });
+			const error = vi.spyOn(HealerLogger.prototype, 'error');
+			const notice = vi.spyOn(Notice.prototype as unknown as NoticeHook, 'constructor__');
+			failPipeline(plugin);
+
+			await plugin.onload();
+			app.workspace.setLayoutReady__();
+
+			await vi.waitFor(() => expect(error).toHaveBeenCalledWith(expect.stringContaining('pipeline boom')));
+			const degraded = noticeMessages(notice).filter((message) => message.includes('unavailable this session'));
+			expect(degraded).toHaveLength(1);
+		});
+
+		it('leaves no unhandled rejection and keeps the plugin answering after a setup failure', async () => {
+			const { app, plugin } = setup({ thresholds: { persistIndex: false } });
+			const unhandled: unknown[] = [];
+			const listener = (reason: unknown) => unhandled.push(reason);
+			const addCommand = vi.spyOn(plugin, 'addCommand');
+			const addSettingTab = vi.spyOn(plugin, 'addSettingTab');
+			failPipeline(plugin);
+			process.on('unhandledRejection', listener);
+			try {
+				await plugin.onload();
+				app.workspace.setLayoutReady__();
+				// One macrotask turn: a lost rejection would surface by now.
+				await new Promise((resolve) => window.setTimeout(resolve, 20));
+			} finally {
+				process.off('unhandledRejection', listener);
+			}
+
+			expect(unhandled).toEqual([]);
+			expect(addCommand).toHaveBeenCalled();
+			expect(addSettingTab).toHaveBeenCalled();
+		});
+
+		it('shows no failure Notice when the pipeline starts normally', async () => {
+			const { app, plugin } = setup({ thresholds: { persistIndex: false } });
+			const notice = vi.spyOn(Notice.prototype as unknown as NoticeHook, 'constructor__');
+
+			await plugin.onload();
+			app.workspace.setLayoutReady__();
+			await vi.waitFor(() => expect(detectionOf(plugin)).not.toBeNull());
+
+			const degraded = noticeMessages(notice).filter((message) => message.includes('unavailable this session'));
+			expect(degraded).toEqual([]);
+		});
+
+		it('forwards the analysis report onto the stable dashboard bus', async () => {
+			const { app, plugin } = setup({ thresholds: { persistIndex: false } });
+
+			await plugin.onload();
+			app.workspace.setLayoutReady__();
+			await vi.waitFor(() => expect(detectionOf(plugin)).not.toBeNull());
+			const detection = detectionOf(plugin);
+			if (detection === null) return;
+
+			const bus = (plugin as unknown as { reportBus: EventTarget }).reportBus;
+			const received: unknown[] = [];
+			bus.addEventListener(ANALYSIS_REPORT_EVENT, (event) =>
+				received.push((event as CustomEvent).detail),
+			);
+			const report = { marker: 'analysis' } as never;
+			detection.dispatchEvent(new CustomEvent(ANALYSIS_REPORT_EVENT, { detail: report }));
+
+			expect(received).toEqual([report]);
 		});
 	});
 
