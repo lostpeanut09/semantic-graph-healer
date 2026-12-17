@@ -1705,7 +1705,7 @@ describe('Apply All excludes ignored pairs', () => {
 		command?.callback?.();
 	};
 
-	const idsOf = (inputs: readonly (BatchItemInput | unknown)[]): (string | undefined)[] =>
+	const idsOf = (inputs: readonly unknown[]): (string | undefined)[] =>
 		(inputs as readonly BatchItemInput[]).map((input) => input.finding?.id);
 
 	it('drops an ignored pair from the all-eligible batch while a non-ignored finding still reaches prepareBatch', async () => {
@@ -1715,7 +1715,7 @@ describe('Apply All excludes ignored pairs', () => {
 		app.workspace.setLayoutReady__();
 		await vi.waitFor(() => expect(plugin.repairService).toBeDefined());
 
-		const prepare = await prepareFor(
+		const prepare = prepareFor(
 			plugin,
 			makeDetectionReport([makeFinding('ignored', 'A.md', 'B.md'), makeFinding('kept', 'C.md', 'D.md')]),
 		);
@@ -1732,7 +1732,7 @@ describe('Apply All excludes ignored pairs', () => {
 		app.workspace.setLayoutReady__();
 		await vi.waitFor(() => expect(plugin.repairService).toBeDefined());
 
-		const prepare = await prepareFor(
+		const prepare = prepareFor(
 			plugin,
 			makeDetectionReport([makeFinding('one', 'A.md', 'B.md'), makeFinding('two', 'C.md', 'D.md')]),
 		);
@@ -1748,7 +1748,7 @@ describe('Apply All excludes ignored pairs', () => {
 		app.workspace.setLayoutReady__();
 		await vi.waitFor(() => expect(plugin.repairService).toBeDefined());
 
-		const prepare = await prepareFor(
+		const prepare = prepareFor(
 			plugin,
 			makeDetectionReport([makeFinding('ignored', 'A.md', 'B.md'), makeFinding('kept', 'C.md', 'D.md')]),
 		);
