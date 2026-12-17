@@ -74,6 +74,10 @@ import { MementoStore, openRepairDb, repairDbName } from './infra/mementoStore';
 import { SerialQueue } from './infra/serialQueue';
 import { WorkerGraphRunner } from './infra/workerGraphRunner';
 import { WorkerHost } from './infra/workerHost';
+import type { BreadcrumbsAdapter } from './integrations/breadcrumbs';
+import type { CompositeMetadataSource } from './integrations/compositeSource';
+import type { DatacoreAdapter } from './integrations/datacore';
+import type { SmartConnectionsAdapter } from './integrations/smartConnections';
 import { toGraphError } from './model/errors';
 import { mergeEdges, type TypedEdge } from './model/graph';
 import type { NoteFacts } from './model/noteFacts';
@@ -247,6 +251,16 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 	// layout-ready; `dirtyPaths` is already a public getter on the adapter.
 	metadataSource!: NativeMetadataSource;
 	private capabilityMatrix!: CapabilityMatrix;
+	// Optional ecosystem adapters, constructed at layout-ready only when their
+	// capability deep probe is api-ready; they stay null otherwise. Datacore and
+	// Smart Connections are deliberate capability-only surfaces (no core
+	// consumer); Breadcrumbs feeds the pipeline through integrationSource.
+	datacoreAdapter: DatacoreAdapter | null = null;
+	smartConnectionsAdapter: SmartConnectionsAdapter | null = null;
+	breadcrumbsAdapter: BreadcrumbsAdapter | null = null;
+	// The composite metadata source the index, detection and repair reads share:
+	// native facts plus Breadcrumbs-derived edges under the loop-free contract.
+	integrationSource: CompositeMetadataSource | null = null;
 	// The single owner of the analysis worker; registered for dispose on unload.
 	workerHost!: WorkerHost;
 	// Public so the lifecycle guard can observe the pipeline the plugin owns.

@@ -13,9 +13,15 @@ import { IGNORE_MAX_PAIRS } from '../src/core/repair/ignore';
 import { AI_PROVIDER_KEY_ID } from '../src/services/keychainService';
 import { HealerLogger } from '../src/services/logger';
 import { DetectionService } from '../src/services/detectionService';
+import { CapabilityMatrix } from '../src/services/capabilityMatrix';
 import { REPAIR_REPORT_EVENT } from '../src/services/repairService';
 import { createManifest } from './conftest';
 import { MOCK_VAULT_FILES } from './fixtures/mockVault';
+import {
+	createBreadcrumbsFake,
+	createDatacoreFake,
+	createSmartConnectionsFakePlugin,
+} from './integrations/fakes';
 
 // The edges provider must run both the metadata read and the merge; a spy on the
 // pure function proves the second half, which behavior alone cannot observe.
@@ -783,6 +789,276 @@ describe('SemanticGraphHealerPlugin', () => {
 				).toBe(true);
 			});
 			expect(writeSpy).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('optional integration wiring', () => {
+		afterEach(() => {
+			vi.restoreAllMocks();
+		});
+
+		interface PluginsMock {
+			registerPlugin__(id: string, plugin: unknown): void;
+			plugins: Record<string, unknown>;
+			manifests: Record<string, unknown>;
+		}
+		const pluginsOf = (app: App): PluginsMock =>
+			(app as unknown as { plugins: PluginsMock }).plugins;
+
+		const setup = (files: Record<string, string> = MOCK_VAULT_FILES) => {
+			const app = App.createConfigured__({ files });
+			const plugin = new SemanticGraphHealerPlugin(app, createManifest());
+			(plugin as unknown as { data__: unknown }).data__ = { thresholds: { persistIndex: false } };
+			return { app, plugin };
+		};
+
+		const boot = async (files?: Record<string, string>) => {
+			const context = setup(files);
+			await context.plugin.onload();
+			context.app.workspace.setLayoutReady__();
+			await vi.waitFor(() => expect(context.plugin.repairService).toBeDefined());
+			return context;
+		};
+
+		/** The plugin's private detection service, observed without widening production types. */
+		const detectionOf = (plugin: SemanticGraphHealerPlugin): DetectionService => {
+			const internals = plugin as unknown as { detectionService: DetectionService | null };
+			if (internals.detectionService === null) throw new Error('detection not ready');
+			return internals.detectionService;
+		};
+
+		it('keeps every adapter null and routes the pipeline through the composite when no optional plugin exists', async () => {
+			const { plugin } = await boot();
+			expect(plugin.datacoreAdapter).toBeNull();
+			expect(plugin.smartConnectionsAdapter).toBeNull();
+			expect(plugin.breadcrumbsAdapter).toBeNull();
+			const source = plugin.integrationSource;
+			expect(source).not.toBeNull();
+			if (source === null) return;
+
+			const nativeEdges = vi.spyOn(NativeMetadataSource.prototype, 'edgesForPath');
+			expect(source.edgesForPath('notes/alpha.md')).toEqual(
+				plugin.metadataSource.edgesForPath('notes/alpha.md'),
+			);
+			expect(nativeEdges).toHaveBeenCalledWith('notes/alpha.md');
+
+			const internals = plugin as unknown as { obsidianProtocolHandlers__: Map<string, unknown> };
+			expect(internals.obsidianProtocolHandlers__.has('sgh')).toBe(true);
+			expect(plugin.automation).toBeDefined();
+			expect((await plugin.automation.runAnalysis()).ok).toBe(true);
+		});
+
+		it('constructs each adapter through the matrix only when api-ready and keeps Datacore/Smart Connections capability-only', async () => {
+			const datacore = createDatacoreFake();
+			const smart = createSmartConnectionsFakePlugin();
+			const breadcrumbs = createBreadcrumbsFake();
+			const { app, plugin } = setup();
+			pluginsOf(app).registerPlugin__('datacore', datacore);
+			pluginsOf(app).registerPlugin__('smart-connections', smart);
+			pluginsOf(app).registerPlugin__('breadcrumbs', breadcrumbs.plugin);
+
+			await plugin.onload();
+			app.workspace.setLayoutReady__();
+			await vi.waitFor(() => expect(plugin.repairService).toBeDefined());
+
+			expect(plugin.datacoreAdapter).not.toBeNull();
+			expect(plugin.smartConnectionsAdapter).not.toBeNull();
+			expect(plugin.breadcrumbsAdapter).not.toBeNull();
+
+			expect((await plugin.automation.runAnalysis()).ok).toBe(true);
+			// Deliberate capability-only surfaces: the core pipeline never reads them.
+			expect(datacore.pageCalls).toEqual([]);
+			expect(datacore.tryQueryCalls).toEqual([]);
+			expect(smart.env.calls).toEqual([]);
+		});
+
+		it('keeps the adapter fields null for invalid versions and never throws when adapter construction fails', async () => {
+			const { app, plugin } = setup();
+			pluginsOf(app).registerPlugin__('datacore', createDatacoreFake());
+			pluginsOf(app).registerPlugin__('smart-connections', {
+				manifest: { id: 'smart-connections', name: 'Smart Connections', version: '4.7.2' },
+				api: {},
+			});
+			pluginsOf(app).registerPlugin__('breadcrumbs', {
+				manifest: { id: 'breadcrumbs', name: 'Breadcrumbs', version: '3.9.0' },
+				api: { get_neighbours: () => undefined },
+			});
+			const warn = vi.spyOn(HealerLogger.prototype, 'warn');
+			const pluginFor = vi
+				.spyOn(CapabilityMatrix.prototype, 'pluginFor')
+				.mockImplementation(() => {
+					throw new Error('hostile registry getter');
+				});
+
+			await plugin.onload();
+			expect(() => app.workspace.setLayoutReady__()).not.toThrow();
+			await vi.waitFor(() => expect(plugin.repairService).toBeDefined());
+			pluginFor.mockRestore();
+
+			expect(plugin.datacoreAdapter).toBeNull();
+			expect(plugin.smartConnectionsAdapter).toBeNull();
+			expect(plugin.breadcrumbsAdapter).toBeNull();
+			// The composite is still built, so the pipeline keeps one source.
+			expect(plugin.integrationSource).not.toBeNull();
+			expect(warn.mock.calls.some(([message]) => message.includes('Integration'))).toBe(true);
+			expect((await plugin.automation.runAnalysis()).ok).toBe(true);
+		});
+
+		it('feeds index, detection and repair reads through the composite and contributes Breadcrumbs edges after invalidation', async () => {
+			const breadcrumbs = createBreadcrumbsFake({
+				edges: [
+					{
+						edgeType: 'up',
+						sourcePath: 'notes/alpha.md',
+						targetPath: 'notes/beta.md',
+						explicit: false,
+						round: 1,
+					},
+				],
+			});
+			const { app, plugin } = setup();
+			pluginsOf(app).registerPlugin__('breadcrumbs', breadcrumbs.plugin);
+
+			await plugin.onload();
+			expect(plugin.integrationSource).toBeNull();
+			app.workspace.setLayoutReady__();
+			const composite = plugin.integrationSource;
+			expect(composite).not.toBeNull();
+			if (composite === null) return;
+
+			const edgesRead = vi.spyOn(composite, 'edgesForPath');
+			const invalidate = vi.spyOn(plugin.indexService, 'invalidate');
+			await vi.waitFor(() =>
+				expect(plugin.indexService.getIndexState().analyzedAt).not.toBeNull(),
+			);
+			// VaultIndexService reads every path through the composite.
+			expect(edgesRead).toHaveBeenCalled();
+			await vi.waitFor(() => expect(invalidate).toHaveBeenCalledWith('notes/alpha.md'));
+
+			const merged = composite.edgesForPath('notes/alpha.md');
+			expect(merged.ok).toBe(true);
+			if (merged.ok) {
+				expect(
+					merged.value.some(
+						(entry) => entry.provenance === 'integration' && entry.provenanceKey === 'up',
+					),
+				).toBe(true);
+			}
+
+			edgesRead.mockClear();
+			await plugin.automation.runAnalysis();
+			// DetectionService reads through the same composite.
+			expect(edgesRead).toHaveBeenCalled();
+
+			edgesRead.mockClear();
+			await plugin.repairService.review({
+				kind: 'resolve-conflict',
+				payload: { note: 'notes/alpha.md', key: 'up', values: ['notes/beta.md'] },
+			});
+			// Repair metadata/edges resolve through the composite fallback too.
+			expect(edgesRead).toHaveBeenCalledWith('notes/alpha.md');
+		});
+
+		it('leaves detection and analysis baseline-identical with a faulty Breadcrumbs surface', async () => {
+			const baseline = await boot();
+			const baselineAnalysis = await baseline.plugin.automation.runAnalysis();
+			const baselineReport = detectionOf(baseline.plugin).getLastReport();
+
+			let calls = 0;
+			const faulty = {
+				manifest: { id: 'breadcrumbs', name: 'Breadcrumbs', version: '4.23.0' },
+				api: {
+					get_neighbours: () => {
+						calls += 1;
+						throw new Error('boom');
+					},
+					fields: [],
+					field_groups: [],
+				},
+			};
+			const { app, plugin } = setup();
+			pluginsOf(app).registerPlugin__('breadcrumbs', faulty);
+			await plugin.onload();
+			app.workspace.setLayoutReady__();
+			await vi.waitFor(() => expect(plugin.repairService).toBeDefined());
+			const analyzed = await plugin.automation.runAnalysis();
+			await plugin.integrationSource?.whenIdle();
+
+			expect(analyzed).toEqual(baselineAnalysis);
+			const report = detectionOf(plugin).getLastReport();
+			expect(report).not.toBeNull();
+			if (report === null || baselineReport === null) return;
+			const { generatedAt: _faultyAt, ...faultyRest } = report;
+			const { generatedAt: _baselineAt, ...baselineRest } = baselineReport;
+			expect(faultyRest).toEqual(baselineRest);
+			expect(calls).toBeGreaterThan(0);
+		});
+
+		it('wraps the vault adapter read-only for Smart Connections and normalizes listing paths', async () => {
+			const smart = createSmartConnectionsFakePlugin({
+				findConnections: () => {
+					throw new Error('env boom');
+				},
+				search: () => {
+					throw new Error('env boom');
+				},
+				find: () => {
+					throw new Error('env boom');
+				},
+			});
+			const { app, plugin } = setup();
+			pluginsOf(app).registerPlugin__('smart-connections', smart);
+			const adapter = app.vault.adapter;
+			const calls: string[] = [];
+			vi.spyOn(adapter, 'exists').mockImplementation(async (path) => {
+				calls.push(`exists:${path}`);
+				return path === '.smart-env';
+			});
+			vi.spyOn(adapter, 'list').mockImplementation(async (path) => {
+				calls.push(`list:${path}`);
+				return path === '.smart-env'
+					? { files: ['smart_sources.ajson'], folders: [] }
+					: { files: [], folders: [] };
+			});
+			vi.spyOn(adapter, 'stat').mockImplementation(async (path) => {
+				calls.push(`stat:${path}`);
+				return { size: 10, ctime: 0, mtime: 0, type: 'file' };
+			});
+			vi.spyOn(adapter, 'read').mockImplementation(async (path) => {
+				calls.push(`read:${path}`);
+				return '{}';
+			});
+			const write = vi.spyOn(adapter, 'write');
+			const mkdir = vi.spyOn(adapter, 'mkdir');
+
+			await plugin.onload();
+			app.workspace.setLayoutReady__();
+			await vi.waitFor(() => expect(plugin.repairService).toBeDefined());
+			const smartAdapter = plugin.smartConnectionsAdapter;
+			expect(smartAdapter).not.toBeNull();
+			if (smartAdapter === null) return;
+
+			const result = await smartAdapter.findSimilar('notes/alpha.md');
+			expect(result.ok).toBe(true);
+			// Only exists/stat/list/read, with list entries normalized to full paths.
+			expect(calls).toEqual([
+				'exists:.smart-env',
+				'list:.smart-env',
+				'stat:.smart-env/smart_sources.ajson',
+				'read:.smart-env/smart_sources.ajson',
+			]);
+			expect(write).not.toHaveBeenCalled();
+			expect(mkdir).not.toHaveBeenCalled();
+		});
+
+		it('disposes the composite through the registered cleanup on unload', async () => {
+			const { plugin } = await boot();
+			const composite = plugin.integrationSource;
+			expect(composite).not.toBeNull();
+			if (composite === null) return;
+			const dispose = vi.spyOn(composite, 'dispose');
+			expect(() => plugin.unload()).not.toThrow();
+			expect(dispose).toHaveBeenCalledTimes(1);
 		});
 	});
 });
