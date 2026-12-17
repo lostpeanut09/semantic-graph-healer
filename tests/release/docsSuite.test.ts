@@ -15,6 +15,7 @@ import { join } from 'node:path';
 const root = process.cwd();
 const architecturePath = join(root, 'ARCHITECTURE.md');
 const contributingPath = join(root, 'CONTRIBUTING.md');
+const releasingPath = join(root, 'RELEASING.md');
 
 /** A stub must not pass: a real document has several sections and many lines. */
 const MIN_HEADINGS = 3;
@@ -140,5 +141,72 @@ describe('CONTRIBUTING.md', () => {
 		expect(doc).toMatch(/Dependabot/i);
 		expect(doc).toMatch(/TypeScript 7/);
 		expect(doc).toContain('test:scale');
+	});
+});
+
+describe('RELEASING.md', () => {
+	/** The publish checklist sections, in the order a release walks them. */
+	const SECTIONS = [
+		'Pre-flight',
+		'Version and tag',
+		'GitHub release',
+		'BRAT beta verification',
+		'Community directory submission',
+		'Rollback',
+	] as const;
+
+	/** The exact commands/anchors the checklist must carry - they mirror release.yml. */
+	const REQUIRED_STRINGS = [
+		'npm run release:check',
+		'git tag',
+		'git push origin',
+		'gh release view',
+		'gh attestation verify',
+		'BRAT',
+		'community.obsidian.md',
+		'--draft',
+	] as const;
+
+	function readReleasing(): string {
+		return readDocument(releasingPath, 'RELEASING.md');
+	}
+
+	it('exists at the repo root and clears the floor', () => {
+		readReleasing();
+	});
+
+	it('walks the publish sections in order', () => {
+		const doc = readReleasing();
+		let cursor = -1;
+		for (const section of SECTIONS) {
+			const index = doc.indexOf(`## ${section}`);
+			expect(index, `RELEASING.md is missing the "${section}" section (or it is out of order)`).toBeGreaterThan(
+				cursor,
+			);
+			cursor = index;
+		}
+	});
+
+	it('carries the exact release commands and destinations', () => {
+		const doc = readReleasing();
+		for (const required of REQUIRED_STRINGS) {
+			expect(doc, `RELEASING.md does not mention ${required}`).toContain(required);
+		}
+	});
+
+	it('marks every external step needs_human and checks none off', () => {
+		const doc = readReleasing();
+		const markers = doc.match(/\bneeds_human\b/g) ?? [];
+		expect(markers.length, 'fewer than 6 external steps are labeled needs_human').toBeGreaterThanOrEqual(6);
+		// Every step here has an external side effect; a checked box would claim it happened.
+		expect(doc, 'an external step is presented as already done').not.toMatch(/\[x\]/i);
+	});
+
+	it('covers dependency maintenance and points at the integration pin section', () => {
+		const doc = readReleasing();
+		expect(doc).toMatch(/Dependabot/i);
+		expect(doc).toMatch(/TypeScript 7/);
+		expect(doc).toContain('test:scale');
+		expect(doc).toContain('integration pin maintenance');
 	});
 });
