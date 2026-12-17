@@ -11,9 +11,11 @@
  */
 import { mergeEdges } from '../model/graph';
 import type { TypedEdge } from '../model/graph';
+import type { CircuitBreaker } from './breaker';
 import type {
 	BreadcrumbsSnapshotEdge,
 	IntegrationError,
+	IntegrationPort,
 	IntegrationResult,
 } from './ports';
 
@@ -340,4 +342,38 @@ export async function snapshotBreadcrumbs(
 /** Locale-independent code-unit ordering (never `localeCompare`). */
 function compareCodeUnits(left: string, right: string): number {
 	return left < right ? -1 : left > right ? 1 : 0;
+}
+
+/** The Breadcrumbs edge port: identity, readiness probe and one read-only call. */
+export interface BreadcrumbsAdapter extends IntegrationPort {
+	readonly name: 'breadcrumbs';
+	edgesForPath(path: string): Promise<IntegrationResult<readonly TypedEdge[]>>;
+}
+
+export interface BreadcrumbsAdapterDeps {
+	readonly plugin: unknown;
+	readonly breaker: CircuitBreaker;
+	readonly fieldGroups?: readonly BreadcrumbsFieldGroup[];
+	readonly now?: () => number;
+}
+
+class BreadcrumbsEdgeAdapter implements BreadcrumbsAdapter {
+	readonly name = BREADCRUMBS;
+
+	constructor(private readonly deps: BreadcrumbsAdapterDeps) {}
+
+	isAvailable(): boolean {
+		void this.deps;
+		return false;
+	}
+
+	async edgesForPath(path: string): Promise<IntegrationResult<readonly TypedEdge[]>> {
+		void path;
+		return { ok: false, error: unavailable('Breadcrumbs adapter is not implemented') };
+	}
+}
+
+/** Builds the breaker-wrapped Breadcrumbs edge adapter. */
+export function createBreadcrumbsAdapter(deps: BreadcrumbsAdapterDeps): BreadcrumbsAdapter {
+	return new BreadcrumbsEdgeAdapter(deps);
 }

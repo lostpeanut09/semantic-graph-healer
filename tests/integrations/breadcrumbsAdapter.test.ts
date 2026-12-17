@@ -1,12 +1,14 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CircuitBreaker } from '../../src/integrations/breaker';
 import {
 	BREADCRUMBS_LIMITS,
 	canonicalBreadcrumbsLabel,
+	createBreadcrumbsAdapter,
 	mapBreadcrumbsEdges,
 	snapshotBreadcrumbs,
 } from '../../src/integrations/breadcrumbs';
 import type { BreadcrumbsSnapshotEdge } from '../../src/integrations/ports';
-import { createBreadcrumbsFake } from './fakes';
+import { BREADCRUMBS_REVISION_MISMATCH, createBreadcrumbsFake } from './fakes';
 
 /**
  * The Breadcrumbs 4.x snapshot/mapping core against the structural fake:
@@ -223,5 +225,153 @@ describe('Breadcrumbs snapshot', () => {
 		expect(result.ok).toBe(false);
 		if (!result.ok) expect(result.error.kind).toBe('parse');
 		expect(calls).toBe(0);
+	});
+});
+
+afterEach(() => {
+	vi.useRealTimers();
+});
+
+const makeBreaker = (retryBudget = 0): CircuitBreaker =>
+	new CircuitBreaker('breadcrumbs', { now: () => 0, constants: { retryBudget } });
+
+describe('Breadcrumbs adapter', () => {
+	it('exposes its name, readiness probe and deterministic integration edges from a valid 4.x fake', async () => {
+		const fake = createBreadcrumbsFake({
+			edges: [
+				{ edgeType: 'up', sourcePath: 'notes/a.md', targetPath: 'notes/b.md' },
+				{ edgeType: 'next', sourcePath: 'notes/a.md', targetPath: 'notes/c.md', explicit: false, round: 1 },
+			],
+		});
+		const adapter = createBreadcrumbsAdapter({ plugin: fake.plugin, breaker: makeBreaker() });
+
+		expect(adapter.name).toBe('breadcrumbs');
+		expect(adapter.isAvailable()).toBe(true);
+		const result = await adapter.edgesForPath('notes/a.md');
+
+		expect(result.ok).toBe(true);
+		if (!result.ok) return;
+		expect(result.value.map((edge) => edge.provenanceKey)).toEqual(['up', 'next']);
+		expect(result.value.map((edge) => edge.kind)).toEqual(['explicit', 'inferred']);
+		expect(result.value.every((edge) => edge.provenance === 'integration')).toBe(true);
+		expect(fake.api.calls).toEqual(['notes/a.md']);
+	});
+
+	it('reports unavailable for absent or invalid BCAPI surfaces', async () => {
+		const absent = createBreadcrumbsAdapter({ plugin: {}, breaker: makeBreaker() });
+		expect(absent.isAvailable()).toBe(false);
+		const result = await absent.edgesForPath('notes/a.md');
+		expect(result.ok).toBe(false);
+		if (!result.ok) expect(result.error.kind).toBe('unavailable');
+
+		const invalid = createBreadcrumbsAdapter({
+			plugin: { api: {} },
+			breaker: makeBreaker(),
+		});
+		expect(invalid.isAvailable()).toBe(false);
+		const invalidResult = await invalid.edgesForPath('notes/a.md');
+		expect(invalidResult.ok).toBe(false);
+		if (!invalidResult.ok) expect(['unavailable', 'parse']).toContain(invalidResult.error.kind);
+	});
+
+	it('maps throwing get_neighbours, stale accessors, rejections and garbage to typed errors', async () => {
+		const plugins: unknown[] = [
+			{
+				api: {
+					get_neighbours: () => {
+						throw new Error('sync boom');
+					},
+				},
+			},
+			{
+				api: { get_neighbours: () => Promise.reject(new Error('async boom')) },
+			},
+			{
+				api: {
+					get_neighbours: () => ({
+						get_edges: () => [
+							{
+								edge_type: 'up',
+								source_path: () => {
+									throw new Error(BREADCRUMBS_REVISION_MISMATCH);
+								},
+							},
+						],
+					}),
+				},
+				graph: {},
+			},
+			{ api: { get_neighbours: () => ({ get_edges: () => 'garbage' }) } },
+			{ api: { get_neighbours: () => [{ not: 'an EdgeList' }] } },
+		];
+		for (const plugin of plugins) {
+			const adapter = createBreadcrumbsAdapter({ plugin, breaker: makeBreaker() });
+			const result = await adapter.edgesForPath('notes/a.md');
+			expect(result.ok).toBe(false);
+			if (!result.ok) {
+				expect(['unavailable', 'parse']).toContain(result.error.kind);
+				expect(result.error.adapter).toBe('breadcrumbs');
+			}
+		}
+	});
+
+	it('times out a never-resolving get_neighbours at the call timeout and clears every timer', async () => {
+		vi.useFakeTimers();
+		const baseline = vi.getTimerCount();
+		const breaker = makeBreaker();
+		const adapter = createBreadcrumbsAdapter({
+			plugin: { api: { get_neighbours: () => new Promise(() => undefined) } },
+			breaker,
+		});
+
+		const pending = adapter.edgesForPath('notes/a.md');
+		let settled = false;
+		void pending.then(() => {
+			settled = true;
+		});
+		await vi.advanceTimersByTimeAsync(breaker.constants.callTimeoutMs - 1);
+		expect(settled).toBe(false);
+		await vi.advanceTimersByTimeAsync(1);
+		const result = await pending;
+		expect(result.ok).toBe(false);
+		if (!result.ok) expect(result.error.kind).toBe('timeout');
+		expect(vi.getTimerCount()).toBe(baseline);
+	});
+
+	it('opens after two failed calls, returns circuit_open with zero further calls, then recovers', async () => {
+		let now = 0;
+		let calls = 0;
+		let failing = true;
+		const plugin = {
+			api: {
+				get_neighbours: () => {
+					calls += 1;
+					if (failing) throw new Error('boom');
+					return undefined;
+				},
+			},
+		};
+		const breaker = new CircuitBreaker('breadcrumbs', {
+			now: () => now,
+			constants: { retryBudget: 0 },
+		});
+		const adapter = createBreadcrumbsAdapter({ plugin, breaker });
+
+		for (let attempt = 0; attempt < 2; attempt += 1) {
+			const result = await adapter.edgesForPath('notes/a.md');
+			expect(result.ok).toBe(false);
+		}
+		expect(breaker.state).toBe('open');
+		const callsBefore = calls;
+		const blocked = await adapter.edgesForPath('notes/a.md');
+		expect(blocked.ok).toBe(false);
+		if (!blocked.ok) expect(blocked.error.kind).toBe('circuit_open');
+		expect(calls).toBe(callsBefore);
+
+		failing = false;
+		now = breaker.constants.cooldownMs;
+		const recovered = await adapter.edgesForPath('notes/a.md');
+		expect(recovered.ok).toBe(true);
+		expect(breaker.state).toBe('closed');
 	});
 });
