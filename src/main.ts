@@ -123,6 +123,7 @@ import {
 	type OnboardingData,
 	type OnboardingPersistDeps,
 } from './ui/onboardingModal';
+import { ConfirmActionModal } from './ui/confirmActionModal';
 import {
 	RepairConfirmationModal,
 	type ConfirmationToken,
@@ -560,6 +561,29 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 					path,
 					payload,
 				),
+			// Confirmation-gated write seam: execute always prepare -> summarize ->
+			// modal -> token -> execute once; undo always opens the confirm modal.
+			// Missing services reject inside the guarded closures (typed Notice,
+			// zero service calls); no URI token/planId can reach these paths.
+			write: {
+				prepareBatch: async (inputs) => {
+					if (this.repairService === undefined) throw new Error('Repair is not ready yet');
+					return this.repairService.prepareBatch(inputs);
+				},
+				summarizePlan: (plan) => this.summarizePlan(plan),
+				openExecuteModal: (summary) => new RepairConfirmationModal(this.app).confirm(summary),
+				executeBatch: async (prepared, token) => {
+					if (this.repairService === undefined) throw new Error('Repair is not ready yet');
+					return this.repairService.executeBatch(prepared, token);
+				},
+				openUndoModal: ({ batchId }) =>
+					new ConfirmActionModal(this.app).confirm({
+						title: 'Undo repair batch?',
+						message: `Undo batch ${batchId}?`,
+						confirmLabel: 'Undo',
+						destructive: true,
+					}),
+			},
 		});
 		this.registerObsidianProtocolHandler('sgh', (params) => {
 			void uriHandler(params);
