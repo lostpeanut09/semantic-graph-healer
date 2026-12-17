@@ -1626,3 +1626,138 @@ describe('ignore-list consultation from the dashboard', () => {
 		await view.onClose();
 	});
 });
+
+/** Apply All input projection: an ignored pair never reaches the batch. */
+describe('Apply All excludes ignored pairs', () => {
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+
+	const setup = (repair?: unknown) => {
+		const app = App.createConfigured__({ files: {} });
+		const plugin = new SemanticGraphHealerPlugin(app, createManifest());
+		(plugin as unknown as { data__: unknown }).data__ = {
+			thresholds: { persistIndex: false },
+			...(repair === undefined ? {} : { repair }),
+		};
+		return { app, plugin };
+	};
+
+	const makeDetectionReport = (findings: readonly Finding[]): DetectionReport => ({
+		findings,
+		health: {
+			connectivity: 1,
+			linkIntegrity: 1,
+			structure: 1,
+			freshness: 1,
+			densityBand: 'sparse',
+		},
+		metrics: [],
+		summary: {
+			notes: 4,
+			edges: 2,
+			unresolved: 0,
+			maxInDegree: 1,
+			maxOutDegree: 1,
+			communityCount: 1,
+			density: 0.5,
+			densityBand: 'sparse',
+		},
+		canvas: { canvases: 0, parsed: 0, skipped: [], danglingEdges: 0, findings: [] },
+		generatedAt: 1,
+		graph: { nodes: 4, edges: 2, unresolved: 0 },
+		factCoverage: { notesWithFacts: 4, totalNotes: 4 },
+		detectorErrors: [],
+	});
+
+	const makeFinding = (id: string, a: string, b: string): Finding => ({
+		id,
+		kind: 'orphan',
+		confidence: 0.9,
+		notes: [a, b],
+		explanation: `${a} is isolated`,
+		suggestion: { kind: 'reconnect-orphan', payload: { note: a } },
+	});
+
+	/** A zero-pending prepared batch: the command notifies and never opens the modal. */
+	const zeroPendingBatch = {
+		plan: {
+			id: 'plan-apply-all',
+			batchId: 'batch-apply-all',
+			reason: { suggestionKind: 'reconnect-orphan' as const },
+			steps: [],
+		},
+		items: [],
+		requiresConfirmation: false,
+	};
+
+	const prepareFor = (plugin: SemanticGraphHealerPlugin, report: DetectionReport) => {
+		const detection = (plugin as unknown as { detectionService: DetectionService }).detectionService;
+		vi.spyOn(detection, 'getLastReport').mockReturnValue(report);
+		return vi.spyOn(plugin.repairService, 'prepareBatch').mockResolvedValue(zeroPendingBatch);
+	};
+
+	const runApplyAll = (addCommand: { mock: { calls: unknown[][] } }): void => {
+		const command = addCommand.mock.calls
+			.map(([candidate]) => candidate as { id?: string; callback?: () => void })
+			.find((candidate) => candidate.id === 'sgh-apply-all');
+		expect(command).toBeDefined();
+		command?.callback?.();
+	};
+
+	const idsOf = (inputs: readonly (BatchItemInput | unknown)[]): (string | undefined)[] =>
+		(inputs as readonly BatchItemInput[]).map((input) => input.finding?.id);
+
+	it('drops an ignored pair from the all-eligible batch while a non-ignored finding still reaches prepareBatch', async () => {
+		const { app, plugin } = setup({ ignoredPairs: [{ pair: 'A.md|B.md', addedAt: 1 }] });
+		const addCommand = vi.spyOn(plugin, 'addCommand');
+		await plugin.onload();
+		app.workspace.setLayoutReady__();
+		await vi.waitFor(() => expect(plugin.repairService).toBeDefined());
+
+		const prepare = await prepareFor(
+			plugin,
+			makeDetectionReport([makeFinding('ignored', 'A.md', 'B.md'), makeFinding('kept', 'C.md', 'D.md')]),
+		);
+		runApplyAll(addCommand);
+
+		await vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(1));
+		expect(idsOf(prepare.mock.calls[0]?.[0] ?? [])).toEqual(['kept']);
+	});
+
+	it('lets every eligible finding through when the ignore list is empty', async () => {
+		const { app, plugin } = setup();
+		const addCommand = vi.spyOn(plugin, 'addCommand');
+		await plugin.onload();
+		app.workspace.setLayoutReady__();
+		await vi.waitFor(() => expect(plugin.repairService).toBeDefined());
+
+		const prepare = await prepareFor(
+			plugin,
+			makeDetectionReport([makeFinding('one', 'A.md', 'B.md'), makeFinding('two', 'C.md', 'D.md')]),
+		);
+		runApplyAll(addCommand);
+
+		await vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(1));
+		expect(idsOf(prepare.mock.calls[0]?.[0] ?? [])).toEqual(['one', 'two']);
+	});
+
+	it('drops a selected finding whose pair is ignored from the scoped batch too', async () => {
+		const { app, plugin } = setup({ ignoredPairs: [{ pair: 'A.md|B.md', addedAt: 1 }] });
+		await plugin.onload();
+		app.workspace.setLayoutReady__();
+		await vi.waitFor(() => expect(plugin.repairService).toBeDefined());
+
+		const prepare = await prepareFor(
+			plugin,
+			makeDetectionReport([makeFinding('ignored', 'A.md', 'B.md'), makeFinding('kept', 'C.md', 'D.md')]),
+		);
+		(plugin as unknown as { applyAllFromDashboard(ids: readonly string[]): void }).applyAllFromDashboard([
+			'ignored',
+			'kept',
+		]);
+
+		await vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(1));
+		expect(idsOf(prepare.mock.calls[0]?.[0] ?? [])).toEqual(['kept']);
+	});
+});
