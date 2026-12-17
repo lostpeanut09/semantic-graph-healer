@@ -2,6 +2,7 @@ import { Notice } from 'obsidian';
 import type { Command } from 'obsidian';
 import type { AnalysisReport } from '../core/analysis/types';
 import { toGraphError, type Result } from '../model/errors';
+import type { OutputWriteResult } from './outputWrite';
 
 /**
  * The full analysis pass as a command: runs the automation facade's
@@ -34,6 +35,21 @@ export function buildRunAnalysisCommand(
 					notify(`Semantic Graph Healer: analysis failed (${error.kind})${detail}`);
 				},
 			);
+		},
+	};
+}
+
+/** RED stub - final signature only; the implementation lands in GREEN. */
+export function buildExportAnalysisJsonCommand(
+	_runAnalysis: () => Promise<Result<AnalysisReport>>,
+	_writeJson: (path: string, payload: unknown) => Promise<OutputWriteResult>,
+	notify: (message: string) => void = (message) => new Notice(message),
+): Command {
+	return {
+		id: 'sgh-export-analysis-json',
+		name: 'Export analysis report as JSON',
+		callback: () => {
+			notify('Export not implemented');
 		},
 	};
 }

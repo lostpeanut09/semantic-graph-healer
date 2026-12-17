@@ -1,6 +1,11 @@
 import { App, Notice } from 'obsidian';
 import { describe, expect, it, vi } from 'vitest';
 import {
+	buildExportAnalysisJsonCommand,
+	buildRunAnalysisCommand,
+} from '../src/automation/commands';
+import type { AnalysisReport } from '../src/core/analysis/types';
+import {
 	buildApplyAllCommand,
 	buildCommands,
 	buildDetectionCommand,
@@ -19,6 +24,7 @@ import type { RepairError } from '../src/core/repair/repairPlan';
 import { CapabilityMatrix } from '../src/services/capabilityMatrix';
 import type { ConfirmationToken, RepairSummary } from '../src/ui/repairConfirmationModal';
 import { createConfiguredApp } from './conftest';
+import { makeAnalysisReport } from './automation/fixtures';
 
 /**
  * The public `obsidian.d.ts` has no `App.plugins`; the mock's registry lives behind the same
@@ -603,5 +609,168 @@ describe('buildApplyAllCommand', () => {
 			.map(([message]) => message)
 			.find((message) => message.includes('apply all failed'));
 		expect(failure).toContain('writer died');
+	});
+});
+
+describe('automation commands', () => {
+	const analysis = makeAnalysisReport();
+	const okResult: Result<AnalysisReport> = { ok: true, value: analysis };
+	const saved = { ok: true as const, path: '.sgh/analysis.json' };
+
+	it('registers the automation command ids and names', () => {
+		const runCommand = buildRunAnalysisCommand(async () => okResult, vi.fn());
+		const exportCommand = buildExportAnalysisJsonCommand(
+			async () => okResult,
+			async () => saved,
+			vi.fn(),
+		);
+		expect(runCommand.id).toBe('sgh-run-analysis');
+		expect(exportCommand.id).toBe('sgh-export-analysis-json');
+		expect(exportCommand.name).toBe('Export analysis report as JSON');
+	});
+
+	it('calls runAnalysis once, writes .sgh/analysis.json through the writer and notices the saved path', async () => {
+		const run = vi.fn(async () => okResult);
+		const writeJson = vi.fn(async (_path: string, _payload: unknown) => saved);
+		const notify = vi.fn();
+		buildExportAnalysisJsonCommand(run, writeJson, notify).callback?.();
+		await vi.waitFor(() => expect(notify).toHaveBeenCalledTimes(1));
+		expect(run).toHaveBeenCalledTimes(1);
+		expect(writeJson).toHaveBeenCalledTimes(1);
+		expect(writeJson.mock.calls[0]?.[0]).toBe('.sgh/analysis.json');
+		expect(writeJson.mock.calls[0]?.[1]).toBe(analysis);
+		expect(notify).toHaveBeenCalledWith(
+			'Semantic Graph Healer: analysis exported to .sgh/analysis.json',
+		);
+	});
+
+	it('notifies a typed failure line and makes zero writer calls when analysis fails', async () => {
+		const vaultRun = vi.fn(async (): Promise<Result<AnalysisReport>> => ({
+			ok: false as const,
+			error: { kind: 'vault' as const, message: 'no index yet' },
+		}));
+		const writeJson = vi.fn(async () => saved);
+		const notify = vi.fn();
+		buildExportAnalysisJsonCommand(vaultRun, writeJson, notify).callback?.();
+		await vi.waitFor(() => expect(notify).toHaveBeenCalledTimes(1));
+		expect(writeJson).not.toHaveBeenCalled();
+		expect(notify).toHaveBeenCalledWith('Semantic Graph Healer: export failed (vault): no index yet');
+
+		const parseRun = vi.fn(async (): Promise<Result<AnalysisReport>> => ({
+			ok: false as const,
+			error: { kind: 'parse' as const, path: 'p', issues: ['bad'] },
+		}));
+		const parseWrite = vi.fn(async () => saved);
+		const parseNotify = vi.fn();
+		buildExportAnalysisJsonCommand(parseRun, parseWrite, parseNotify).callback?.();
+		await vi.waitFor(() => expect(parseNotify).toHaveBeenCalledTimes(1));
+		expect(parseWrite).not.toHaveBeenCalled();
+		expect(parseNotify).toHaveBeenCalledWith('Semantic Graph Healer: export failed (parse)');
+	});
+
+	it('notifies a typed failure line when the writer fails or rejects', async () => {
+		const run = vi.fn(async () => okResult);
+		const notify = vi.fn();
+		const failing = buildExportAnalysisJsonCommand(
+			run,
+			async () => ({
+				ok: false as const,
+				error: { kind: 'write_failed' as const, path: '.sgh/analysis.json', message: 'disk full' },
+			}),
+			notify,
+		);
+		failing.callback?.();
+		await vi.waitFor(() => expect(notify).toHaveBeenCalledTimes(1));
+		expect(notify).toHaveBeenCalledWith('Semantic Graph Healer: export failed (write_failed)');
+
+		const rejectingNotify = vi.fn();
+		const rejecting = buildExportAnalysisJsonCommand(
+			run,
+			async () => {
+				throw new Error('disk full');
+			},
+			rejectingNotify,
+		);
+		rejecting.callback?.();
+		await vi.waitFor(() => expect(rejectingNotify).toHaveBeenCalledTimes(1));
+		expect(rejectingNotify).toHaveBeenCalledWith(
+			'Semantic Graph Healer: export failed (vault): disk full',
+		);
+	});
+
+	it('turns a rejected runAnalysis promise or sync throw into a typed Notice without unhandled rejection', async () => {
+		const notify = vi.fn();
+		const rejecting = buildExportAnalysisJsonCommand(
+			async () => {
+				throw new Error('analysis died');
+			},
+			async () => saved,
+			notify,
+		);
+		expect(() => rejecting.callback?.()).not.toThrow();
+		await vi.waitFor(() => expect(notify).toHaveBeenCalledTimes(1));
+		expect(notify).toHaveBeenCalledWith(
+			'Semantic Graph Healer: export failed (vault): analysis died',
+		);
+
+		const syncNotify = vi.fn();
+		const syncThrow = buildExportAnalysisJsonCommand(
+			() => {
+				throw new Error('sync boom');
+			},
+			async () => saved,
+			syncNotify,
+		);
+		expect(() => syncThrow.callback?.()).not.toThrow();
+		await vi.waitFor(() => expect(syncNotify).toHaveBeenCalledTimes(1));
+		expect(syncNotify).toHaveBeenCalledWith(
+			'Semantic Graph Healer: export failed (vault): sync boom',
+		);
+	});
+
+	it('notifies a sentence-case success line and bounds failures for buildRunAnalysisCommand', async () => {
+		const successNotify = vi.fn();
+		buildRunAnalysisCommand(async () => okResult, successNotify).callback?.();
+		await vi.waitFor(() => expect(successNotify).toHaveBeenCalledTimes(1));
+		expect(successNotify).toHaveBeenCalledWith('Analysis: 42 notes, 137 edges');
+
+		const failureNotify = vi.fn();
+		buildRunAnalysisCommand(
+			async () => ({
+				ok: false as const,
+				error: { kind: 'vault' as const, message: 'run failed' },
+			}),
+			failureNotify,
+		).callback?.();
+		await vi.waitFor(() => expect(failureNotify).toHaveBeenCalledTimes(1));
+		expect(failureNotify).toHaveBeenCalledWith(
+			'Semantic Graph Healer: analysis failed (vault): run failed',
+		);
+
+		const rejectNotify = vi.fn();
+		const rejecting = buildRunAnalysisCommand(
+			async () => {
+				throw new Error('run died');
+			},
+			rejectNotify,
+		);
+		expect(() => rejecting.callback?.()).not.toThrow();
+		await vi.waitFor(() => expect(rejectNotify).toHaveBeenCalledTimes(1));
+		expect(rejectNotify).toHaveBeenCalledWith(
+			'Semantic Graph Healer: analysis failed (vault): run died',
+		);
+
+		const syncNotify = vi.fn();
+		const syncThrow = buildRunAnalysisCommand(
+			() => {
+				throw new Error('sync run died');
+			},
+			syncNotify,
+		);
+		expect(() => syncThrow.callback?.()).not.toThrow();
+		await vi.waitFor(() => expect(syncNotify).toHaveBeenCalledTimes(1));
+		expect(syncNotify).toHaveBeenCalledWith(
+			'Semantic Graph Healer: analysis failed (vault): sync run died',
+		);
 	});
 });

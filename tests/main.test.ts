@@ -674,6 +674,7 @@ describe('SemanticGraphHealerPlugin', () => {
 			expect(internals.obsidianProtocolHandlers__.has('sgh')).toBe(true);
 			expect(internals.obsidianProtocolHandlers__.size).toBe(1);
 			expect(internals.commands__.has('sgh-run-analysis')).toBe(true);
+			expect(internals.commands__.has('sgh-export-analysis-json')).toBe(true);
 		});
 
 		it('runs the real detection and analysis passes from sgh-run-analysis with a counted notice', async () => {
@@ -731,6 +732,57 @@ describe('SemanticGraphHealerPlugin', () => {
 					),
 				).toBe(true);
 			});
+		});
+
+		it('writes the export command output under .sgh/analysis.json through the real adapter writer', async () => {
+			const notice = vi.spyOn(Notice.prototype as unknown as NoticeHook, 'constructor__');
+			const { app, plugin } = setup(
+				{ thresholds: { persistIndex: false } },
+				MOCK_VAULT_FILES,
+			);
+
+			await plugin.onload();
+			const writeSpy = vi.spyOn(app.vault.adapter, 'write');
+			app.workspace.setLayoutReady__();
+			await vi.waitFor(() => expect(plugin.repairService).toBeDefined());
+			const internals = plugin as unknown as AutomationInternals;
+			const command = internals.commands__.get('sgh-export-analysis-json');
+			expect(command).toBeDefined();
+
+			command?.callback?.();
+
+			await vi.waitFor(() => {
+				expect(
+					noticeMessages(notice).some((message) =>
+						message.includes('analysis exported to .sgh/analysis.json'),
+					),
+				).toBe(true);
+			});
+			expect(writeSpy).toHaveBeenCalledTimes(1);
+			expect(writeSpy.mock.calls[0]?.[0]).toBe('.sgh/analysis.json');
+			const written = await app.vault.adapter.read('.sgh/analysis.json');
+			const parsed = JSON.parse(written) as { summary?: { notes?: number } };
+			expect(typeof parsed.summary?.notes).toBe('number');
+		});
+
+		it('not-ready export command produces a typed Notice with zero writes', async () => {
+			const notice = vi.spyOn(Notice.prototype as unknown as NoticeHook, 'constructor__');
+			const { app, plugin } = setup({ thresholds: { persistIndex: false } });
+
+			await plugin.onload();
+			const writeSpy = vi.spyOn(app.vault.adapter, 'write');
+			const internals = plugin as unknown as AutomationInternals;
+			const command = internals.commands__.get('sgh-export-analysis-json');
+			expect(command).toBeDefined();
+
+			command?.callback?.();
+
+			await vi.waitFor(() => {
+				expect(
+					noticeMessages(notice).some((message) => message.includes('export failed (vault)')),
+				).toBe(true);
+			});
+			expect(writeSpy).not.toHaveBeenCalled();
 		});
 	});
 });
