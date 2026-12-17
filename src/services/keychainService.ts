@@ -33,6 +33,13 @@ const DISCLOSURE_MESSAGE =
 export interface SettingsAccessor {
 	read(): PluginSettings;
 	write(next: PluginSettings): void | Promise<void>;
+	/**
+	 * Optional fresh-read mutation: the host applies `mutate` to the settings as
+	 * persisted NOW (serialized with every other settings write) instead of a
+	 * snapshot read earlier. Without it the service falls back to
+	 * `write(mutate(read()))`, which is only safe when nothing else writes.
+	 */
+	update?(mutate: (current: PluginSettings) => PluginSettings): void | Promise<void>;
 }
 
 /**
@@ -327,14 +334,15 @@ export class KeychainService {
 		record.set(iv, SALT_BYTES);
 		record.set(tag, SALT_BYTES + IV_BYTES);
 		record.set(ciphertext, SALT_BYTES + IV_BYTES + TAG_BYTES);
-		await this.settings.write({
-			...settings,
+		const sealedRecord = SGHK1_PREFIX + toBase64(record);
+		await this.commitFallback((current) => ({
+			...current,
 			ai: {
-				...settings.ai,
-				fallbackKeys: { ...settings.ai.fallbackKeys, [id]: SGHK1_PREFIX + toBase64(record) },
+				...current.ai,
+				fallbackKeys: { ...current.ai.fallbackKeys, [id]: sealedRecord },
 				fallbackSeed: seed,
 			},
-		});
+		}));
 	}
 
 	/**
@@ -343,9 +351,24 @@ export class KeychainService {
 	 */
 	private async clearFallback(id: string): Promise<void> {
 		if (this.ownFallback(id) === undefined) return;
-		const settings = this.settings.read();
-		const remaining = { ...settings.ai.fallbackKeys };
-		delete remaining[id];
-		await this.settings.write({ ...settings, ai: { ...settings.ai, fallbackKeys: remaining } });
+		await this.commitFallback((current) => {
+			const remaining = { ...current.ai.fallbackKeys };
+			delete remaining[id];
+			return { ...current, ai: { ...current.ai, fallbackKeys: remaining } };
+		});
+	}
+
+	/**
+	 * The one commit for fallback mutations: a host with `update` applies the
+	 * mutator to the freshly persisted settings (serialized with every other
+	 * settings write), so a synced change or a sibling record is never
+	 * clobbered by a stale snapshot. Plain read/write doubles keep working.
+	 */
+	private async commitFallback(mutate: (current: PluginSettings) => PluginSettings): Promise<void> {
+		if (this.settings.update) {
+			await this.settings.update(mutate);
+			return;
+		}
+		await this.settings.write(mutate(this.settings.read()));
 	}
 }

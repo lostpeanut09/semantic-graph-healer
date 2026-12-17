@@ -465,6 +465,21 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 				this.settings = next;
 				return this.saveData(next);
 			},
+			// The fresh-read commit for fallback mutations: on the same persist
+			// tail as every other settings write, it re-reads raw data.json,
+			// applies the mutator to the parsed value, and writes back ONLY the
+			// ai section - a synced change to any other section survives.
+			update: (mutate) =>
+				enqueuePersist(this, async () => {
+					const raw: unknown = await this.loadData();
+					const base =
+						raw && typeof raw === 'object' && !Array.isArray(raw)
+							? (raw as Record<string, unknown>)
+							: {};
+					const mergedRaw = { ...base, ai: mutate(parseJsonSafe(raw, settingsSchema, this.settings)).ai };
+					await this.saveData(mergedRaw);
+					this.settings = parseJsonSafe(mergedRaw, settingsSchema, this.settings);
+				}),
 		});
 		const migrated = await migrateApiKeyToKeychain(this, this.keychain);
 		const healed = await sanitizeApiKeySecretId(this, this.keychain, migrated);
