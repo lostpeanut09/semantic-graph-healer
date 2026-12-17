@@ -1,18 +1,18 @@
 name: Release
 
 on:
-  release:
-    types: [published]
-  workflow_dispatch:
+  push:
+    tags: ['*']
 
 jobs:
   package:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v4
-
-      - name: Version sync gate
-        run: node scripts/check-version-sync.mjs --tag "${{ github.event.release.tag_name }}"
 
       - name: Use Node.js 24
         uses: actions/setup-node@v4
@@ -23,29 +23,23 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Version sync gate
+        run: node scripts/check-version-sync.mjs --tag "${GITHUB_REF#refs/tags/}"
+
       - name: Build
         run: node esbuild.config.mjs production
 
-      - name: Upload release assets
-        uses: actions/upload-release-asset@v1
+      - name: Generate artifact attestation
+        uses: actions/attest@v4
         with:
-          upload_url: ${{ github.event.release.upload_url }}
-          asset_path: main.js
-          asset_name: main.js
-          asset_content_type: application/javascript
+          subject-path: |
+            main.js
+            manifest.json
+            styles.css
 
-      - name: Upload manifest.json
-        uses: actions/upload-release-asset@v1
-        with:
-          upload_url: ${{ github.event.release.upload_url }}
-          asset_path: manifest.json
-          asset_name: manifest.json
-          asset_content_type: application/json
-
-      - name: Upload styles.css
-        uses: actions/upload-release-asset@v1
-        with:
-          upload_url: ${{ github.event.release.upload_url }}
-          asset_path: styles.css
-          asset_name: styles.css
-          asset_content_type: text/css
+      - name: Create draft release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag="${GITHUB_REF#refs/tags/}"
+          gh release create "$tag" --title="$tag" --draft main.js manifest.json styles.css
