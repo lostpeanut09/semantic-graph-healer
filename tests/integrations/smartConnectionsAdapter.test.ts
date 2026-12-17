@@ -6,6 +6,7 @@ import {
 	type SmartConnectionsAdapter,
 	type SmartConnectionsAdapterDeps,
 } from '../../src/integrations/smartConnections';
+import type { HiddenVaultReader } from '../../src/integrations/ports';
 import {
 	createDeferred,
 	createHiddenVaultReaderFake,
@@ -500,5 +501,227 @@ describe('Smart Connections adapter breaker isolation', () => {
 		const probe = await adapter.findSimilar('notes/alpha.md');
 		expect(probe.ok).toBe(true);
 		expect(breaker.state).toBe('closed');
+	});
+});
+
+describe('Smart Connections .smart-env ajson fallback', () => {
+	/** A 3.x multi fixture: one inline-vector ajson per note plus one malformed file. */
+	const multiFixture = (): ReturnType<typeof createHiddenVaultReaderFake> =>
+		createHiddenVaultReaderFake({
+			files: {
+				'.smart-env/multi/notes--alpha.md.ajson': JSON.stringify({
+					key: 'notes/alpha.md',
+					embeddings: { model: { vec: [1, 0] } },
+				}),
+				'.smart-env/multi/notes--beta.md.ajson': JSON.stringify({
+					key: 'notes/beta.md',
+					embeddings: { model: { vec: [1, 1] } },
+				}),
+				'.smart-env/multi/notes--gamma.md.ajson': JSON.stringify({
+					key: 'notes/gamma.md',
+					embeddings: { model: { vec: [0, 1] } },
+				}),
+				'.smart-env/multi/notes--broken.ajson': '{ not json',
+			},
+		});
+
+	it('reads legacy multi ajson files and scores by clamped cosine in code-unit file order', async () => {
+		const hostile = hostilePlugin();
+		const reader = multiFixture();
+		const result = await makeAdapter({ gate: gateOf(false), plugin: hostile.plugin, reader }).findSimilar(
+			'notes/alpha.md',
+		);
+
+		expect(result.ok).toBe(true);
+		if (!result.ok) return;
+		expect(result.value.map((match) => match.path)).toEqual(['notes/beta.md', 'notes/gamma.md']);
+		expect(result.value[0]?.score).toBeCloseTo(Math.SQRT1_2, 10);
+		expect(result.value[1]?.score).toBe(0);
+		expect(hostile.accesses()).toBe(0);
+		const readPaths = reader.calls.filter((call) => call.method === 'read').map((call) => call.path);
+		expect(readPaths).toEqual([
+			'.smart-env/multi/notes--alpha.md.ajson',
+			'.smart-env/multi/notes--beta.md.ajson',
+			'.smart-env/multi/notes--broken.ajson',
+			'.smart-env/multi/notes--gamma.md.ajson',
+		]);
+	});
+
+	it('resolves single-file record maps and skips oversized vectors and non-finite components', async () => {
+		const reader = createHiddenVaultReaderFake({
+			files: {
+				'.smart-env/smart_sources.ajson': JSON.stringify({
+					'notes/alpha.md': { embeddings: { model: { vec: [1, 0] } } },
+					'notes/beta.md': { embeddings: { model: { vec: [1, 1] } } },
+					'notes/too-long.md': { embeddings: { model: { vec: [1, 0, 0, 0] } } },
+					'notes/not-finite.md': { embeddings: { model: { vec: [Number.NaN, 0] } } },
+				}),
+				'.smart-env/smart_sources.json': JSON.stringify({
+					'notes/gamma.md': { embeddings: { model: { vec: [0, 1] } } },
+				}),
+			},
+		});
+		const result = await makeAdapter({
+			gate: gateOf(false),
+			reader,
+			limits: { maxVectorDim: 3 },
+		}).findSimilar('notes/alpha.md');
+
+		expect(result.ok).toBe(true);
+		if (!result.ok) return;
+		expect(result.value.map((match) => match.path)).toEqual(['notes/beta.md', 'notes/gamma.md']);
+	});
+
+	it('honors the per-file, file-count and total-byte caps', async () => {
+		const files: Record<string, { content: string; size?: number }> = {};
+		for (let index = 0; index < 5; index += 1) {
+			files[`.smart-env/multi/note-${index}.ajson`] = {
+				content: JSON.stringify({
+					key: `notes/note-${index}.md`,
+					embeddings: { model: { vec: [1, index] } },
+				}),
+			};
+		}
+		files['.smart-env/multi/oversized.ajson'] = {
+			content: '{}',
+			size: SMART_CONNECTIONS_LIMITS.maxFileBytes + 1,
+		};
+		files['.smart-env/multi/alpha.ajson'] = {
+			content: JSON.stringify({ key: 'notes/alpha.md', embeddings: { model: { vec: [1, 0] } } }),
+		};
+		const reader = createHiddenVaultReaderFake({ files });
+
+		const countLimited = await makeAdapter({ gate: gateOf(false), reader, limits: { maxFiles: 2 } }).findSimilar(
+			'notes/alpha.md',
+		);
+		expect(countLimited.ok).toBe(true);
+		const readsAfterCount = reader.calls.filter((call) => call.method === 'read');
+		expect(readsAfterCount).toHaveLength(2);
+		expect(readsAfterCount.map((call) => call.path)).toEqual([
+			'.smart-env/multi/alpha.ajson',
+			'.smart-env/multi/note-0.ajson',
+		]);
+		expect(readsAfterCount.some((call) => call.path.endsWith('oversized.ajson'))).toBe(false);
+
+		const byteReader = createHiddenVaultReaderFake({ files });
+		const byteLimited = await makeAdapter({
+			gate: gateOf(false),
+			reader: byteReader,
+			limits: { totalBytes: 10, maxFiles: 100 },
+		}).findSimilar('notes/alpha.md');
+		expect(byteLimited.ok).toBe(false);
+		const readsAfterBytes = byteReader.calls.filter((call) => call.method === 'read');
+		expect(readsAfterBytes).toHaveLength(1);
+		expect(readsAfterBytes[0]?.path).toBe('.smart-env/multi/alpha.ajson');
+	});
+
+	it('returns typed unsupported_layout for externalized 4.x layouts without reading binary files', async () => {
+		const layouts = [
+			{ files: { '.smart-env/smart_env.json': '{}' } },
+			{ files: { '.smart-env/mf_fingerprint.bin': 'binary' } },
+			{ folders: ['.smart-env/smart_sources'] },
+		];
+		for (const options of layouts) {
+			const reader = createHiddenVaultReaderFake(options);
+			const result = await makeAdapter({ gate: gateOf(false), reader }).findSimilar(
+				'notes/alpha.md',
+			);
+			expect(result.ok).toBe(false);
+			if (!result.ok) expect(result.error.kind).toBe('unsupported_layout');
+			expect(reader.calls.every((call) => call.method !== 'read')).toBe(true);
+		}
+	});
+
+	it('returns typed unavailable for an absent .smart-env or a failing reader without throwing', async () => {
+		const absent = await makeAdapter({
+			gate: gateOf(false),
+			reader: createHiddenVaultReaderFake(),
+		}).findSimilar('notes/alpha.md');
+		expect(absent.ok).toBe(false);
+		if (!absent.ok) expect(absent.error.kind).toBe('unavailable');
+
+		const failingReaders: HiddenVaultReader[] = [
+			{
+				exists: () => Promise.reject(new Error('exists failed')),
+				stat: () => Promise.reject(new Error('stat failed')),
+				list: () => Promise.reject(new Error('list failed')),
+				read: () => Promise.reject(new Error('read failed')),
+			},
+			{
+				exists: () => Promise.resolve(true),
+				stat: () => Promise.resolve(null),
+				list: () => Promise.resolve({ files: ['.smart-env/smart_sources.ajson'], folders: [] }),
+				read: () => Promise.reject(new Error('read failed')),
+			},
+		];
+		for (const reader of failingReaders) {
+			const result = await makeAdapter({ gate: gateOf(false), reader }).findSimilar(
+				'notes/alpha.md',
+			);
+			expect(result.ok).toBe(false);
+			if (!result.ok) expect(['unavailable', 'parse']).toContain(result.error.kind);
+		}
+	});
+
+	it('pins the precedence: gate off skips env, env failure falls back, a working env never reads files', async () => {
+		const hostile = hostilePlugin();
+		const reader = multiFixture();
+		const gateOff = await makeAdapter({ gate: gateOf(false), plugin: hostile.plugin, reader }).findSimilar(
+			'notes/alpha.md',
+		);
+		expect(gateOff.ok).toBe(true);
+		expect(hostile.accesses()).toBe(0);
+
+		const noReader = await makeAdapter({ gate: gateOf(false), plugin: hostile.plugin }).findSimilar(
+			'notes/alpha.md',
+		);
+		expect(noReader.ok).toBe(false);
+		if (!noReader.ok) expect(noReader.error.kind).toBe('unavailable');
+		expect(hostile.accesses()).toBe(0);
+
+		const fallbackReader = multiFixture();
+		const envThrows = {
+			smart_sources: smartSourcesContainer({
+				find_connections: () => {
+					throw new Error('env exploded');
+				},
+			}),
+		};
+		const fallback = await makeAdapter({
+			gate: gateOf(true),
+			plugin: { env: envThrows },
+			reader: fallbackReader,
+		}).findSimilar('notes/alpha.md');
+		expect(fallback.ok).toBe(true);
+		expect(fallbackReader.calls.filter((call) => call.method === 'read').length).toBeGreaterThan(0);
+
+		const untouchedReader = multiFixture();
+		const workingEnv = createSmartConnectionsFakeEnv({
+			findConnections: () => [{ path: 'notes/beta.md', score: 0.5 }],
+		});
+		const direct = await makeAdapter({
+			gate: gateOf(true),
+			plugin: { env: workingEnv },
+			reader: untouchedReader,
+		}).findSimilar('notes/alpha.md');
+		expect(direct.ok).toBe(true);
+		expect(untouchedReader.calls).toEqual([]);
+
+		const bothFail = await makeAdapter({
+			gate: gateOf(true),
+			plugin: { env: envThrows },
+			reader: createHiddenVaultReaderFake(),
+		}).findSimilar('notes/alpha.md');
+		expect(bothFail.ok).toBe(false);
+	});
+
+	it('keeps the reader surface read-only: no write method and only exists/stat/list/read in the log', async () => {
+		const reader = multiFixture();
+		await makeAdapter({ gate: gateOf(false), reader }).findSimilar('notes/alpha.md');
+		expect('write' in reader).toBe(false);
+		expect('mkdir' in reader).toBe(false);
+		expect('remove' in reader).toBe(false);
+		const methods = new Set(reader.calls.map((call) => call.method));
+		for (const method of methods) expect(['exists', 'stat', 'list', 'read']).toContain(method);
 	});
 });
