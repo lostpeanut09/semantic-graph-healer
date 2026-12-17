@@ -22,6 +22,7 @@ import type {
 	IntegrationResult,
 } from './ports';
 
+/** Tunable breaker policy constants: threshold, cooldown, timeout and retry budget. */
 export interface BreakerConstants {
 	readonly failureThreshold: number;
 	readonly cooldownMs: number;
@@ -37,6 +38,7 @@ export const DEFAULT_BREAKER_CONSTANTS: BreakerConstants = Object.freeze({
 	retryBudget: 1,
 });
 
+/** The breaker's lifecycle state: closed, open or half-open. */
 export type BreakerState = 'closed' | 'open' | 'half_open';
 
 /** One real state transition delivered to `onStateChange` and subscribers. */
@@ -47,14 +49,19 @@ export interface BreakerTransition {
 	readonly at: number;
 }
 
+/** Subscriber notified of every real breaker state transition. */
 export type BreakerStateListener = (transition: BreakerTransition) => void;
 
 /** Opaque timer handle: accepts both DOM numeric ids and Node timer objects. */
 export type BreakerTimerHandle = number | object;
+/** Schedules the call-timeout timer (injectable for deterministic tests). */
 export type BreakerSetTimer = (callback: () => void, ms: number) => BreakerTimerHandle;
+/** Clears a timer created by {@link BreakerSetTimer}. */
 export type BreakerClearTimer = (handle: BreakerTimerHandle) => void;
+/** Maps a foreign thrown value into the serializable integration error union. */
 export type BreakerErrorMapper = (cause: unknown) => IntegrationError;
 
+/** Everything a breaker accepts: clock, timers, policy overrides, listeners and mapper. */
 export interface BreakerDeps {
 	readonly now?: () => number;
 	readonly setTimeout?: BreakerSetTimer;

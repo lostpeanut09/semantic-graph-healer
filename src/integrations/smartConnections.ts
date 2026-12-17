@@ -70,6 +70,7 @@ export interface SmartConnectionsGate {
 	hasSmartSimilarity(): boolean;
 }
 
+/** Dependencies for the Smart Connections adapter: gate, plugin surface, reader, breaker. */
 export interface SmartConnectionsAdapterDeps {
 	readonly gate: SmartConnectionsGate;
 	readonly plugin: unknown;
@@ -681,6 +682,7 @@ class SmartConnectionsSimilarityAdapter implements SmartConnectionsAdapter {
 	}
 }
 
+/** Builds the breaker-wrapped Smart Connections similarity adapter. */
 export function createSmartConnectionsAdapter(
 	deps: SmartConnectionsAdapterDeps,
 ): SmartConnectionsAdapter {

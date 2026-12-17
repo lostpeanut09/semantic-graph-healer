@@ -49,6 +49,7 @@ export const datacorePageProjectionSchema = z.object({
 	sectionCount: z.number().check(z.minimum(0)),
 });
 
+/** One page's bounded Datacore projection, validated from the foreign row. */
 export type DatacorePageProjection = z.infer<typeof datacorePageProjectionSchema>;
 
 /** The Datacore enrichment port: identity, readiness probe and two read-only calls. */
@@ -58,6 +59,7 @@ export interface DatacoreAdapter extends IntegrationPort {
 	tryQuery(query: string, limit?: number): Promise<IntegrationResult<readonly unknown[]>>;
 }
 
+/** Dependencies for the Datacore enrichment adapter: plugin surface and breaker. */
 export interface DatacoreAdapterDeps {
 	readonly plugin: unknown;
 	readonly breaker: CircuitBreaker;
@@ -317,6 +319,7 @@ class DatacoreEnrichmentAdapter implements DatacoreAdapter {
 	}
 }
 
+/** Builds the breaker-wrapped Datacore enrichment adapter. */
 export function createDatacoreAdapter(deps: DatacoreAdapterDeps): DatacoreAdapter {
 	return new DatacoreEnrichmentAdapter(deps);
 }

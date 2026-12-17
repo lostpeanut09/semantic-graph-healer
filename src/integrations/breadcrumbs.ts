@@ -352,6 +352,7 @@ export interface BreadcrumbsAdapter extends IntegrationPort {
 	edgesForPath(path: string): Promise<IntegrationResult<readonly TypedEdge[]>>;
 }
 
+/** Dependencies for the Breadcrumbs edge adapter: plugin surface, breaker and field groups. */
 export interface BreadcrumbsAdapterDeps {
 	readonly plugin: unknown;
 	readonly breaker: CircuitBreaker;
