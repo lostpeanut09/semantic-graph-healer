@@ -174,6 +174,28 @@ describe('Zod boundary schemas', () => {
 		});
 	});
 
+	describe('typedEdgeSchema provenance (Q-C integration literal)', () => {
+		it('accepts the additive integration provenance and round-trips through JSON', () => {
+			const parsed = typedEdgeSchema.safeParse({
+				...edgeAt(1),
+				provenance: 'integration',
+				provenanceKey: 'up',
+			});
+			expect(parsed.success).toBe(true);
+			if (!parsed.success) return;
+			expect(typedEdgeSchema.safeParse(JSON.parse(JSON.stringify(parsed.data))).success).toBe(true);
+		});
+		it('still rejects an unknown provenance literal', () => {
+			expect(typedEdgeSchema.safeParse({ ...edgeAt(1), provenance: 'breadcrumbs' }).success).toBe(false);
+		});
+		it('keeps edgeCandidateSchema limited to body/frontmatter/embed', () => {
+			expect(
+				edgeCandidateSchema.safeParse({ link: 'b', original: '[[b]]', provenance: 'integration' })
+					.success,
+			).toBe(false);
+		});
+	});
+
 	describe('edgeCandidateSchema', () => {
 		it('accepts a body candidate with no provenanceKey', () => {
 			expect(edgeCandidateSchema.safeParse({ link: 'b', original: '[[b]]', provenance: 'body' }).success).toBe(true);
