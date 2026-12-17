@@ -41,6 +41,8 @@ export class View3d extends ItemView {
 	private epoch = 0;
 	/** Unregisters the pop-out migration listener, when the platform provided one. */
 	private unregisterMigration: (() => void) | null = null;
+	/** Aborts the in-flight mount/layout when the view closes. */
+	private abortController: AbortController | null = null;
 
 	constructor(
 		leaf: WorkspaceLeaf,
@@ -66,12 +68,18 @@ export class View3d extends ItemView {
 		// A second onOpen while mounted is a no-op: never mount twice into one contentEl.
 		if (this.handle !== null) return;
 		const epoch = ++this.epoch;
+		const controller = new AbortController();
+		this.abortController = controller;
 		this.registerWindowMigration();
 		try {
 			const entry = await this.loadEntry();
 			// Closed (or reopened) while the lazy import was pending: never mount.
 			if (epoch !== this.epoch) return;
-			const handle = await entry.openView3d(this.contentEl, this.deps);
+			const handle = await entry.openView3d(this.contentEl, {
+				...this.deps,
+				signal: controller.signal,
+			});
+			if (this.abortController === controller) this.abortController = null;
 			// Closed while the mount itself was running: dispose, never apply.
 			if (epoch !== this.epoch) {
 				handle.dispose();
@@ -82,6 +90,7 @@ export class View3d extends ItemView {
 			this.pendingFocus = undefined;
 			if (pending !== undefined) handle.focus(pending, true);
 		} catch (error) {
+			if (this.abortController === controller) this.abortController = null;
 			// A stale failure must not paint over a newer open (or a closed view).
 			if (epoch !== this.epoch) return;
 			this.renderFailure(error);
@@ -93,6 +102,8 @@ export class View3d extends ItemView {
 		// null the handle before disposing so a concurrent onOpen cannot no-op
 		// against a closing view. Finally empties even when dispose throws.
 		this.epoch += 1;
+		this.abortController?.abort();
+		this.abortController = null;
 		this.unregisterMigration?.();
 		this.unregisterMigration = null;
 		const handle = this.handle;

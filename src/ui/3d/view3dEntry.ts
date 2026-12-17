@@ -74,6 +74,8 @@ export interface View3dDeps {
 	cancelFrame?: (id: number) => void;
 	now?: () => number;
 	chunk?: ChunkOptions;
+	/** Aborted by the view when it closes: stops the layout between slices. */
+	signal?: AbortSignal;
 	constants?: ThreeDConstants;
 	/**
 	 * The view-level lazy-import seam: defaults to the real dynamic import. Only
@@ -209,6 +211,8 @@ async function mountView3d(
 ): Promise<MountedView> {
 	const constants = deps.constants ?? THREE_D_CONSTANTS;
 	const now = deps.now ?? (() => Date.now());
+	const signal = deps.signal;
+	const isAborted = (): boolean => signal?.aborted === true;
 	const canvas = (deps.createCanvas ?? ((doc: Document) => doc.createElement('canvas')))(document);
 
 	// Probe before creation: three's constructor throws with no context, and a
@@ -293,11 +297,23 @@ async function mountView3d(
 	canvas.addEventListener('webglcontextlost', onContextLost);
 
 	try {
+		if (isAborted()) {
+			cleanup();
+			return declinedMount();
+		}
 		const loaded = await deps.loadGraphData();
+		if (isAborted()) {
+			cleanup();
+			return declinedMount();
+		}
 		const view = loaded.view;
 
 		const layout = createLayoutState(view, layoutOptions(constants));
-		await runLayout(layout, deps.chunk);
+		await runLayout(layout, { ...deps.chunk, shouldStop: isAborted });
+		if (isAborted()) {
+			cleanup();
+			return declinedMount();
+		}
 		const positions = layout.positions;
 
 		const noteIndex = new Map<string, number>();

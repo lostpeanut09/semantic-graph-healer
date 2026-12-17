@@ -431,6 +431,43 @@ describe('View3d stale async guard', () => {
 		expect(harness.raf.pending()).toBe(0);
 	});
 
+	it('aborts an in-flight layout and never builds the scene when closed', async () => {
+		let releaseYield!: () => void;
+		const yieldGate = new Promise<void>((resolve) => {
+			releaseYield = resolve;
+		});
+		let markYieldEntered!: () => void;
+		const yielded = new Promise<void>((resolve) => {
+			markYieldEntered = resolve;
+		});
+		let time = 0;
+		const harness = createHarness({
+			overrides: {
+				chunk: {
+					now: () => {
+						time += 10;
+						return time;
+					},
+					yield: async () => {
+						markYieldEntered();
+						await yieldGate;
+					},
+				},
+			},
+		});
+
+		const opening = harness.view.onOpen();
+		await yielded;
+		await harness.view.onClose();
+		releaseYield();
+		await opening;
+
+		expect(harness.renderers[0]!.renders).toHaveLength(0);
+		expect(harness.view.contentEl.querySelector('canvas')).toBeNull();
+		expect(harness.raf.pending()).toBe(0);
+		expect(harness.renderers[0]!.disposes).toBe(1);
+	});
+
 	it('disposes a handle that resolves after close', async () => {
 		let resolveHandle!: (handle: View3dHandle) => void;
 		let mounted!: () => void;
