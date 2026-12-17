@@ -4,7 +4,14 @@
  * the dashboard's deps, and the bounded open-3D command. No GPU, no Obsidian
  * runtime: leaves and workspaces are structural fakes.
  */
-import { describe, expect, it } from 'vitest';
+import { App, WorkspaceLeaf } from 'obsidian';
+import { flushSync, mount, unmount } from 'svelte';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { DetectionReport, Finding } from '../../../src/core/detection/types';
+import { DETECTION_REPORT_EVENT } from '../../../src/services/detectionService';
+import Dashboard from '../../../src/ui/Dashboard.svelte';
+import { DashboardStore } from '../../../src/ui/dashboardStore.svelte';
+import { DashboardView, type DashboardViewDeps } from '../../../src/ui/dashboardView';
 import { openViewLeaf, type LeafWorkspace, type ViewLeaf } from '../../../src/ui/openViewLeaf';
 
 /** One leaf whose setViewState records into the shared call log. */
@@ -108,5 +115,157 @@ describe('openViewLeaf', () => {
 		};
 
 		await expect(openViewLeaf(workspace, 'sgh-dashboard')).rejects.toThrow('reveal boom');
+	});
+});
+
+let seq = 0;
+
+function makeFinding(overrides: Partial<Finding> = {}): Finding {
+	seq += 1;
+	return {
+		id: `finding-${seq}`,
+		kind: 'orphan',
+		confidence: 0.87,
+		notes: ['notes/A.md'],
+		explanation: 'Note has no incoming links',
+		suggestion: { kind: 'reconnect-orphan', payload: { note: 'notes/A.md' } },
+		...overrides,
+	};
+}
+
+function makeReport(findings: readonly Finding[]): DetectionReport {
+	return {
+		findings,
+		health: {
+			connectivity: 0.87,
+			linkIntegrity: 0.92,
+			structure: 0.75,
+			freshness: 1,
+			densityBand: 'sparse',
+		},
+		metrics: [],
+		summary: {
+			notes: 3,
+			edges: 2,
+			unresolved: 0,
+			maxInDegree: 1,
+			maxOutDegree: 1,
+			communityCount: 1,
+			density: 0.5,
+			densityBand: 'sparse',
+		},
+		canvas: { canvases: 0, parsed: 0, skipped: [], danglingEdges: 0, findings: [] },
+		generatedAt: 1,
+		graph: { nodes: 3, edges: 2, unresolved: 0 },
+		factCoverage: { notesWithFacts: 3, totalNotes: 3 },
+		detectorErrors: [],
+	};
+}
+
+interface MountedDashboard {
+	container: HTMLElement;
+	store: DashboardStore;
+	dispose(): void;
+}
+
+const mountedDashboards: MountedDashboard[] = [];
+
+afterEach(() => {
+	for (const harness of mountedDashboards.splice(0)) harness.dispose();
+});
+
+function mountDashboard(options: {
+	findings: readonly Finding[];
+	onShow3d?: (finding: Finding) => void;
+}): MountedDashboard {
+	const container = document.createElement('div');
+	document.body.appendChild(container);
+	const reports = new EventTarget();
+	const report = makeReport(options.findings);
+	const store = new DashboardStore({ reports, getLastReport: () => report });
+	const component = mount(Dashboard, {
+		target: container,
+		props: {
+			store,
+			onRepair: () => undefined,
+			onApplyAll: () => undefined,
+			onIgnore: () => undefined,
+			...(options.onShow3d === undefined ? {} : { onShow3d: options.onShow3d }),
+		},
+	});
+	flushSync();
+	return {
+		container,
+		store,
+		dispose() {
+			flushSync(() => {
+				void unmount(component);
+			});
+			store.dispose();
+			container.remove();
+		},
+	};
+}
+
+/** The mock leaf is constructed with its app (Obsidian normally creates leaves itself). */
+const MockLeaf = WorkspaceLeaf as unknown as new (app: App) => WorkspaceLeaf;
+
+async function mountView(deps: Partial<DashboardViewDeps> = {}) {
+	const app = App.createConfigured__({ files: {} });
+	const leaf = new MockLeaf(app);
+	const reports = new EventTarget();
+	const report = makeReport([makeFinding({ id: 'view-row' })]);
+	const view = new DashboardView(leaf, {
+		createStore: () => new DashboardStore({ reports, getLastReport: () => report }),
+		onRepair: () => undefined,
+		onApplyAll: () => undefined,
+		onIgnore: () => undefined,
+		...deps,
+	});
+	await view.onOpen();
+	return view;
+}
+
+describe('show in 3D action', () => {
+	it('hides the 3D action when the host provides no callback', () => {
+		const harness = mountDashboard({ findings: [makeFinding(), makeFinding()] });
+
+		expect(harness.container.querySelectorAll('.sgh-finding-3d')).toHaveLength(0);
+	});
+
+	it('shows a 3D action per row and hands the exact finding to the callback once', () => {
+		const first = makeFinding({ id: 'first' });
+		const second = makeFinding({ id: 'second' });
+		const onShow3d = vi.fn<(finding: Finding) => void>();
+		const harness = mountDashboard({ findings: [first, second], onShow3d });
+
+		const buttons = Array.from(harness.container.querySelectorAll<HTMLButtonElement>('.sgh-finding-3d'));
+		expect(buttons).toHaveLength(2);
+
+		buttons[0]?.click();
+
+		expect(onShow3d).toHaveBeenCalledTimes(1);
+		expect(onShow3d).toHaveBeenCalledWith(first);
+	});
+
+	it('forwards the 3D callback through the view deps and omits it when absent', async () => {
+		const onShow3d = vi.fn<(finding: Finding) => void>();
+		const view = await mountView({ onShow3d });
+		const button = view.contentEl.querySelector<HTMLButtonElement>('.sgh-finding-3d');
+		expect(button).not.toBeNull();
+		button?.click();
+		expect(onShow3d).toHaveBeenCalledTimes(1);
+		await view.onClose();
+
+		const bare = await mountView();
+		expect(bare.contentEl.querySelector('.sgh-finding-3d')).toBeNull();
+		await bare.onClose();
+	});
+
+	it('keeps the roving tabindex contract on the new action', () => {
+		const harness = mountDashboard({ findings: [makeFinding(), makeFinding()], onShow3d: () => undefined });
+		const buttons = Array.from(harness.container.querySelectorAll<HTMLButtonElement>('.sgh-finding-3d'));
+
+		expect(buttons.map((button) => button.tabIndex)).toEqual([0, -1]);
 	});
 });
