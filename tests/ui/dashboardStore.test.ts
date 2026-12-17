@@ -114,12 +114,16 @@ interface Harness {
 	dispatch(report: DetectionReport): void;
 }
 
-function createHarness(seed: DetectionReport | null = null): Harness {
+function createHarness(
+	seed: DetectionReport | null = null,
+	isIgnored?: (a: string, b: string) => boolean,
+): Harness {
 	const reports = new EventTarget();
 	let lastReport = seed;
 	const store = new DashboardStore({
 		reports,
 		getLastReport: () => lastReport,
+		...(isIgnored === undefined ? {} : { isIgnored }),
 	});
 	return {
 		reports,
@@ -318,5 +322,53 @@ describe('dashboard store expansion', () => {
 		expect(empty).toEqual([]);
 		// Same identity on every access: never a fresh array per render.
 		expect(store.mocSuggestions).toBe(empty);
+	});
+
+	it('hides a finding whose note pair is ignored and restores it when the ignore event fires after the matcher stops matching', () => {
+		const ignored = new Set<string>();
+		const harness = createHarness(null, (a, b) => ignored.has(`${a}|${b}`));
+		const hidden = makeFinding({ id: 'hidden', notes: ['notes/A.md', 'notes/B.md'] });
+		const kept = makeFinding({ id: 'kept', notes: ['notes/C.md', 'notes/D.md'] });
+		harness.dispatch(makeReport([hidden, kept]));
+		expect(harness.store.filteredFindings.map((f) => f.id)).toEqual(['hidden', 'kept']);
+
+		ignored.add('notes/A.md|notes/B.md');
+		harness.reports.dispatchEvent(new CustomEvent('sgh:ignore-list-changed'));
+		expect(harness.store.filteredFindings.map((f) => f.id)).toEqual(['kept']);
+
+		ignored.delete('notes/A.md|notes/B.md');
+		harness.reports.dispatchEvent(new CustomEvent('sgh:ignore-list-changed'));
+		expect(harness.store.filteredFindings.map((f) => f.id)).toEqual(['hidden', 'kept']);
+		// The raw findings stay the dispatched array: only the derived slice is filtered.
+		expect(harness.store.findings).toHaveLength(2);
+	});
+
+	it('keeps no stale memo: a filter change recomputes while the ignore state stays, and an ignore event recomputes while filters stay', () => {
+		const ignored = new Set<string>();
+		const harness = createHarness(null, (a, b) => ignored.has(`${a}|${b}`));
+		const orphan = makeFinding({
+			id: 'orphan',
+			kind: 'orphan',
+			confidence: 0.9,
+			notes: ['n/A.md', 'n/B.md'],
+		});
+		const cycle = makeFinding({
+			id: 'cycle',
+			kind: 'cycle',
+			confidence: 0.4,
+			notes: ['n/C.md', 'n/D.md'],
+		});
+		harness.dispatch(makeReport([orphan, cycle]));
+
+		ignored.add('n/A.md|n/B.md');
+		harness.store.setFilters({ kind: 'orphan' });
+		expect(harness.store.filteredFindings.map((f) => f.id)).toEqual([]);
+
+		ignored.delete('n/A.md|n/B.md');
+		harness.reports.dispatchEvent(new CustomEvent('sgh:ignore-list-changed'));
+		expect(harness.store.filteredFindings.map((f) => f.id)).toEqual(['orphan']);
+
+		harness.store.setFilters({ minConfidence: 0.95 });
+		expect(harness.store.filteredFindings.map((f) => f.id)).toEqual([]);
 	});
 });

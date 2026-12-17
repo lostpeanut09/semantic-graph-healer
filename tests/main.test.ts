@@ -4,6 +4,8 @@ import { flushSync } from 'svelte';
 import SemanticGraphHealerPlugin from '../src/main';
 import type { AnalysisReport } from '../src/core/analysis/types';
 import type { MocSuggestion } from '../src/core/analysis/moc';
+import type { DetectionReport, Finding } from '../src/core/detection/types';
+import type { BatchItemInput } from '../src/core/repair/batch';
 import { DASHBOARD_VIEW_TYPE, DashboardView } from '../src/ui/dashboardView';
 import { RepairConfirmationModal } from '../src/ui/repairConfirmationModal';
 import { INDEX_PROGRESS_EVENT, INDEX_STATE_EVENT } from '../src/core/index/indexState';
@@ -17,7 +19,11 @@ import { WorkerHost } from '../src/infra/workerHost';
 import { IGNORE_MAX_PAIRS } from '../src/core/repair/ignore';
 import { AI_PROVIDER_KEY_ID } from '../src/services/keychainService';
 import { HealerLogger } from '../src/services/logger';
-import { ANALYSIS_REPORT_EVENT, DetectionService } from '../src/services/detectionService';
+import {
+	ANALYSIS_REPORT_EVENT,
+	DETECTION_REPORT_EVENT,
+	DetectionService,
+} from '../src/services/detectionService';
 import { CapabilityMatrix } from '../src/services/capabilityMatrix';
 import { REPAIR_REPORT_EVENT } from '../src/services/repairService';
 import { createManifest } from './conftest';
@@ -1447,6 +1453,172 @@ describe('MOC creation from the dashboard', () => {
 		// The mounted component received the prop: the row renders its Create control.
 		expect(view.contentEl.querySelectorAll('.sgh-dashboard-moc-row')).toHaveLength(1);
 		expect(view.contentEl.querySelector('.sgh-dashboard-moc-create')).not.toBeNull();
+		await view.onClose();
+	});
+});
+
+/** The ignore-list consultation flow: persistence, learning and projection through production wiring. */
+describe('ignore-list consultation from the dashboard', () => {
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+
+	const setup = () => {
+		const app = App.createConfigured__({ files: {} });
+		const plugin = new SemanticGraphHealerPlugin(app, createManifest());
+		(plugin as unknown as { data__: unknown }).data__ = {
+			thresholds: { persistIndex: false },
+		};
+		return { app, plugin };
+	};
+
+	const makeDetectionReport = (findings: readonly Finding[]): DetectionReport => ({
+		findings,
+		health: {
+			connectivity: 1,
+			linkIntegrity: 1,
+			structure: 1,
+			freshness: 1,
+			densityBand: 'sparse',
+		},
+		metrics: [],
+		summary: {
+			notes: 4,
+			edges: 2,
+			unresolved: 0,
+			maxInDegree: 1,
+			maxOutDegree: 1,
+			communityCount: 1,
+			density: 0.5,
+			densityBand: 'sparse',
+		},
+		canvas: { canvases: 0, parsed: 0, skipped: [], danglingEdges: 0, findings: [] },
+		generatedAt: 1,
+		graph: { nodes: 4, edges: 2, unresolved: 0 },
+		factCoverage: { notesWithFacts: 4, totalNotes: 4 },
+		detectorErrors: [],
+	});
+
+	const makeFinding = (id: string, a: string, b: string): Finding => ({
+		id,
+		kind: 'orphan',
+		confidence: 0.9,
+		notes: [a, b],
+		explanation: `${a} is isolated`,
+		suggestion: { kind: 'reconnect-orphan', payload: { note: a } },
+	});
+
+	/** The factory main registered for the dashboard view type. */
+	const dashboardFactory = (registerSpy: {
+		mock: { calls: [string, unknown][] };
+	}): ((leaf: WorkspaceLeaf) => DashboardView) => {
+		const factory = registerSpy.mock.calls.find(([type]) => type === DASHBOARD_VIEW_TYPE)?.[1];
+		expect(factory).toBeDefined();
+		return factory as (leaf: WorkspaceLeaf) => DashboardView;
+	};
+
+	type Persisted = {
+		repair?: { ignoredPairs?: { pair: string }[]; learnedWeights?: Record<string, number> };
+	};
+
+	const persistedOf = (plugin: SemanticGraphHealerPlugin): Persisted =>
+		(plugin as unknown as { data__: Persisted }).data__;
+
+	const dispatchReport = (plugin: SemanticGraphHealerPlugin, findings: readonly Finding[]): void => {
+		const bus = (plugin as unknown as { reportBus: EventTarget }).reportBus;
+		bus.dispatchEvent(
+			new CustomEvent(DETECTION_REPORT_EVENT, { detail: makeDetectionReport(findings) }),
+		);
+		flushSync();
+	};
+
+	it('persists the canonical pair, records one ignored outcome and consults the service matcher when a dashboard row is ignored', async () => {
+		const { app, plugin } = setup();
+		const registerSpy = vi.spyOn(plugin, 'registerView');
+		await plugin.onload();
+		app.workspace.setLayoutReady__();
+		await vi.waitFor(() => expect(plugin.repairService).toBeDefined());
+
+		const view = dashboardFactory(registerSpy)(new MockLeaf(app));
+		await view.onOpen();
+		const isIgnoredPair = vi.spyOn(plugin.repairService, 'isIgnoredPair');
+
+		dispatchReport(plugin, [makeFinding('hidden', 'A.md', 'B.md'), makeFinding('kept', 'C.md', 'D.md')]);
+		view.contentEl
+			.querySelector<HTMLButtonElement>('[data-finding-id="hidden"] .sgh-finding-ignore')
+			?.click();
+
+		await vi.waitFor(() =>
+			expect(persistedOf(plugin).repair?.ignoredPairs?.map((entry) => entry.pair)).toContain(
+				'A.md|B.md',
+			),
+		);
+		await vi.waitFor(() =>
+			expect(persistedOf(plugin).repair?.learnedWeights?.['reconnect-orphan'] ?? 1).toBeLessThan(1),
+		);
+		// Exactly one ignored-feedback record from neutral: 0.9, not 0.81.
+		expect(persistedOf(plugin).repair?.learnedWeights?.['reconnect-orphan']).toBeCloseTo(0.9);
+		// The projection consults the audit-named matcher, not a parallel rule.
+		expect(isIgnoredPair).toHaveBeenCalledWith('A.md', 'B.md');
+
+		await view.onClose();
+	});
+
+	it('removes the ignored row from the mounted list after the ignore write while the other finding stays', async () => {
+		const { app, plugin } = setup();
+		const registerSpy = vi.spyOn(plugin, 'registerView');
+		await plugin.onload();
+		app.workspace.setLayoutReady__();
+		await vi.waitFor(() => expect(plugin.repairService).toBeDefined());
+
+		const view = dashboardFactory(registerSpy)(new MockLeaf(app));
+		await view.onOpen();
+		dispatchReport(plugin, [makeFinding('hidden', 'A.md', 'B.md'), makeFinding('kept', 'C.md', 'D.md')]);
+		expect(view.contentEl.querySelectorAll('.sgh-finding-row')).toHaveLength(2);
+
+		view.contentEl
+			.querySelector<HTMLButtonElement>('[data-finding-id="hidden"] .sgh-finding-ignore')
+			?.click();
+
+		await vi.waitFor(() =>
+			expect(persistedOf(plugin).repair?.ignoredPairs?.map((entry) => entry.pair)).toContain(
+				'A.md|B.md',
+			),
+		);
+		flushSync();
+		expect(view.contentEl.querySelector('[data-finding-id="hidden"]')).toBeNull();
+		expect(view.contentEl.querySelector('[data-finding-id="kept"]')).not.toBeNull();
+
+		await view.onClose();
+	});
+
+	it('persists the pair through the direct merge write, fires the ignore event and records no learned weight when the dashboard opens before the pipeline', async () => {
+		const { app, plugin } = setup();
+		const registerSpy = vi.spyOn(plugin, 'registerView');
+		await plugin.onload();
+		expect(plugin.repairService).toBeUndefined();
+
+		const view = dashboardFactory(registerSpy)(new MockLeaf(app));
+		await view.onOpen();
+		const repairBus = (plugin as unknown as { repairBus: EventTarget }).repairBus;
+		let ignoredEvents = 0;
+		repairBus.addEventListener('sgh:ignore-list-changed', () => {
+			ignoredEvents += 1;
+		});
+
+		dispatchReport(plugin, [makeFinding('hidden', 'A.md', 'B.md')]);
+		view.contentEl
+			.querySelector<HTMLButtonElement>('[data-finding-id="hidden"] .sgh-finding-ignore')
+			?.click();
+
+		await vi.waitFor(() =>
+			expect(persistedOf(plugin).repair?.ignoredPairs?.map((entry) => entry.pair)).toContain(
+				'A.md|B.md',
+			),
+		);
+		expect(persistedOf(plugin).repair?.learnedWeights).toBeUndefined();
+		expect(ignoredEvents).toBe(1);
+
 		await view.onClose();
 	});
 });
