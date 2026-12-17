@@ -309,12 +309,23 @@ function sameCandidate(a: ConflictCandidate, b: ConflictCandidate): boolean {
 /**
  * The one step that resolves a conflict: a value rewrite for a multi-value key,
  * or a removal of the losing link (frontmatter or body) for a contradiction.
+ *
+ * Integration-provenance candidates are derived evidence, not authored content:
+ * a step built from one would guess which body/frontmatter token to delete, so
+ * both conflict shapes refuse typed before any step exists (T-12-16).
  */
 function conflictStep(
 	conflict: ConflictPayload,
 	winner: ConflictCandidate,
 	loser: ConflictCandidate,
 ): Result<RepairStep, RepairError> {
+	if (winner.provenance === 'integration' || loser.provenance === 'integration') {
+		return err({
+			kind: 'unknown_suggestion',
+			suggestionKind: 'resolve-conflict',
+			message: 'conflict candidates derived from an integration edge cannot be auto-repaired',
+		});
+	}
 	if (conflict.shape === 'multi-value') {
 		return {
 			ok: true,
