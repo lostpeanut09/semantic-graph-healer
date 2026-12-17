@@ -141,6 +141,31 @@ describe('SemanticGraphHealerPlugin', () => {
 				expect(JSON.stringify(persisted)).not.toContain('sk-fallback');
 			});
 
+			it('merges the fallback write into a synced change made after load instead of clobbering it', async () => {
+				const { app, plugin } = setup({ ai: {}, diagnostics: { autoRunOnOpen: false }, thresholds: {} });
+				const setSecret = vi.spyOn(app.secretStorage, 'setSecret').mockImplementation(() => {
+					throw new Error('Secure storage is not available.');
+				});
+				try {
+					await plugin.onload();
+					// Another device syncs a change to an unrelated section while this session
+					// still holds its pre-sync snapshot in memory.
+					((plugin as unknown as DataPlugin).data__ as { diagnostics: { autoRunOnOpen: boolean } }).diagnostics.autoRunOnOpen = true;
+					const keychain = (plugin as unknown as { keychain: { set(id: string, value: string): Promise<unknown> } })
+						.keychain;
+					await keychain.set('first-id', 'secret-value');
+				} finally {
+					setSecret.mockRestore();
+				}
+
+				const persisted = (plugin as unknown as DataPlugin).data__ as {
+					ai: { fallbackKeys: Record<string, string> };
+					diagnostics: { autoRunOnOpen: boolean };
+				};
+				expect(persisted.diagnostics.autoRunOnOpen).toBe(true);
+				expect(persisted.ai.fallbackKeys['first-id']).toMatch(/^sghk1:/);
+			});
+
 			it('writes nothing for an empty reference', async () => {
 				const { plugin } = setup({ ai: {} });
 				const save = vi.spyOn(plugin, 'saveData');

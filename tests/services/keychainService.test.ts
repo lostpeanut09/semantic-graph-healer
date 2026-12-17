@@ -32,6 +32,26 @@ function makeSettings() {
 	};
 }
 
+/**
+ * A double whose `update` mutates the live value at call time (the production
+ * accessor serializes and re-reads; here the fresh read is what matters).
+ */
+function makeUpdatingSettings() {
+	let current: PluginSettings = settingsSchema.parse({ ai: {}, diagnostics: {}, thresholds: {} });
+	return {
+		accessor: {
+			read: () => current,
+			write: (next: PluginSettings) => {
+				current = next;
+			},
+			update: (mutate: (current: PluginSettings) => PluginSettings) => {
+				current = mutate(current);
+			},
+		},
+		snapshot: () => current,
+	};
+}
+
 function unavailableStorage() {
 	const app = createConfiguredApp();
 	vi.spyOn(app.secretStorage, 'setSecret').mockImplementation(() => {
@@ -86,6 +106,26 @@ describe('KeychainService primary path', () => {
 		expect(await service.set('first-id', 'new-secret')).toBe('secret-storage');
 		expect(settings.snapshot().ai.fallbackKeys['first-id']).toBeUndefined();
 		expect(await service.get('first-id')).toBe('new-secret');
+	});
+
+	it('keeps the primary path authoritative: no fallback write, and a superseded record is cleared', async () => {
+		const settings = makeUpdatingSettings();
+		const write = vi.spyOn(settings.accessor, 'write');
+		const update = vi.spyOn(settings.accessor, 'update');
+		const service = new KeychainService(createConfiguredApp(), settings.accessor);
+
+		expect(await service.set('first-id', 'secret-value')).toBe('secret-storage');
+		expect(write).not.toHaveBeenCalled();
+		expect(update).not.toHaveBeenCalled();
+
+		const fallbackOnly = new KeychainService(unavailableStorage(), settings.accessor);
+		await fallbackOnly.set('first-id', 'old-secret');
+		expect(settings.snapshot().ai.fallbackKeys['first-id']).toBeDefined();
+
+		const primaryAgain = new KeychainService(createConfiguredApp(), settings.accessor);
+		expect(await primaryAgain.set('first-id', 'new-secret')).toBe('secret-storage');
+		expect(settings.snapshot().ai.fallbackKeys['first-id']).toBeUndefined();
+		expect(await primaryAgain.get('first-id')).toBe('new-secret');
 	});
 
 	it('never lets a corrupt fallback record hide a working primary', async () => {
@@ -228,6 +268,28 @@ describe('KeychainService sghk1 fallback', () => {
 		expect(await service.get('first-id')).toBe('secret-one');
 		expect(await service.get('second-id')).toBe('secret-two');
 		expect(await service.get('third-id')).toBeNull();
+	});
+
+	it('keeps both records when two fallback writes race and a clear drops only its own id', async () => {
+		const settings = makeUpdatingSettings();
+		const base = settings.snapshot();
+		const seed = btoa(String.fromCharCode(...new Uint8Array(32)));
+		settings.accessor.write({ ...base, ai: { ...base.ai, fallbackSeed: seed } });
+		const service = new KeychainService(unavailableStorage(), settings.accessor);
+
+		await Promise.all([
+			service.set('first-id', 'secret-one'),
+			service.set('second-id', 'secret-two'),
+		]);
+
+		expect(settings.snapshot().ai.fallbackKeys['first-id']).toBeDefined();
+		expect(settings.snapshot().ai.fallbackKeys['second-id']).toBeDefined();
+		await expect(service.get('first-id')).resolves.toBe('secret-one');
+		await expect(service.get('second-id')).resolves.toBe('secret-two');
+
+		await service.clear('first-id');
+		expect(settings.snapshot().ai.fallbackKeys['first-id']).toBeUndefined();
+		expect(settings.snapshot().ai.fallbackKeys['second-id']).toBeDefined();
 	});
 
 	it('derives the fallback key at exactly 220000 iterations', () => {
