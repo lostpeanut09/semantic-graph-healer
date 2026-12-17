@@ -63,8 +63,6 @@ export interface DatacoreAdapter extends IntegrationPort {
 export interface DatacoreAdapterDeps {
 	readonly plugin: unknown;
 	readonly breaker: CircuitBreaker;
-	/** Clock seam reserved for callers that also construct the breaker. */
-	readonly now?: () => number;
 }
 
 /** One bounded projection field: a value or the parse issue that rejected it. */

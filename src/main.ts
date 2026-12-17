@@ -481,7 +481,6 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 		this.automation = createAutomationApi({
 			getDetection: () => this.detectionService,
 			getRepair: () => this.repairService ?? null,
-			now: () => Date.now(),
 		});
 		// INF-01: one cleanup path - Component.register runs dispose on unload, which
 		// terminates the worker, revokes its Blob URL and rejects pending requests.

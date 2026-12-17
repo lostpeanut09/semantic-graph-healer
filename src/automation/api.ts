@@ -87,7 +87,6 @@ export interface AutomationRepair {
 export interface AutomationApiDeps {
 	readonly getDetection: () => AutomationDetection | null;
 	readonly getRepair: () => AutomationRepair | null;
-	readonly now?: () => number;
 }
 
 /** The five-method public automation contract. */

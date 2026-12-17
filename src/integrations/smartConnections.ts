@@ -78,7 +78,6 @@ export interface SmartConnectionsAdapterDeps {
 	readonly reader?: HiddenVaultReader;
 	readonly breaker: CircuitBreaker;
 	readonly limits?: Partial<SmartConnectionsLimits>;
-	readonly now?: () => number;
 }
 
 /** The similarity port: identity, readiness probe and one read-only call. */

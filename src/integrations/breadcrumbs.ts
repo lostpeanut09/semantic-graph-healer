@@ -357,8 +357,6 @@ export interface BreadcrumbsAdapterDeps {
 	readonly plugin: unknown;
 	readonly breaker: CircuitBreaker;
 	readonly fieldGroups?: readonly BreadcrumbsFieldGroup[];
-	/** Clock seam reserved for callers that also construct the breaker. */
-	readonly now?: () => number;
 }
 
 /**
