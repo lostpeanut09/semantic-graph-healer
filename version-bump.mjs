@@ -1,7 +1,7 @@
 // npm-version companion: package.json's "version" script bumps package.json,
 // then this script mirrors the new version into manifest.json and versions.json.
 // Obsidian installs read manifest.json, so the identity files must move together.
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -36,13 +36,22 @@ function readJson(root, file) {
 	return parsed;
 }
 
-function writeJson(root, file, value) {
-	writeFileSync(path.join(root, file), `${JSON.stringify(value, null, 2)}\n`);
+function stageJson(root, file, value) {
+	const target = path.join(root, file);
+	const temp = `${target}.${process.pid}.tmp`;
+	writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`);
+	return temp;
 }
 
 /**
  * Mirror targetVersion into manifest.json and versions.json.
  * package.json is deliberately untouched: `npm version` already bumped it.
+ *
+ * Both files are staged as temp files and swapped in with rename, versions.json
+ * first: a failure before the manifest swap leaves the source-of-truth manifest
+ * untouched, and a failure at the manifest swap restores versions.json to its
+ * exact prior bytes. A half-written contract is never left behind silently.
+ *
  * Returns { changed, version }; an already-current target writes nothing.
  */
 export function bumpVersion({ root = REPO_ROOT, targetVersion } = {}) {
@@ -58,10 +67,33 @@ export function bumpVersion({ root = REPO_ROOT, targetVersion } = {}) {
 	}
 	if (manifest.version === targetVersion) return { changed: false, version: targetVersion };
 
+	const versionsRaw = readFileSync(path.join(root, 'versions.json'), 'utf8');
 	manifest.version = targetVersion;
 	versions[targetVersion] = manifest.minAppVersion;
-	writeJson(root, 'manifest.json', manifest);
-	writeJson(root, 'versions.json', versions);
+	let versionsTemp;
+	let manifestTemp;
+	try {
+		versionsTemp = stageJson(root, 'versions.json', versions);
+		manifestTemp = stageJson(root, 'manifest.json', manifest);
+		renameSync(versionsTemp, path.join(root, 'versions.json'));
+		renameSync(manifestTemp, path.join(root, 'manifest.json'));
+	} catch (error) {
+		// versions.json may already be swapped; restore its exact prior bytes.
+		try {
+			const restoreTemp = `${path.join(root, 'versions.json')}.${process.pid}.restore.tmp`;
+			writeFileSync(restoreTemp, versionsRaw);
+			renameSync(restoreTemp, path.join(root, 'versions.json'));
+		} catch {
+			// Restoration failed too; the guidance below is the fallback.
+		}
+		for (const temp of [versionsTemp, manifestTemp]) {
+			if (temp !== undefined) rmSync(temp, { force: true });
+		}
+		throw new VersionBumpError(
+			`could not write the version files atomically (${error.message}); if they are inconsistent, run: git checkout -- package.json manifest.json versions.json`,
+			'manifest.json',
+		);
+	}
 	return { changed: true, version: targetVersion };
 }
 
