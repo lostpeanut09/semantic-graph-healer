@@ -450,6 +450,12 @@ function stringList(value: unknown): string[] {
 	return out;
 }
 
+/** One inline vector plus the model id that produced it: embedding spaces never mix. */
+interface NoteVector {
+	readonly model: string;
+	readonly vec: number[];
+}
+
 /**
  * First valid inline vector in an `embeddings` map: model ids are visited in
  * code-unit order and the first `{vec: number[]}` that passes the dimension and
@@ -458,7 +464,7 @@ function stringList(value: unknown): string[] {
 function firstVector(
 	embeddings: unknown,
 	limits: SmartConnectionsLimits,
-): number[] | undefined {
+): NoteVector | undefined {
 	if (!isReachable(embeddings)) return undefined;
 	let keys: string[];
 	try {
@@ -468,7 +474,7 @@ function firstVector(
 	}
 	for (const key of keys) {
 		const vec = parseVector(safeGet(safeGet(embeddings, key), 'vec'), limits);
-		if (vec !== undefined) return vec;
+		if (vec !== undefined) return { model: key, vec };
 	}
 	return undefined;
 }
@@ -480,7 +486,7 @@ function firstVector(
  */
 function extractVectors(
 	value: unknown,
-	into: Map<string, number[]>,
+	into: Map<string, NoteVector>,
 	limits: SmartConnectionsLimits,
 ): void {
 	if (!isReachable(value) || isArrayValue(value)) return;
@@ -488,8 +494,8 @@ function extractVectors(
 	const path = safeGet(value, 'path');
 	const direct = typeof key === 'string' ? key : typeof path === 'string' ? path : undefined;
 	if (direct !== undefined) {
-		const vec = firstVector(safeGet(value, 'embeddings'), limits);
-		if (vec !== undefined && !into.has(direct)) into.set(direct, vec);
+		const vector = firstVector(safeGet(value, 'embeddings'), limits);
+		if (vector !== undefined && !into.has(direct)) into.set(direct, vector);
 		return;
 	}
 	let keys: string[];
@@ -500,8 +506,8 @@ function extractVectors(
 	}
 	for (const recordKey of keys) {
 		if (recordKey === 'embeddings' || recordKey === 'key' || recordKey === 'path') continue;
-		const vec = firstVector(safeGet(safeGet(value, recordKey), 'embeddings'), limits);
-		if (vec !== undefined && !into.has(recordKey)) into.set(recordKey, vec);
+		const vector = firstVector(safeGet(safeGet(value, recordKey), 'embeddings'), limits);
+		if (vector !== undefined && !into.has(recordKey)) into.set(recordKey, vector);
 	}
 }
 
@@ -513,7 +519,7 @@ function extractVectors(
 async function readAjsonFiles(
 	reader: HiddenVaultReader,
 	paths: readonly string[],
-	into: Map<string, number[]>,
+	into: Map<string, NoteVector>,
 	limits: SmartConnectionsLimits,
 	caps: ReadCaps,
 ): Promise<void> {
@@ -586,7 +592,7 @@ async function readAjsonFallback(
 				error: unsupportedLayout('externalized Smart Environment 4.x vector layout'),
 			};
 		}
-		const vectors = new Map<string, number[]>();
+		const vectors = new Map<string, NoteVector>();
 		const caps: ReadCaps = { filesRead: 0, bytesRead: 0 };
 		if (folderNames.includes('multi')) {
 			const multi = await reader.list(`${SMART_ENV_DIR}/multi`);
@@ -604,10 +610,13 @@ async function readAjsonFallback(
 			return { ok: false, error: unavailable('no inline vector for the requested note') };
 		}
 		const matches: SmartSimilarityMatch[] = [];
-		for (const [path, vec] of vectors) {
+		for (const [path, entry] of vectors) {
 			if (path === requestedPath || path.trim() === '') continue;
-			if (vec.length !== requested.length) continue;
-			matches.push({ path, score: clampScore(cosine(requested, vec)) });
+			// Different models embed into different spaces: their dimensions can
+			// coincide, their similarity scores are meaningless.
+			if (entry.model !== requested.model) continue;
+			if (entry.vec.length !== requested.vec.length) continue;
+			matches.push({ path, score: clampScore(cosine(requested.vec, entry.vec)) });
 		}
 		matches.sort(compareMatches);
 		return { ok: true, value: matches.slice(0, limit) };

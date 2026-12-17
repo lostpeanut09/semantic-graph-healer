@@ -548,6 +548,35 @@ describe('Smart Connections .smart-env ajson fallback', () => {
 		]);
 	});
 
+	it('never compares vectors from different embedding models', async () => {
+		const reader = createHiddenVaultReaderFake({
+			files: {
+				'.smart-env/multi/notes--alpha.md.ajson': JSON.stringify({
+					key: 'notes/alpha.md',
+					embeddings: { 'model-a': { vec: [1, 0] } },
+				}),
+				'.smart-env/multi/notes--beta.md.ajson': JSON.stringify({
+					key: 'notes/beta.md',
+					embeddings: { 'model-b': { vec: [1, 0] } },
+				}),
+				'.smart-env/multi/notes--gamma.md.ajson': JSON.stringify({
+					key: 'notes/gamma.md',
+					embeddings: { 'model-a': { vec: [0, 1] } },
+				}),
+			},
+		});
+		const result = await makeAdapter({
+			gate: gateOf(false),
+			plugin: hostilePlugin().plugin,
+			reader,
+		}).findSimilar('notes/alpha.md');
+
+		expect(result.ok).toBe(true);
+		if (!result.ok) return;
+		// beta is embedded with another model at the same dimension: excluded.
+		expect(result.value.map((match) => match.path)).toEqual(['notes/gamma.md']);
+	});
+
 	it('resolves single-file record maps and skips oversized vectors and non-finite components', async () => {
 		const reader = createHiddenVaultReaderFake({
 			files: {
