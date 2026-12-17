@@ -305,3 +305,55 @@ describe('DET-10 rule registry', () => {
 		expect(detectScenario('incongruence-clean')).toEqual([]);
 	});
 });
+
+describe('DET-10 integration-provenance edges', () => {
+	/** An adapter-shaped integration edge with a canonical or raw direction label. */
+	function integration(source: string, target: string, key: string): TypedEdge {
+		return edge(source, target, { provenance: 'integration', provenanceKey: key });
+	}
+
+	it('feeds R2 from a canonical up/parent integration edge pointing deeper', () => {
+		for (const key of ['up', 'parent']) {
+			const findings = detect(
+				[integration('areas/x.md', 'areas/sub/deep/y.md', key)],
+				[facts('areas/x.md'), facts('areas/sub/deep/y.md')],
+			);
+			expect(findings).toHaveLength(1);
+			const [finding] = findings;
+			expect(finding?.id).toBe(
+				findingId('semantic-incongruence', `R2:${key}`, ['areas/x.md', 'areas/sub/deep/y.md']),
+			);
+			expect(finding?.suggestion).toEqual({
+				kind: 'swap-direction',
+				payload: { from: 'areas/x.md', to: 'areas/sub/deep/y.md', key },
+			});
+		}
+	});
+
+	it('feeds R4 from an integration up + down pair on the same target', () => {
+		const findings = detect(
+			[integration('a.md', 'b.md', 'up'), integration('a.md', 'b.md', 'down')],
+			[facts('a.md'), facts('b.md')],
+		);
+		expect(findings).toHaveLength(1);
+		expect(findings[0]?.suggestion).toEqual({
+			kind: 'resolve-conflict',
+			payload: { note: 'a.md', target: 'b.md', keys: ['down', 'up'] },
+		});
+	});
+
+	it('keeps an unmapped raw custom label inert: neither R2 nor R4 fires', () => {
+		expect(
+			detect(
+				[integration('areas/x.md', 'areas/sub/deep/y.md', 'custom-direction')],
+				[facts('areas/x.md'), facts('areas/sub/deep/y.md')],
+			),
+		).toEqual([]);
+		expect(
+			detect(
+				[integration('a.md', 'b.md', 'custom-direction'), integration('a.md', 'b.md', 'down')],
+				[facts('a.md'), facts('b.md')],
+			),
+		).toEqual([]);
+	});
+});

@@ -666,4 +666,142 @@ describe('planConflictResolution', () => {
 	});
 });
 
+// ---------------------------------------------------------------------------
+// Integration provenance: a derived edge can never drive an authored-content repair
+// ---------------------------------------------------------------------------
+
+/** The canonical-key integration edge shape the Breadcrumbs adapter emits. */
+function integrationEdge(
+	fields: Partial<TypedEdge> & Pick<TypedEdge, 'source' | 'linktext'>,
+): TypedEdge {
+	return edge({ ...fields, provenance: 'integration' });
+}
+
+describe('integration provenance safety', () => {
+	it('refuses a contradictory-relation plan when the losing candidate is an integration edge', async () => {
+		const payload = { note: 'A.md', target: 'B.md', keys: ['down', 'up'] };
+		const { deps } = conflictHarness(
+			{ 'A.md': '---\ndown: "[[B]]"\nup: "[[B]]"\n---\n\n# A\n', 'B.md': '# B\n' },
+			{
+				'A.md': [
+					integrationEdge({ source: 'A.md', target: 'B.md', linktext: '[[B]]', provenanceKey: 'up', confidence: 1 }),
+					edge({ source: 'A.md', target: 'B.md', linktext: '[[B]]', provenanceKey: 'down', confidence: 0.9 }),
+				],
+			},
+		);
+		const ranked = candidatesFor(payload, deps.edges);
+		if (!ranked.ok) throw new Error('expected candidates');
+		const winner = ranked.value.find((entry) => entry.provenanceKey === 'down');
+		const loser = ranked.value.find((entry) => entry.provenanceKey === 'up');
+		if (winner === undefined || loser === undefined) throw new Error('expected both directions');
+
+		const planned = await planConflictResolution(payload, { winner, loser }, deps);
+		expect(planned.ok).toBe(false);
+		if (planned.ok) return;
+		expect(planned.error.kind).toBe('unknown_suggestion');
+		if (planned.error.kind !== 'unknown_suggestion') return;
+		expect(planned.error.suggestionKind).toBe('resolve-conflict');
+		expect(planned.error.message).toContain('integration');
+	});
+
+	it('refuses a contradictory-relation plan when the winning candidate is an integration edge', async () => {
+		const payload = { note: 'A.md', target: 'B.md', keys: ['down', 'up'] };
+		const { deps } = conflictHarness(
+			{ 'A.md': '---\ndown: "[[B]]"\nup: "[[B]]"\n---\n\n# A\n', 'B.md': '# B\n' },
+			{
+				'A.md': [
+					integrationEdge({ source: 'A.md', target: 'B.md', linktext: '[[B]]', provenanceKey: 'up', confidence: 1 }),
+					edge({ source: 'A.md', target: 'B.md', linktext: '[[B]]', provenanceKey: 'down', confidence: 0.9 }),
+				],
+			},
+		);
+		const ranked = candidatesFor(payload, deps.edges);
+		if (!ranked.ok) throw new Error('expected candidates');
+		const winner = ranked.value.find((entry) => entry.provenanceKey === 'up');
+		const loser = ranked.value.find((entry) => entry.provenanceKey === 'down');
+		if (winner === undefined || loser === undefined) throw new Error('expected both directions');
+
+		const planned = await planConflictResolution(payload, { winner, loser }, deps);
+		expect(planned.ok).toBe(false);
+		if (planned.ok) return;
+		expect(planned.error.kind).toBe('unknown_suggestion');
+	});
+
+	it('refuses a multi-value plan when either side is an integration edge, while frontmatter sides still plan', async () => {
+		const payload = { note: 'A.md', key: 'up', values: ['[[B]]', '[[C]]'] };
+		const files = { 'A.md': '---\nup:\n  - "[[B]]"\n  - "[[C]]"\n---\n\n# A\n' };
+		const integrationStore: Record<string, readonly TypedEdge[]> = {
+			'A.md': [
+				integrationEdge({ source: 'A.md', target: 'B.md', linktext: '[[B]]', provenanceKey: 'up', confidence: 1 }),
+				edge({ source: 'A.md', target: 'C.md', linktext: '[[C]]', provenanceKey: 'up', confidence: 0.9 }),
+			],
+		};
+		const { deps } = conflictHarness(files, integrationStore);
+		const ranked = candidatesFor(payload, deps.edges);
+		if (!ranked.ok) throw new Error('expected candidates');
+		const integration = ranked.value.find((entry) => entry.provenance === 'integration');
+		const authored = ranked.value.find((entry) => entry.provenance !== 'integration');
+		if (integration === undefined || authored === undefined) throw new Error('expected both sides');
+
+		for (const choice of [
+			{ winner: integration, loser: authored },
+			{ winner: authored, loser: integration },
+		]) {
+			const planned = await planConflictResolution(payload, choice, deps);
+			expect(planned.ok).toBe(false);
+			if (planned.ok) return;
+			expect(planned.error.kind).toBe('unknown_suggestion');
+		}
+
+		// Regression: both sides authored keeps the existing rewrite step.
+		const authoredStore: Record<string, readonly TypedEdge[]> = {
+			'A.md': [
+				edge({ source: 'A.md', target: 'B.md', linktext: '[[B]]', provenanceKey: 'up', confidence: 1 }),
+				edge({ source: 'A.md', target: 'C.md', linktext: '[[C]]', provenanceKey: 'up', confidence: 0.9 }),
+			],
+		};
+		const regression = conflictHarness(files, authoredStore);
+		const authoredRanked = candidatesFor(payload, regression.deps.edges);
+		if (!authoredRanked.ok) throw new Error('expected candidates');
+		const first = authoredRanked.value[0];
+		if (first === undefined) throw new Error('expected a winner');
+		const planned = await planConflictResolution(payload, { winner: first }, regression.deps);
+		expect(planned.ok).toBe(true);
+		if (!planned.ok) return;
+		expect(planned.value.steps.map((step) => step.kind)).toEqual(['frontmatter-value-rewrite']);
+	});
+
+	it('lists an integration edge under its canonical key and never under an unmapped raw label', () => {
+		const canonical = integrationEdge({
+			source: 'A.md',
+			target: 'B.md',
+			linktext: '[[B]]',
+			provenanceKey: 'up',
+			confidence: 0.7,
+		});
+		const rawLabel = integrationEdge({
+			source: 'A.md',
+			target: 'C.md',
+			linktext: '[[C]]',
+			provenanceKey: 'custom-direction',
+			confidence: 0.7,
+		});
+		const { edges } = providerOf({ 'A.md': [canonical, rawLabel] });
+
+		const listed = candidatesFor({ note: 'A.md', key: 'up', values: ['[[B]]'] }, edges);
+		if (!listed.ok) throw new Error('expected candidates');
+		expect(listed.value[0]).toMatchObject({ provenance: 'integration', provenanceKey: 'up' });
+
+		for (const key of ['up', 'parent', 'down', 'child']) {
+			const result = candidatesFor({ note: 'A.md', key, values: ['[[C]]'] }, edges);
+			if (!result.ok) throw new Error('expected candidates');
+			const candidate = result.value[0];
+			if (candidate === undefined) throw new Error('expected a candidate');
+			expect(candidate.provenance).toBe('frontmatter');
+			expect(candidate.provenanceKey).toBeUndefined();
+			expect(candidate.explanation).toContain('no typed edge');
+		}
+	});
+});
+
 
