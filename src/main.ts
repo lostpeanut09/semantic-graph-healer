@@ -556,11 +556,14 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 		// Only the eager view module is imported here - the three.js payload stays
 		// behind its dynamic import.
 		this.registerView(VIEW3D_VIEW_TYPE, (leaf) => {
+			// One source per view: the composite when it exists (the same port the
+			// worker and detection consume), the native port otherwise.
+			const graphSource = this.integrationSource ?? this.metadataSource;
 			return new View3d(leaf, {
 				loadGraphData: () =>
 					loadGraphData({
 						files: () => this.app.vault.getMarkdownFiles().map((file) => file.path),
-						edgesForPath: (path) => this.metadataSource.edgesForPath(path),
+						edgesForPath: (path) => graphSource.edgesForPath(path),
 					}),
 				getMetrics: () => this.detectionService?.getLastReport()?.metrics ?? null,
 				focusPath: () => this.pending3dFocus,

@@ -300,6 +300,23 @@ describe('open 3D command', () => {
 		expect(failingNotify.mock.calls[0]?.[0]).toContain('3D view failed');
 	});
 
+	it('feeds the 3D view through the composite source once it exists', async () => {
+		const app = App.createConfigured__({ files: { 'notes/a.md': '# A' } });
+		const plugin = new SemanticGraphHealerPlugin(app, createManifest());
+		const registerSpy = vi.spyOn(plugin, 'registerView');
+		await plugin.onload();
+		app.workspace.setLayoutReady__();
+		const composite = plugin.integrationSource;
+		expect(composite).not.toBeNull();
+		if (composite === null) return;
+		const factory = registerSpy.mock.calls.find(([type]) => type === VIEW3D_VIEW_TYPE)?.[1];
+		const probe = (factory as (leaf: WorkspaceLeaf) => View3d)(new MockLeaf(app));
+		const deps = (probe as unknown as { deps: { loadGraphData: () => Promise<unknown> } }).deps;
+		const edgesSpy = vi.spyOn(composite, 'edgesForPath');
+		await deps.loadGraphData();
+		expect(edgesSpy).toHaveBeenCalledWith('notes/a.md');
+	});
+
 	it('registers the 3D view and reuses its single leaf across command calls', async () => {
 		const app = App.createConfigured__({ files: {} });
 		const plugin = new SemanticGraphHealerPlugin(app, createManifest());
