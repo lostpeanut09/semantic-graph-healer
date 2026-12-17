@@ -20,7 +20,7 @@ describe('withBuildLock', () => {
 			active += 1;
 			expect(active, 'two critical sections held the lock at once').toBe(1);
 			events.push(`${name}:start`);
-			await new Promise((resolve) => setTimeout(resolve, holdMs));
+			await new Promise((resolve) => window.setTimeout(resolve, holdMs));
 			events.push(`${name}:end`);
 			active -= 1;
 		};

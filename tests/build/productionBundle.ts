@@ -46,7 +46,7 @@ const ACQUIRE_DEADLINE_MS = 5 * 60_000;
 const POLL_MS = 100;
 
 function sleep(ms: number): Promise<void> {
-	return new Promise((resolve) => setTimeout(resolve, ms));
+	return new Promise((resolve) => window.setTimeout(resolve, ms));
 }
 
 function holderMayBeDead(): boolean {

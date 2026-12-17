@@ -14,10 +14,10 @@ function workflow(): string {
 /** The YAML block of one job, sliced out by its two-space `name:` header. */
 function jobBlock(name: string): string {
 	const content = workflow();
-	const start = content.search(new RegExp(`^  ${name}:`, 'm'));
+	const start = content.search(new RegExp(`^ {2}${name}:`, 'm'));
 	expect(start, `job ${name} is missing from release.yml`).toBeGreaterThanOrEqual(0);
 	const rest = content.slice(start + 1);
-	const next = rest.search(/^  [a-z][a-z-]*:\s*$/m);
+	const next = rest.search(/^ {2}[a-z][a-z-]*:\s*$/m);
 	return next === -1 ? rest : rest.slice(0, next);
 }
 
