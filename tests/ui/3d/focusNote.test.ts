@@ -317,6 +317,41 @@ describe('open 3D command', () => {
 		expect(edgesSpy).toHaveBeenCalledWith('notes/a.md');
 	});
 
+	it('resolves the metadata source at use time: an early leaf reads the composite once it exists', async () => {
+		const app = App.createConfigured__({ files: { 'notes/a.md': '# A' } });
+		const plugin = new SemanticGraphHealerPlugin(app, createManifest());
+		const registerSpy = vi.spyOn(plugin, 'registerView');
+		await plugin.onload();
+
+		// The leaf (and its captured deps) is created while only the native port exists.
+		const factory = registerSpy.mock.calls.find(([type]) => type === VIEW3D_VIEW_TYPE)?.[1];
+		const probe = (factory as (leaf: WorkspaceLeaf) => View3d)(new MockLeaf(app));
+		const deps = (probe as unknown as { deps: { loadGraphData: () => Promise<unknown> } }).deps;
+
+		app.workspace.setLayoutReady__();
+		const composite = plugin.integrationSource;
+		expect(composite).not.toBeNull();
+		if (composite === null) return;
+		const edgesSpy = vi.spyOn(composite, 'edgesForPath');
+		await deps.loadGraphData();
+		expect(edgesSpy).toHaveBeenCalledWith('notes/a.md');
+	});
+
+	it('keeps the native metadata source for an early leaf when no composite exists', async () => {
+		const app = App.createConfigured__({ files: { 'notes/a.md': '# A' } });
+		const plugin = new SemanticGraphHealerPlugin(app, createManifest());
+		const registerSpy = vi.spyOn(plugin, 'registerView');
+		await plugin.onload();
+
+		const factory = registerSpy.mock.calls.find(([type]) => type === VIEW3D_VIEW_TYPE)?.[1];
+		const probe = (factory as (leaf: WorkspaceLeaf) => View3d)(new MockLeaf(app));
+		const deps = (probe as unknown as { deps: { loadGraphData: () => Promise<unknown> } }).deps;
+
+		const nativeSpy = vi.spyOn(plugin.metadataSource, 'edgesForPath');
+		await deps.loadGraphData();
+		expect(nativeSpy).toHaveBeenCalledWith('notes/a.md');
+	});
+
 	it('registers the 3D view and reuses its single leaf across command calls', async () => {
 		const app = App.createConfigured__({ files: {} });
 		const plugin = new SemanticGraphHealerPlugin(app, createManifest());
