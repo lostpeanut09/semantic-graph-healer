@@ -42,11 +42,15 @@ function inspectReleaseCheck(script: string | undefined): { ok: boolean; problem
 		if (script.indexOf(leg, first + leg.length) !== -1) problems.push(`duplicated leg: ${leg}`);
 	}
 	for (let i = 1; i < positions.length; i++) {
-		if (positions[i - 1] === -1 || positions[i] === -1) continue;
-		if (positions[i] < positions[i - 1]) {
+		const previous = positions[i - 1];
+		const current = positions[i];
+		if (previous === undefined || current === undefined || previous === -1 || current === -1) {
+			continue;
+		}
+		if (current < previous) {
 			problems.push(`out of order: ${LEGS[i]} must come after ${LEGS[i - 1]}`);
 		}
-		const separator = script.slice(positions[i - 1] + LEGS[i - 1].length, positions[i]).trim();
+		const separator = script.slice(previous + (LEGS[i - 1] ?? '').length, current).trim();
 		if (separator !== '&&') {
 			problems.push(`${LEGS[i - 1]} and ${LEGS[i]} are not joined by &&`);
 		}

@@ -122,8 +122,11 @@ describe('version-bump CLI', () => {
 	it('exits 1 with a named error when npm_package_version is absent and touches no file', () => {
 		const manifestBefore = readFileSync(join(REPO_ROOT, 'manifest.json'), 'utf8');
 		const versionsBefore = readFileSync(join(REPO_ROOT, 'versions.json'), 'utf8');
-		const env = { ...process.env };
-		delete env.npm_package_version;
+		const env = Object.fromEntries(
+			Object.entries(process.env).filter(
+				([key]) => key.toLowerCase() !== 'npm_package_version',
+			),
+		);
 		const result = spawnSync(process.execPath, [SCRIPT], {
 			cwd: tmpdir(),
 			env,
