@@ -150,16 +150,21 @@ export interface HealthReport {
 	readonly densityBand: string;
 }
 
-/** One note's topological metric record; the Phase 6 fields are reserved and absent. */
+/**
+ * One note's topological metric record. Degree and community are
+ * detection-owned; pageRank/betweenness are analysis-owned - the analysis pass
+ * computes them and surfaces them through AnalysisReport, so a detection
+ * report always leaves them absent.
+ */
 export interface TopologicalMetricRecord {
 	readonly path: string;
 	readonly inDegree: number;
 	readonly outDegree: number;
 	readonly degree: number;
 	readonly community: number | null;
-	/** Reserved: Phase 6 (ANL-01) fills it; never assigned this phase. */
+	/** Analysis-owned (ANL-01): filled by the analysis pass, surfaced through AnalysisReport. */
 	readonly pageRank?: number;
-	/** Reserved: Phase 6 (ANL-02) fills it; never assigned this phase. */
+	/** Analysis-owned (ANL-02): filled by the analysis pass, surfaced through AnalysisReport. */
 	readonly betweenness?: number;
 }
 

@@ -1,7 +1,8 @@
 /**
  * Topological metric records (ANL-10) and the report-level summary derived
- * from them. The two Phase 6 fields are reserved by the type and never
- * assigned here.
+ * from them. The pageRank/betweenness fields are analysis-owned: the analysis
+ * pass fills them and surfaces them through AnalysisReport. This module only
+ * copies values a kernel supplied - it never computes them.
  */
 import type { GraphStats } from '../../ports/graphEngine';
 import type { GraphView } from './graphView';

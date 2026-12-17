@@ -136,12 +136,19 @@
 		activeTab = 'reasoning';
 	}
 
-	// Truncation derivation: the dashboard event carries no transport flag, so
-	// completeness is stated from the counts themselves - the metric list is
-	// truncated exactly when it is shorter than the graph's note count.
-	const analysisMetrics = $derived(store.report?.metrics ?? []);
-	const analysisTotalNotes = $derived(store.report?.graph.nodes ?? 0);
-	const analysisTruncated = $derived(analysisMetrics.length < analysisTotalNotes);
+	// One analysis source for the table: the analysis report once the analysis
+	// pass has run, else the detection report as the pre-analysis fallback.
+	// Metrics, note count and completeness all come from that single source.
+	const analysisSource = $derived(store.analysisReport);
+	const analysisMetrics = $derived(analysisSource?.metrics ?? store.report?.metrics ?? []);
+	const analysisTotalNotes = $derived(analysisSource?.summary.notes ?? store.report?.graph.nodes ?? 0);
+	// The analysis report states its own completeness - the UI never re-derives
+	// it from counts, which would overclaim when a list is short for other reasons.
+	const analysisTruncated = $derived(
+		analysisSource === null
+			? analysisMetrics.length < analysisTotalNotes
+			: analysisSource.truncated.metrics === true,
+	);
 	// MOC suggestions ride the analysis report; the section is outside the
 	// findings list, so its rows never join the roving-tabindex registry.
 	const mocSuggestions = $derived(store.mocSuggestions);
@@ -644,6 +651,12 @@
 		</div>
 	{:else if activeTab === 'analysis'}
 		<div role="tabpanel" id="sgh-panel-analysis" aria-labelledby="sgh-tab-analysis">
+			{#if analysisSource}
+				<p class="sgh-analysis-methods">
+					PageRank: {analysisSource.summary.pageRankMethod} · Betweenness: {analysisSource
+						.summary.betweennessMethod} · Authorities: {analysisSource.summary.authorityCount}
+				</p>
+			{/if}
 			<AnalysisTable
 				metrics={analysisMetrics}
 				truncatedMetrics={analysisTruncated}
