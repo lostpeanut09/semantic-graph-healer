@@ -303,6 +303,19 @@ describe('dashboard MOC section', () => {
 		expect(harness.onCreateMoc).toHaveBeenCalledWith(second);
 	});
 
+	it('gives each Create MOC button a suggestion-specific accessible name', () => {
+		const first = makeMoc({ community: 1, suggestedTitle: 'MOC - Alpha' });
+		const second = makeMoc({ community: 2, suggestedTitle: 'MOC - Beta' });
+		const harness = createHarness();
+		harness.dispatchAnalysis(makeAnalysisReport([first, second]));
+
+		const labels = Array.from(
+			harness.container.querySelectorAll('.sgh-dashboard-moc-create'),
+		).map((button) => button.getAttribute('aria-label'));
+		// A screen-reader user hears which suggestion each repeated button acts on.
+		expect(labels).toEqual(['Create MOC for MOC - Alpha', 'Create MOC for MOC - Beta']);
+	});
+
 	it('renders MOC rows read-only when no onCreateMoc callback is injected', () => {
 		const harness = createHarness(null, false);
 		harness.dispatchAnalysis(makeAnalysisReport([makeMoc()]));

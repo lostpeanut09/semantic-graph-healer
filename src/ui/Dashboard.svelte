@@ -616,6 +616,7 @@
 								<button
 									type="button"
 									class="sgh-dashboard-moc-create"
+									aria-label={`Create MOC for ${moc.suggestedTitle}`}
 									onclick={() => onCreateMoc?.(moc)}>Create MOC</button
 								>
 							{/if}
