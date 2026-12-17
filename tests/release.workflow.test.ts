@@ -11,6 +11,16 @@ function workflow(): string {
 	return readFileSync(file, 'utf8');
 }
 
+/** The YAML block of one job, sliced out by its two-space `name:` header. */
+function jobBlock(name: string): string {
+	const content = workflow();
+	const start = content.search(new RegExp(`^  ${name}:`, 'm'));
+	expect(start, `job ${name} is missing from release.yml`).toBeGreaterThanOrEqual(0);
+	const rest = content.slice(start + 1);
+	const next = rest.search(/^  [a-z][a-z-]*:\s*$/m);
+	return next === -1 ? rest : rest.slice(0, next);
+}
+
 describe('release workflow (release.yml)', () => {
 	it('.github/workflows/release.yml exists', () => {
 		expect(existsSync(file)).toBe(true);
@@ -19,7 +29,8 @@ describe('release workflow (release.yml)', () => {
 	it('triggers on a tag push, not a release event', () => {
 		const c = workflow();
 		expect(c).toMatch(/on:\s*\n(\s+\w+:\s*\n)*\s+push:\s*\n\s+tags:/);
-		expect(c).not.toMatch(/^\s*release:/m);
+		const trigger = c.slice(0, c.indexOf('jobs:'));
+		expect(trigger).not.toMatch(/^\s*release:/m);
 	});
 
 	it('declares least-privilege job permissions', () => {
@@ -28,6 +39,35 @@ describe('release workflow (release.yml)', () => {
 		expect(c).toMatch(/contents:\s*write/);
 		expect(c).toMatch(/id-token:\s*write/);
 		expect(c).toMatch(/attestations:\s*write/);
+	});
+
+	it('runs dependency installs and the build in a read-only job without persisted credentials', () => {
+		const build = jobBlock('build');
+		expect(build).toContain('npm ci');
+		expect(build).toContain('esbuild.config.mjs production');
+		expect(build).toMatch(/contents:\s*read/);
+		expect(build).not.toMatch(/contents:\s*write/);
+		expect(build).not.toMatch(/id-token:\s*write/);
+		expect(build).not.toMatch(/attestations:\s*write/);
+		expect(build).toMatch(/persist-credentials:\s*false/);
+	});
+
+	it('keeps the write and attestation tokens in a release job that runs no dependency installs', () => {
+		const release = jobBlock('release');
+		expect(release).toMatch(/needs:\s*build/);
+		expect(release).toMatch(/contents:\s*write/);
+		expect(release).toMatch(/id-token:\s*write/);
+		expect(release).toMatch(/attestations:\s*write/);
+		expect(release).not.toContain('npm ci');
+		expect(release).not.toContain('esbuild.config.mjs production');
+		expect(release).toContain('actions/download-artifact@');
+		expect(release).toContain('actions/attest@v4');
+	});
+
+	it('hands the built release assets from the build job to the release job as an artifact', () => {
+		const c = workflow();
+		expect(c).toContain('actions/upload-artifact@');
+		expect(c).toMatch(/name:\s*release-assets/);
 	});
 
 	it('checks out, sets up Node 24 with npm cache, and installs from the lockfile', () => {
