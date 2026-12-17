@@ -46,7 +46,14 @@ import { collectGhosts, placeGhosts } from './ghosts';
 import { recordLazyEntryEvaluation } from './lazyState';
 import { createLayoutState, runLayout, type LayoutOptions } from './layout3d';
 import { renderLabels, type LabelEntry } from './labels';
-import { aggregateByCommunity, planLod, sampleEdges, type LodTier } from './lod';
+import {
+	aggregateBucketKey,
+	aggregateByCommunity,
+	planLod,
+	sampleEdges,
+	type AggregateEdge,
+	type LodTier,
+} from './lod';
 import {
 	attachOrbit,
 	cameraPosition,
@@ -363,10 +370,49 @@ async function mountView3d(
 			for (const node of aggregateNodes) {
 				if (node.position !== undefined) aggregatePositions.set(node.path, node.position);
 			}
-			nodeBuffers = buildNodeInstances(aggregateNodes, ranks, constants.geometry);
+			// Ghosts survive the aggregated tier as their own capped nodes; their
+			// unresolved links start at the source community's centroid.
+			const ghostNodes: VisualNode[] = [];
+			for (const ghost of ghosts) {
+				const position = ghostPositions.get(ghost.linktext);
+				if (position === undefined) continue;
+				ghostNodes.push({
+					path: ghost.linktext,
+					position,
+					degree: 0,
+					community: null,
+					ghost: true,
+				});
+			}
+			const aggregateEdgeMap = new Map<string, AggregateEdge>();
+			for (const edge of aggregates.edges) {
+				aggregateEdgeMap.set(`${edge.source}\u0000${edge.target}`, edge);
+			}
+			for (const edge of allEdges) {
+				if (edge.target !== null || !ghostPositions.has(edge.linktext)) continue;
+				const source = aggregateBucketKey(communityOf.get(edge.source) ?? null);
+				if (!aggregatePositions.has(source)) continue;
+				const key = `${source}\u0000${edge.linktext}`;
+				const existing = aggregateEdgeMap.get(key);
+				aggregateEdgeMap.set(
+					key,
+					existing
+						? { source, target: edge.linktext, weight: existing.weight + 1 }
+						: { source, target: edge.linktext, weight: 1 },
+				);
+			}
+			const aggregateEdgePositionOf = (
+				key: string,
+			): readonly [number, number, number] | undefined =>
+				aggregatePositions.get(key) ?? ghostPositions.get(key);
+			nodeBuffers = buildNodeInstances(
+				[...aggregateNodes, ...ghostNodes],
+				ranks,
+				constants.geometry,
+			);
 			edgeBuffers = buildAggregateEdgeSegments(
-				aggregates.edges,
-				(key) => aggregatePositions.get(key),
+				[...aggregateEdgeMap.values()].slice(0, plan.edgeLimit),
+				aggregateEdgePositionOf,
 				constants.palette.neutralTail,
 			);
 		} else {

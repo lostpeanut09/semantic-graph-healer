@@ -611,6 +611,46 @@ describe('LOD consumption', () => {
 		}
 	});
 
+	it('renders capped ghost nodes and their links in the aggregated tier', async () => {
+		const constants = withLod({
+			fullMaxNodes: 2,
+			reducedMaxNodes: 3,
+			hysteresisRatio: 0,
+		});
+		const metrics = [
+			metric('a.md', 1),
+			metric('b.md', 1),
+			metric('c.md', 2),
+			metric('d.md', 2),
+		];
+		const harness = createHarness({
+			constants,
+			metrics,
+			files: ['a.md', 'b.md', 'c.md', 'd.md'],
+			edges: {
+				'a.md': [
+					edge('a.md', 'c.md'),
+					edge('a.md', null, { linktext: 'Missing', resolved: false }),
+				],
+			},
+		});
+
+		await harness.view.onOpen();
+
+		const scene = harness.renderers[0]!.renders[0]!.scene;
+		const nodes = findBySceneName(scene, 'nodes') as InstancedMesh;
+		// Two community buckets plus the ghost node.
+		expect(nodes.count).toBe(3);
+		const colors = nodes.instanceColor!.array;
+		const ghost = THREE_D_CONSTANTS.palette.ghost;
+		expect(`${colors[6]!},${colors[7]!},${colors[8]!}`).toBe(
+			`${Math.fround(ghost.r)},${Math.fround(ghost.g)},${Math.fround(ghost.b)}`,
+		);
+		const edges = findBySceneName(scene, 'edges') as LineSegments;
+		// The inter-community edge and the unresolved-link edge both draw.
+		expect(edges.geometry.getAttribute('position').array.length).toBe(12);
+	});
+
 	it('samples edges to the plan limit by priority in the reduced tier', async () => {
 		const constants = withLod({
 			fullMaxNodes: 4,

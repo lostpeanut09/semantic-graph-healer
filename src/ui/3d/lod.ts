@@ -191,7 +191,7 @@ export interface AggregateEdge {
 const UNASSIGNED_KEY = 'unassigned';
 
 /** Stable bucket key: a community id, or one shared bucket for null/unknown members. */
-function communityKey(community: number | null): string {
+export function aggregateBucketKey(community: number | null): string {
 	return community === null ? UNASSIGNED_KEY : `community:${community}`;
 }
 
@@ -216,7 +216,7 @@ export function aggregateByCommunity(
 	const members = new Map<string, AggregateNode>();
 	for (const path of nodes) {
 		const community = communityByPath.get(path) ?? null;
-		const key = communityKey(community);
+		const key = aggregateBucketKey(community);
 		const existing = members.get(key);
 		members.set(
 			key,
@@ -235,9 +235,11 @@ export function aggregateByCommunity(
 
 	const weights = new Map<string, AggregateEdge>();
 	for (const edge of edges) {
-		const source = communityKey(communityByPath.get(edge.source) ?? null);
+		const source = aggregateBucketKey(communityByPath.get(edge.source) ?? null);
 		const target =
-			edge.target === null ? null : communityKey(communityByPath.get(edge.target) ?? null);
+			edge.target === null
+				? null
+				: aggregateBucketKey(communityByPath.get(edge.target) ?? null);
 		// A dangling endpoint has no bucket, and an intra-bucket edge draws nothing.
 		if (target === null || source === target) continue;
 		if (!keptKeys.has(source) || !keptKeys.has(target)) continue;
