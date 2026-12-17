@@ -200,6 +200,17 @@ export class CapabilityMatrix {
 		return this.smartSimilarity;
 	}
 
+	/** RED stub: final signature; the Datacore deep probe lands in the GREEN commit. */
+	hasDatacoreEnrichment(): boolean {
+		return false;
+	}
+
+	/** RED stub: final signature; the guarded surface accessor lands in the GREEN commit. */
+	pluginFor(id: string): unknown {
+		void id;
+		return undefined;
+	}
+
 	isMissing(id: string): boolean {
 		return this.stateOf(id) === 'missing';
 	}

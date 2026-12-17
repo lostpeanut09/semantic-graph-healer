@@ -32,6 +32,22 @@ const installed = (id: string, extra: Record<string, unknown> = {}) => ({
 	...extra,
 });
 
+/** The exact Datacore 0.1.29 api surface the deep probe requires: callable tryQuery + page. */
+const datacoreApi = (overrides: Record<string, unknown> = {}) => ({
+	tryQuery: (query: string) => {
+		void query;
+		return Promise.resolve({ successful: true, value: [] });
+	},
+	page: (path: string) => ({ $path: path }),
+	...overrides,
+});
+
+/** A Datacore plugin-shaped fixture on the pinned 0.1 line (version overridable for probes). */
+const datacoreReady = (version = '0.1.29', api: unknown = datacoreApi()) => ({
+	manifest: { id: 'datacore', name: 'Datacore', version },
+	api,
+});
+
 type NoticeHook = { constructor__(message: DocumentFragment | string, duration?: number): void };
 const noticeSpy = () => vi.spyOn(Notice.prototype as unknown as NoticeHook, 'constructor__');
 
@@ -59,9 +75,9 @@ describe('CapabilityMatrix', () => {
 			expect(matrix.isMissing('datacore')).toBe(false);
 		});
 
-		it('resolves api-ready when the plugin exposes an api', () => {
+		it('resolves api-ready when the plugin exposes the exact Datacore api', () => {
 			const app = createConfiguredApp();
-			pluginsOf(app).registerPlugin__('datacore', installed('datacore', { api: {} }));
+			pluginsOf(app).registerPlugin__('datacore', datacoreReady());
 			const matrix = new CapabilityMatrix(app);
 			matrix.evaluate();
 
@@ -100,7 +116,7 @@ describe('CapabilityMatrix', () => {
 		it('does not show a Notice when the dependency is present', () => {
 			const spy = noticeSpy();
 			const app = createConfiguredApp();
-			pluginsOf(app).registerPlugin__('datacore', installed('datacore', { api: {} }));
+			pluginsOf(app).registerPlugin__('datacore', datacoreReady());
 			const matrix = new CapabilityMatrix(app);
 			matrix.evaluate();
 
@@ -156,7 +172,7 @@ describe('CapabilityMatrix', () => {
 
 		it('counts only api-ready dependencies and drops their label', () => {
 			const app = createConfiguredApp();
-			pluginsOf(app).registerPlugin__('datacore', installed('datacore', { api: {} }));
+			pluginsOf(app).registerPlugin__('datacore', datacoreReady());
 			const matrix = new CapabilityMatrix(app);
 			matrix.evaluate();
 
@@ -168,8 +184,12 @@ describe('CapabilityMatrix', () => {
 		it('reports all ready without any install label', () => {
 			const app = createConfiguredApp();
 			for (const id of CAPABILITY_CANDIDATES) {
-				// Smart Connections is ready only through its deep surface probe,
-				// so its all-ready fixture carries the reachable similarity surface.
+				// Datacore and Smart Connections are ready only through their deep
+				// surface probes, so their all-ready fixtures carry the exact shapes.
+				if (id === 'datacore') {
+					pluginsOf(app).registerPlugin__('datacore', datacoreReady());
+					continue;
+				}
 				const extra =
 					id === 'smart-connections'
 						? { api: {}, env: { smart_sources: { embeddings: { top_k: async () => [] } } } }
@@ -203,6 +223,116 @@ describe('CapabilityMatrix', () => {
 			const edges = source.edgesForPath('notes/alpha.md');
 			expect(edges.ok).toBe(true);
 			if (edges.ok) expect(edges.value.length).toBeGreaterThan(0);
+		});
+	});
+
+	describe('datacore deep probe', () => {
+		it('is api-ready only for a 0.1-line manifest with callable tryQuery and page', () => {
+			const app = createConfiguredApp();
+			pluginsOf(app).registerPlugin__('datacore', datacoreReady());
+			const matrix = new CapabilityMatrix(app);
+
+			expect(matrix.hasDatacoreEnrichment()).toBe(false);
+			matrix.evaluate();
+
+			expect(matrix.stateOf('datacore')).toBe('api-ready');
+			expect(matrix.hasDatacoreEnrichment()).toBe(true);
+		});
+
+		it('never flips to api-ready for a wrong version line, empty api or missing methods', () => {
+			const variants: Array<[string, unknown]> = [
+				['0.2.0', datacoreApi()],
+				['1.0.0', datacoreApi()],
+				['0.1.29', {}],
+				['0.1.29', { tryQuery: async () => ({ successful: true, value: [] }) }],
+				['0.1.29', { page: () => ({}) }],
+			];
+			for (const [version, api] of variants) {
+				const app = createConfiguredApp();
+				pluginsOf(app).registerPlugin__('datacore', datacoreReady(version, api));
+				const matrix = new CapabilityMatrix(app);
+
+				expect(() => matrix.evaluate()).not.toThrow();
+				expect(matrix.stateOf('datacore')).toBe('enabled');
+				expect(matrix.hasDatacoreEnrichment()).toBe(false);
+			}
+		});
+
+		it('keeps absent, manifest-only and api-less Datacore in their lower states', () => {
+			const absent = new CapabilityMatrix(createConfiguredApp());
+			absent.evaluate();
+			expect(absent.stateOf('datacore')).toBe('missing');
+			expect(absent.hasDatacoreEnrichment()).toBe(false);
+
+			const manifestOnlyApp = createConfiguredApp();
+			pluginsOf(manifestOnlyApp).manifests['datacore'] = {
+				id: 'datacore',
+				name: 'Datacore',
+				version: '0.1.29',
+			};
+			const manifestOnly = new CapabilityMatrix(manifestOnlyApp);
+			manifestOnly.evaluate();
+			expect(manifestOnly.stateOf('datacore')).toBe('installed');
+
+			const apiLessApp = createConfiguredApp();
+			pluginsOf(apiLessApp).registerPlugin__('datacore', installed('datacore'));
+			const apiLess = new CapabilityMatrix(apiLessApp);
+			apiLess.evaluate();
+			expect(apiLess.stateOf('datacore')).toBe('enabled');
+		});
+
+		it('treats hostile getters on the plugin and api as unavailable without throwing', () => {
+			const hostileApi: Record<string, unknown> = {};
+			for (const key of ['tryQuery', 'page']) {
+				Object.defineProperty(hostileApi, key, {
+					enumerable: true,
+					configurable: true,
+					get(): never {
+						throw new Error(`hostile api getter: ${key}`);
+					},
+				});
+			}
+			const hostilePlugin: Record<string, unknown> = {
+				manifest: { id: 'datacore', name: 'Datacore', version: '0.1.29' },
+			};
+			Object.defineProperty(hostilePlugin, 'api', {
+				enumerable: true,
+				configurable: true,
+				get(): never {
+					throw new Error('hostile plugin getter: api');
+				},
+			});
+			const cases: unknown[] = [hostilePlugin, datacoreReady('0.1.29', hostileApi)];
+			for (const plugin of cases) {
+				const app = createConfiguredApp();
+				pluginsOf(app).registerPlugin__('datacore', plugin);
+				const matrix = new CapabilityMatrix(app);
+
+				expect(() => matrix.evaluate()).not.toThrow();
+				expect(matrix.stateOf('datacore')).toBe('enabled');
+				expect(matrix.hasDatacoreEnrichment()).toBe(false);
+			}
+		});
+
+		it('exposes pluginFor as a guarded surface accessor', () => {
+			const app = createConfiguredApp();
+			const matrix = new CapabilityMatrix(app);
+			expect(matrix.pluginFor('datacore')).toBeUndefined();
+
+			const plugin = datacoreReady();
+			pluginsOf(app).registerPlugin__('datacore', plugin);
+			expect(matrix.pluginFor('datacore')).toBe(plugin);
+			expect(matrix.pluginFor('excalibrain')).toBeUndefined();
+
+			const hostilePlugins = pluginsOf(app) as unknown as { plugins: Record<string, unknown> };
+			Object.defineProperty(hostilePlugins, 'plugins', {
+				configurable: true,
+				get(): never {
+					throw new Error('hostile plugins registry');
+				},
+			});
+			expect(() => matrix.pluginFor('datacore')).not.toThrow();
+			expect(matrix.pluginFor('datacore')).toBeUndefined();
 		});
 	});
 

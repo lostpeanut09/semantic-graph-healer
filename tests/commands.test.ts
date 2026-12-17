@@ -68,7 +68,16 @@ describe('buildCommands', () => {
 
 		it('counts an api-ready dependency and drops its missing label', () => {
 			const app = createConfiguredApp();
-			pluginsOf(app).registerPlugin__('datacore', installed('datacore', { api: {} }));
+			pluginsOf(app).registerPlugin__('datacore', {
+				manifest: { id: 'datacore', name: 'Datacore', version: '0.1.29' },
+				api: {
+					tryQuery: (query: string) => {
+						void query;
+						return Promise.resolve({ successful: true, value: [] });
+					},
+					page: (path: string) => ({ $path: path }),
+				},
+			});
 			const matrix = new CapabilityMatrix(app);
 			matrix.evaluate();
 			const notify = vi.fn();
