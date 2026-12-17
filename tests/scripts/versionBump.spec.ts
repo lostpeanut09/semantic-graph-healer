@@ -152,4 +152,22 @@ describe('version-bump CLI', () => {
 		expect(readFileSync(join(REPO_ROOT, 'manifest.json'), 'utf8')).toBe(manifestBefore);
 		expect(readFileSync(join(REPO_ROOT, 'versions.json'), 'utf8')).toBe(versionsBefore);
 	});
+
+	it('writes manifest.json and versions.json through the CLI success path', () => {
+		const root = fixture();
+		const inherited = Object.fromEntries(
+			Object.entries(process.env).filter(
+				([key]) => !/^(npm_package_version|version_bump_root)$/i.test(key),
+			),
+		);
+		const result = spawnSync(process.execPath, [SCRIPT], {
+			cwd: tmpdir(),
+			env: { ...inherited, npm_package_version: '1.0.1', VERSION_BUMP_ROOT: root },
+			encoding: 'utf8',
+		});
+		expect(result.status, result.stderr).toBe(0);
+		expect(result.stdout).toMatch(/version-bump:/);
+		expect(read(root, 'manifest.json')).toMatchObject({ version: '1.0.1' });
+		expect(read(root, 'versions.json')).toEqual({ '1.0.0': FLOOR, '1.0.1': FLOOR });
+	});
 });

@@ -125,7 +125,10 @@ if (isCli) {
 		if (targetVersion === undefined || targetVersion === '') {
 			throw new VersionBumpError('npm_package_version is not set; run this through `npm version`');
 		}
-		const { changed, version } = bumpVersion({ targetVersion });
+		// VERSION_BUMP_ROOT is a test seam: the CLI guard is exercised against a
+		// fixture tree instead of the real repository. Production never sets it.
+		const root = process.env.VERSION_BUMP_ROOT || REPO_ROOT;
+		const { changed, version } = bumpVersion({ root, targetVersion });
 		console.log(
 			changed
 				? `version-bump: manifest.json and versions.json -> ${version}`
