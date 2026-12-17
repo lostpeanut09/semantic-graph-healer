@@ -10,8 +10,8 @@ import {
 	type EventRef,
 } from 'obsidian';
 import { createAutomationApi, type HealerAutomationApi } from './automation/api';
-import { buildRunAnalysisCommand } from './automation/commands';
-import { writeAutomationJson } from './automation/outputWrite';
+import { buildExportAnalysisJsonCommand, buildRunAnalysisCommand } from './automation/commands';
+import { writeAutomationJson, type OutputWriteResult } from './automation/outputWrite';
 import { createSghUriHandler } from './automation/uri';
 import { MetadataCacheOracle } from './adapters/metadataCacheOracle';
 import { NativeCanvasSource } from './adapters/nativeCanvasSource';
@@ -541,6 +541,12 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 		});
 		this.addCommand(buildOpen3dCommand((path) => this.open3d(path)));
 		this.addCommand(buildRunAnalysisCommand(() => this.automation.runAnalysis()));
+		this.addCommand(
+			buildExportAnalysisJsonCommand(
+				() => this.automation.runAnalysis(),
+				(path, payload) => this.writeAutomationOutput(path, payload),
+			),
+		);
 		// One registered protocol handler for the whole `sgh` namespace; the
 		// operation lives in `op` (Obsidian owns the `action` field).
 		const uriHandler = createSghUriHandler({
@@ -548,19 +554,8 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 			notify: (message) => {
 				new Notice(message);
 			},
-			// Hidden `.sgh/` JSON sink through the DataAdapter seam only - never
-			// vault.create/modify - with the path invariants re-checked after normalizePath.
-			output: (path, payload) =>
-				writeAutomationJson(
-					{
-						exists: (target) => this.app.vault.adapter.exists(target),
-						mkdir: (target) => this.app.vault.adapter.mkdir(target),
-						write: (target, data) => this.app.vault.adapter.write(target, data),
-						normalizePath: (target) => normalizePath(target),
-					},
-					path,
-					payload,
-				),
+			// Hidden `.sgh/` JSON sink through the shared DataAdapter seam.
+			output: (path, payload) => this.writeAutomationOutput(path, payload),
 			// Confirmation-gated write seam: execute always prepare -> summarize ->
 			// modal -> token -> execute once; undo always opens the confirm modal.
 			// Missing services reject inside the guarded closures (typed Notice,
@@ -1478,6 +1473,24 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 		} finally {
 			this.pending3dFocus = undefined;
 		}
+	}
+
+	/**
+	 * The one hidden-root JSON sink both the URI handler and the export command
+	 * share: DataAdapter exists/mkdir/write plus Obsidian's normalizePath - never
+	 * vault.create/modify - with path policy staying in outputWrite.ts.
+	 */
+	private writeAutomationOutput(path: string, payload: unknown): Promise<OutputWriteResult> {
+		return writeAutomationJson(
+			{
+				exists: (target) => this.app.vault.adapter.exists(target),
+				mkdir: (target) => this.app.vault.adapter.mkdir(target),
+				write: (target, data) => this.app.vault.adapter.write(target, data),
+				normalizePath: (target) => normalizePath(target),
+			},
+			path,
+			payload,
+		);
 	}
 
 	/** The modal's preview: per-file before/after line counts and one count per step kind. */
