@@ -184,6 +184,10 @@ function unavailable(detail: string): IntegrationError {
 	return { kind: 'unavailable', adapter: SMART_CONNECTIONS, detail };
 }
 
+function unsupportedLayout(reason: string): IntegrationError {
+	return { kind: 'unsupported_layout', adapter: SMART_CONNECTIONS, reason };
+}
+
 /** Deterministic code-unit string order (locale-independent). */
 function compareStrings(a: string, b: string): number {
 	return a < b ? -1 : a > b ? 1 : 0;
@@ -317,6 +321,20 @@ function resolveSmartSourcesContainers(plugin: unknown): unknown[] {
 	return containers;
 }
 
+/** Bounded finite vector parse: caps the dimension and rejects non-finite components. */
+function parseVector(value: unknown, limits: SmartConnectionsLimits): number[] | undefined {
+	if (!isArrayValue(value)) return undefined;
+	const length = arrayLength(value);
+	if (length === 0 || length > limits.maxVectorDim) return undefined;
+	const out: number[] = [];
+	for (let index = 0; index < length; index += 1) {
+		const component = safeGet(value, String(index));
+		if (typeof component !== 'number' || !Number.isFinite(component)) return undefined;
+		out.push(component);
+	}
+	return out;
+}
+
 /** Bounded finite vector for `path` read structurally from `container.items`. */
 function vectorAt(
 	container: unknown,
@@ -324,17 +342,7 @@ function vectorAt(
 	limits: SmartConnectionsLimits,
 ): number[] | undefined {
 	const item = safeGet(safeGet(container, 'items'), path);
-	const vec = safeGet(item, 'vec');
-	if (!isArrayValue(vec)) return undefined;
-	const length = arrayLength(vec);
-	if (length === 0 || length > limits.maxVectorDim) return undefined;
-	const out: number[] = [];
-	for (let index = 0; index < length; index += 1) {
-		const component = safeGet(vec, String(index));
-		if (typeof component !== 'number' || !Number.isFinite(component)) return undefined;
-		out.push(component);
-	}
-	return out;
+	return parseVector(safeGet(item, 'vec'), limits);
 }
 
 /** Arguments for one surface; undefined when a vector surface has no usable vector. */
@@ -410,6 +418,201 @@ function gateReady(gate: SmartConnectionsGate): boolean {
 	}
 }
 
+// ---------------------------------------------------------------------------
+// Bounded read-only .smart-env inline-vector fallback (T-12-11, T-12-12)
+// ---------------------------------------------------------------------------
+
+/** Files read and bytes consumed so far by one fallback call. */
+interface ReadCaps {
+	filesRead: number;
+	bytesRead: number;
+}
+
+/** Last path segment of a '/'-separated hidden path. */
+function baseName(path: string): string {
+	const segments = path.split('/');
+	return segments[segments.length - 1] ?? path;
+}
+
+/** Bounded copy of a string list from an untrusted listing value. */
+function stringList(value: unknown): string[] {
+	if (!isArrayValue(value)) return [];
+	const length = Math.min(arrayLength(value), 10_000);
+	const out: string[] = [];
+	for (let index = 0; index < length; index += 1) {
+		const entry = safeGet(value, String(index));
+		if (typeof entry === 'string') out.push(entry);
+	}
+	return out;
+}
+
+/**
+ * First valid inline vector in an `embeddings` map: model ids are visited in
+ * code-unit order and the first `{vec: number[]}` that passes the dimension and
+ * finiteness caps wins.
+ */
+function firstVector(
+	embeddings: unknown,
+	limits: SmartConnectionsLimits,
+): number[] | undefined {
+	if (!isReachable(embeddings)) return undefined;
+	let keys: string[];
+	try {
+		keys = Object.keys(embeddings as object).sort(compareStrings);
+	} catch {
+		return undefined;
+	}
+	for (const key of keys) {
+		const vec = parseVector(safeGet(safeGet(embeddings, key), 'vec'), limits);
+		if (vec !== undefined) return vec;
+	}
+	return undefined;
+}
+
+/**
+ * Collects inline vectors from one parsed ajson payload: either one
+ * `{key|path, embeddings}` record or a record map keyed by note path. Only
+ * bounded validated vectors enter the map, and the first vector per note wins.
+ */
+function extractVectors(
+	value: unknown,
+	into: Map<string, number[]>,
+	limits: SmartConnectionsLimits,
+): void {
+	if (!isReachable(value) || isArrayValue(value)) return;
+	const key = safeGet(value, 'key');
+	const path = safeGet(value, 'path');
+	const direct = typeof key === 'string' ? key : typeof path === 'string' ? path : undefined;
+	if (direct !== undefined) {
+		const vec = firstVector(safeGet(value, 'embeddings'), limits);
+		if (vec !== undefined && !into.has(direct)) into.set(direct, vec);
+		return;
+	}
+	let keys: string[];
+	try {
+		keys = Object.keys(value as object);
+	} catch {
+		return;
+	}
+	for (const recordKey of keys) {
+		if (recordKey === 'embeddings' || recordKey === 'key' || recordKey === 'path') continue;
+		const vec = firstVector(safeGet(safeGet(value, recordKey), 'embeddings'), limits);
+		if (vec !== undefined && !into.has(recordKey)) into.set(recordKey, vec);
+	}
+}
+
+/**
+ * Reads a bounded, sorted set of ajson files into the vector map: stops at the
+ * file-count cap, skips files over the per-file cap, stops at the total-byte
+ * budget, and skips any file that fails to parse.
+ */
+async function readAjsonFiles(
+	reader: HiddenVaultReader,
+	paths: readonly string[],
+	into: Map<string, number[]>,
+	limits: SmartConnectionsLimits,
+	caps: ReadCaps,
+): Promise<void> {
+	for (const path of [...paths].sort(compareStrings)) {
+		if (caps.filesRead >= limits.maxFiles) return;
+		const stat = await reader.stat(path);
+		const size = safeGet(stat, 'size');
+		if (typeof size !== 'number' || !Number.isFinite(size) || size < 0) continue;
+		if (size > limits.maxFileBytes) continue;
+		if (caps.bytesRead + size > limits.totalBytes) return;
+		const text = await reader.read(path);
+		caps.filesRead += 1;
+		caps.bytesRead += size;
+		let parsed: unknown;
+		try {
+			parsed = JSON.parse(text) as unknown;
+		} catch {
+			continue;
+		}
+		extractVectors(parsed, into, limits);
+	}
+}
+
+/** Cosine similarity clamped to [0,1] later; mismatched or zero vectors score 0. */
+function cosine(a: readonly number[], b: readonly number[]): number {
+	if (a.length !== b.length || a.length === 0) return 0;
+	let dot = 0;
+	let normA = 0;
+	let normB = 0;
+	for (let index = 0; index < a.length; index += 1) {
+		const av = a[index] ?? 0;
+		const bv = b[index] ?? 0;
+		dot += av * bv;
+		normA += av * av;
+		normB += bv * bv;
+	}
+	const denominator = Math.sqrt(normA) * Math.sqrt(normB);
+	if (denominator === 0 || !Number.isFinite(denominator)) return 0;
+	const value = dot / denominator;
+	return Number.isFinite(value) ? value : 0;
+}
+
+/**
+ * Bounded read-only fallback over the hidden `.smart-env` directory: legacy
+ * inline-vector layouts only. An externalized Smart Environment 4.x layout
+ * (`smart_env.json`, a `smart_sources` folder or `mf_*` files) is a typed
+ * `unsupported_layout` with no binary read attempted; an absent directory,
+ * a missing requested vector or a failing reader is a typed `unavailable`.
+ * Every access is `exists`/`stat`/`list`/`read` - the port has no write method.
+ */
+async function readAjsonFallback(
+	reader: HiddenVaultReader,
+	requestedPath: string,
+	limit: number,
+	limits: SmartConnectionsLimits,
+): Promise<Attempt<readonly SmartSimilarityMatch[]>> {
+	try {
+		const rootExists = await reader.exists(SMART_ENV_DIR);
+		if (!rootExists) return { ok: false, error: unavailable('no .smart-env directory') };
+		const root = await reader.list(SMART_ENV_DIR);
+		const fileNames = stringList(safeGet(root, 'files')).map(baseName);
+		const folderNames = stringList(safeGet(root, 'folders')).map(baseName);
+		const externalized =
+			fileNames.includes('smart_env.json') ||
+			folderNames.includes('smart_sources') ||
+			fileNames.some((name) => name.startsWith('mf_'));
+		if (externalized) {
+			return {
+				ok: false,
+				error: unsupportedLayout('externalized Smart Environment 4.x vector layout'),
+			};
+		}
+		const vectors = new Map<string, number[]>();
+		const caps: ReadCaps = { filesRead: 0, bytesRead: 0 };
+		if (folderNames.includes('multi')) {
+			const multi = await reader.list(`${SMART_ENV_DIR}/multi`);
+			const ajsonFiles = stringList(safeGet(multi, 'files')).filter((file) =>
+				file.endsWith('.ajson'),
+			);
+			await readAjsonFiles(reader, ajsonFiles, vectors, limits, caps);
+		}
+		for (const single of ['smart_sources.ajson', 'smart_sources.json']) {
+			if (!fileNames.includes(single)) continue;
+			await readAjsonFiles(reader, [`${SMART_ENV_DIR}/${single}`], vectors, limits, caps);
+		}
+		const requested = vectors.get(requestedPath);
+		if (requested === undefined) {
+			return { ok: false, error: unavailable('no inline vector for the requested note') };
+		}
+		const matches: SmartSimilarityMatch[] = [];
+		for (const [path, vec] of vectors) {
+			if (path === requestedPath || path.trim() === '') continue;
+			if (vec.length !== requested.length) continue;
+			matches.push({ path, score: clampScore(cosine(requested, vec)) });
+		}
+		matches.sort(compareMatches);
+		return { ok: true, value: matches.slice(0, limit) };
+	} catch (cause) {
+		return { ok: false, error: unavailable(messageOf(cause)) };
+	}
+}
+
+
 class SmartConnectionsSimilarityAdapter implements SmartConnectionsAdapter {
 	readonly name = SMART_CONNECTIONS;
 	private readonly gate: SmartConnectionsGate;
@@ -463,7 +666,15 @@ class SmartConnectionsSimilarityAdapter implements SmartConnectionsAdapter {
 				lastError = envAttempt.error;
 			}
 			if (this.reader !== undefined) {
-				fail(unavailable('Smart Connections hidden-file fallback is unavailable'));
+				const fallback = await readAjsonFallback(
+					this.reader,
+					parsedPath.data,
+					clamped,
+					this.limits,
+				);
+				if (fallback.ok) return fallback.value;
+				lastError = fallback.error;
+				if (fallback.error.kind === 'unsupported_layout') fail(fallback.error);
 			}
 			fail(lastError ?? unavailable('Smart Connections is unavailable'));
 		}, mapAdapterError);

@@ -11,6 +11,7 @@ import {
 	createDeferred,
 	createHiddenVaultReaderFake,
 	createSmartConnectionsFakeEnv,
+	type HiddenVaultReaderFakeOptions,
 } from './fakes';
 
 /**
@@ -580,6 +581,7 @@ describe('Smart Connections .smart-env ajson fallback', () => {
 					key: `notes/note-${index}.md`,
 					embeddings: { model: { vec: [1, index] } },
 				}),
+				size: 6,
 			};
 		}
 		files['.smart-env/multi/oversized.ajson'] = {
@@ -588,6 +590,7 @@ describe('Smart Connections .smart-env ajson fallback', () => {
 		};
 		files['.smart-env/multi/alpha.ajson'] = {
 			content: JSON.stringify({ key: 'notes/alpha.md', embeddings: { model: { vec: [1, 0] } } }),
+			size: 6,
 		};
 		const reader = createHiddenVaultReaderFake({ files });
 
@@ -608,7 +611,7 @@ describe('Smart Connections .smart-env ajson fallback', () => {
 			gate: gateOf(false),
 			reader: byteReader,
 			limits: { totalBytes: 10, maxFiles: 100 },
-		}).findSimilar('notes/alpha.md');
+		}).findSimilar('notes/note-1.md');
 		expect(byteLimited.ok).toBe(false);
 		const readsAfterBytes = byteReader.calls.filter((call) => call.method === 'read');
 		expect(readsAfterBytes).toHaveLength(1);
@@ -616,10 +619,10 @@ describe('Smart Connections .smart-env ajson fallback', () => {
 	});
 
 	it('returns typed unsupported_layout for externalized 4.x layouts without reading binary files', async () => {
-		const layouts = [
+		const layouts: HiddenVaultReaderFakeOptions[] = [
 			{ files: { '.smart-env/smart_env.json': '{}' } },
 			{ files: { '.smart-env/mf_fingerprint.bin': 'binary' } },
-			{ folders: ['.smart-env/smart_sources'] },
+			{ folders: ['.smart-env', '.smart-env/smart_sources'] },
 		];
 		for (const options of layouts) {
 			const reader = createHiddenVaultReaderFake(options);
