@@ -695,6 +695,20 @@ describe('LOD consumption', () => {
 		}
 	});
 
+	it('mounts a hub note with more edge records than a spread call can accept', async () => {
+		const hubEdges = Array.from({ length: 130_000 }, (_, index) =>
+			edge('hub.md', 'leaf.md', { linktext: `leaf-${index}` }),
+		);
+		const harness = createHarness({
+			files: ['hub.md', 'leaf.md'],
+			edges: { 'hub.md': hubEdges },
+		});
+
+		await expect(harness.view.onOpen()).resolves.toBeUndefined();
+		expect(harness.view.contentEl.querySelector('canvas')).not.toBeNull();
+		await harness.view.onClose();
+	});
+
 	it('samples edges to the plan limit by priority in the reduced tier', async () => {
 		const constants = withLod({
 			fullMaxNodes: 4,

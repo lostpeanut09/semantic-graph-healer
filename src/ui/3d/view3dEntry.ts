@@ -350,7 +350,9 @@ async function mountView3d(
 		previousTier = plan.tier;
 
 		const allEdges: TypedEdge[] = [];
-		for (const path of view.sortedNotes) allEdges.push(...view.edgesFrom(path));
+		for (const path of view.sortedNotes) {
+			for (const edge of view.edgesFrom(path)) allEdges.push(edge);
+		}
 
 		// Every plan output is consumed here: `aggregate` switches the whole
 		// visual vocabulary, `nodeLimit`/`edgeLimit` bound both branches.
