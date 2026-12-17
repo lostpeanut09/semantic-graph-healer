@@ -1,11 +1,17 @@
 // Version-sync gate for releases (D-07 / QUA-03).
-// package.json, manifest.json and versions.json must agree, and a release tag
-// must match manifest.json - Obsidian installs read manifest.json, not
-// package.json, so a tag that disagrees would publish mislabeled assets.
-// Usage: node scripts/check-version-sync.mjs [--tag v1.2.3]
+// manifest.json is the single source of version identity: package.json and
+// versions.json must agree with it, the release tag must equal it exactly (no
+// "v" prefix), and README.md must state the same minAppVersion floor. Obsidian
+// installs read manifest.json, not package.json, so any drift would publish
+// mislabeled assets or a fallback claim the app cannot honor.
+// Usage: node scripts/check-version-sync.mjs [--tag 1.2.3]
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+
+const STRICT_SEMVER = /^\d+\.\d+\.\d+$/;
+// The one README claim line in the Requirements block: `minAppVersion`: **1.2.3**
+const README_CLAIM = /`minAppVersion`:\s*\*\*(\d+\.\d+\.\d+)\*\*/;
 
 export class VersionFileError extends Error {
 	constructor(file, reason) {
@@ -38,6 +44,15 @@ function readVersion(root, file) {
 	return version;
 }
 
+// Returns { claim } when README.md states a floor, else { problem } naming the file.
+function readReadmeClaim(root) {
+	const path = join(root, 'README.md');
+	if (!existsSync(path)) return { problem: 'README.md: file is missing' };
+	const match = README_CLAIM.exec(readFileSync(path, 'utf8'));
+	if (match === null) return { problem: 'README.md: no `minAppVersion` claim found' };
+	return { claim: match[1] };
+}
+
 export function readVersions({ root = process.cwd() } = {}) {
 	const packageVersion = readVersion(root, 'package.json');
 	const manifestVersion = readVersion(root, 'manifest.json');
@@ -49,14 +64,22 @@ export function checkVersionSync({ root = process.cwd(), tag = '' } = {}) {
 	let packageVersion;
 	let manifestVersion;
 	let versions;
+	let minAppVersion;
 	try {
 		({ packageVersion, manifestVersion, versions } = readVersions({ root }));
+		({ minAppVersion } = readJson(root, 'manifest.json'));
 	} catch (error) {
 		if (error instanceof VersionFileError) return { ok: false, problems: [error.message] };
 		throw error;
 	}
 
 	const problems = [];
+	if (!STRICT_SEMVER.test(manifestVersion)) {
+		problems.push(`manifest.json version ${manifestVersion} is not strict semver x.y.z`);
+	}
+	if (typeof minAppVersion !== 'string' || !STRICT_SEMVER.test(minAppVersion)) {
+		problems.push(`manifest.json minAppVersion ${minAppVersion} is not strict semver x.y.z`);
+	}
 	if (manifestVersion !== packageVersion) {
 		problems.push(
 			`manifest.json version ${manifestVersion} does not match package.json version ${packageVersion}`,
@@ -64,10 +87,23 @@ export function checkVersionSync({ root = process.cwd(), tag = '' } = {}) {
 	}
 	if (!Object.prototype.hasOwnProperty.call(versions, manifestVersion)) {
 		problems.push(`versions.json has no entry for manifest.json version ${manifestVersion}`);
+	} else if (versions[manifestVersion] !== minAppVersion) {
+		problems.push(
+			`versions.json maps ${manifestVersion} to ${versions[manifestVersion]} but manifest.json minAppVersion is ${minAppVersion}`,
+		);
 	}
-	const tagVersion = tag.replace(/^v/, '');
-	if (tagVersion.length > 0 && tagVersion !== manifestVersion) {
+	if (tag.startsWith('v')) {
+		problems.push(`release tag ${tag} must not carry a "v" prefix; use ${manifestVersion}`);
+	} else if (tag.length > 0 && tag !== manifestVersion) {
 		problems.push(`release tag ${tag} does not match manifest.json version ${manifestVersion}`);
+	}
+	const readme = readReadmeClaim(root);
+	if (readme.problem !== undefined) {
+		problems.push(readme.problem);
+	} else if (readme.claim !== minAppVersion) {
+		problems.push(
+			`README.md claims minAppVersion ${readme.claim} but manifest.json declares ${minAppVersion}`,
+		);
 	}
 	return { ok: problems.length === 0, problems };
 }
