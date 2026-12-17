@@ -258,11 +258,15 @@ export function buildOpen3dCommand(
 	open: (focusPath?: string) => Promise<void>,
 	notify: (message: string) => void = (message) => new Notice(message),
 ): Command {
-	void open;
-	void notify;
 	return {
 		id: 'sgh-open-3d',
 		name: 'Open 3D graph view',
-		callback: () => undefined,
+		callback: () => {
+			void open().then(undefined, (cause: unknown) => {
+				const error = toGraphError(cause);
+				const detail = error.kind === 'vault' ? `: ${error.message}` : '';
+				notify(`Semantic Graph Healer: 3D view failed (${error.kind})${detail}`);
+			});
+		},
 	};
 }

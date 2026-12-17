@@ -16,6 +16,7 @@ import {
 	buildApplyAllCommand,
 	buildCommands,
 	buildDetectionCommand,
+	buildOpen3dCommand,
 	buildRepairCommand,
 	buildSemanticLinkCommand,
 } from './commands';
@@ -100,6 +101,9 @@ import {
 	scopeApplyAllInputs,
 } from './ui/dashboardStore.svelte';
 import { DashboardView, DASHBOARD_VIEW_TYPE, type DashboardExportFormat } from './ui/dashboardView';
+import { loadGraphData } from './ui/3d/graphData';
+import { View3d, VIEW3D_VIEW_TYPE } from './ui/3d/view3d';
+import { openViewLeaf } from './ui/openViewLeaf';
 import {
 	findingsToCsv,
 	findingsToJson,
@@ -332,6 +336,10 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 	// The single Apply All command, named once: the palette registers it and
 	// the dashboard button invokes its callback through the same flow.
 	private applyAllCommand: ReturnType<typeof buildApplyAllCommand> | null = null;
+	// The focus path handed to the 3D view through its deps closure: set right
+	// before the leaf open, read during mount, and cleared after the reveal -
+	// never serialized into view state.
+	private pending3dFocus: string | undefined;
 
 	/**
 	 * Builds (or rebuilds) the whole AI composition from the live settings:
@@ -481,6 +489,10 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 					};
 				},
 				onReReason: (findingId) => this.reReasonFinding(findingId),
+				onShow3d: (finding) => {
+					const path = finding.notes[0];
+					if (path !== undefined) void this.open3d(path);
+				},
 			});
 		});
 		this.addCommand({
@@ -490,6 +502,22 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 				void this.openDashboard();
 			},
 		});
+		// The 3D graph leaf: the factory reads the graph through the same metadata
+		// port the worker consumes and the focus path through the pending field.
+		// Only the eager view module is imported here - the three.js payload stays
+		// behind its dynamic import.
+		this.registerView(VIEW3D_VIEW_TYPE, (leaf) => {
+			return new View3d(leaf, {
+				loadGraphData: () =>
+					loadGraphData({
+						files: () => this.app.vault.getMarkdownFiles().map((file) => file.path),
+						edgesForPath: (path) => this.metadataSource.edgesForPath(path),
+					}),
+				getMetrics: () => this.detectionService?.getLastReport()?.metrics ?? null,
+				focusPath: () => this.pending3dFocus,
+			});
+		});
+		this.addCommand(buildOpen3dCommand((path) => this.open3d(path)));
 		for (const cmd of buildCommands(this.capabilityMatrix, undefined, () => {
 			// Live cache status in diagnostics, so "degraded" is
 			// distinguishable from "no close notes" at a glance.
@@ -1361,14 +1389,24 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 
 	/** Opens (or reveals) the single dashboard leaf. */
 	private async openDashboard(): Promise<void> {
-		const existing = this.app.workspace.getLeavesOfType(DASHBOARD_VIEW_TYPE)[0];
-		if (existing !== undefined) {
-			await this.app.workspace.revealLeaf(existing);
-			return;
+		await openViewLeaf(this.app.workspace, DASHBOARD_VIEW_TYPE);
+	}
+
+	/**
+	 * Opens (or reveals) the single 3D leaf and focuses it on `focusPath`.
+	 * The path travels through the deps closure, never view state: the field is
+	 * set before the open, readable during mount via `focusPath()`, and cleared
+	 * after the reveal - the already-mounted view gets it directly.
+	 */
+	private async open3d(focusPath?: string): Promise<void> {
+		this.pending3dFocus = focusPath;
+		try {
+			await openViewLeaf(this.app.workspace, VIEW3D_VIEW_TYPE);
+			const leaf = this.app.workspace.getLeavesOfType(VIEW3D_VIEW_TYPE)[0];
+			if (leaf !== undefined) (leaf.view as View3d).focusNote(focusPath);
+		} finally {
+			this.pending3dFocus = undefined;
 		}
-		const leaf = this.app.workspace.getRightLeaf(false) ?? this.app.workspace.getLeaf(true);
-		await leaf.setViewState({ type: DASHBOARD_VIEW_TYPE, active: true });
-		await this.app.workspace.revealLeaf(leaf);
 	}
 
 	/** The modal's preview: per-file before/after line counts and one count per step kind. */

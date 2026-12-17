@@ -281,7 +281,7 @@ describe('open 3D command', () => {
 		const command = buildOpen3dCommand((path) => open(path), notify);
 
 		expect(command.id).toBe('sgh-open-3d');
-		command.callback?.(false);
+		command.callback?.();
 		expect(open).toHaveBeenCalledTimes(1);
 
 		const failing = vi
@@ -289,7 +289,7 @@ describe('open 3D command', () => {
 			.mockRejectedValue(new Error('open boom'));
 		const failingNotify = vi.fn<(message: string) => void>();
 		const failingCommand = buildOpen3dCommand((path) => failing(path), failingNotify);
-		failingCommand.callback?.(false);
+		failingCommand.callback?.();
 		await vi.waitFor(() => {
 			expect(failingNotify).toHaveBeenCalledTimes(1);
 		});
@@ -315,11 +315,11 @@ describe('open 3D command', () => {
 			.map(([cmd]) => cmd)
 			.find((cmd) => cmd.id === 'sgh-open-3d');
 		expect(command).toBeDefined();
-		command?.callback?.(false);
+		command?.callback?.();
 		await vi.waitFor(() => {
 			expect(app.workspace.getLeavesOfType(VIEW3D_VIEW_TYPE)).toHaveLength(1);
 		});
-		command?.callback?.(false);
+		command?.callback?.();
 		await vi.waitFor(() => {
 			expect(app.workspace.getLeavesOfType(VIEW3D_VIEW_TYPE)).toHaveLength(1);
 		});
