@@ -186,7 +186,7 @@ describe('SemanticGraphHealerPlugin', () => {
 				}
 
 				// The in-memory settings equal what `readSettings` would produce, not the raw file.
-				expect((plugin.settings as PluginSettings).repair.ignoredPairs).toEqual([
+				expect(plugin.settings.repair.ignoredPairs).toEqual([
 					{ pair: 'A.md|B.md', addedAt: 5 },
 				]);
 			});
