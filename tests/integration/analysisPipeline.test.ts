@@ -7,7 +7,7 @@ import type { NoteFacts } from '../../src/model/noteFacts';
 import type { TypedEdge } from '../../src/model/graph';
 import type { IMetadataSource } from '../../src/ports/metadataSource';
 import type { GraphRunner } from '../../src/ports/graphEngine';
-import { DetectionService } from '../../src/services/detectionService';
+import { ANALYSIS_REPORT_EVENT, DetectionService } from '../../src/services/detectionService';
 import {
 	createAnalysisState,
 	handleRequest,
@@ -209,5 +209,71 @@ describe('analysis pipeline', () => {
 		expect(result.value.summary.notes).toBe(12);
 		// Two idle checks bracket the facts backfill, exactly like run().
 		expect(calls).toEqual(['idle', 'idle', 'exclusive']);
+	});
+});
+
+describe('analysis report transport', () => {
+	/** A service over the given runner: the same synthetic vault, the same fake index. */
+	function makeService(runner: GraphRunner): DetectionService {
+		return new DetectionService({
+			runner,
+			source: {
+				edgesForPath: () => ({ ok: true, value: [] }),
+				factsForPath: (path) => ({ ok: true, value: facts(path) }),
+				dirtyPaths: new Set(),
+				drainDirtyPaths: () => [],
+			},
+			canvas: { readAll: () => Promise.resolve({ canvases: [], skipped: [] }) },
+			index: {
+				whenIdle: () => Promise.resolve(),
+				getIndexState: () => initialIndexState(),
+				drainChangedPaths: () => [],
+			},
+			files: () => [...PATHS],
+			now: () => NOW,
+		});
+	}
+
+	it('publishes the analysis report once and keeps it for late subscribers', async () => {
+		const inline = new InlineGraphRunner();
+		await inline.applyDelta(vaultDelta());
+		const service = makeService(inline);
+		const received: unknown[] = [];
+		service.addEventListener(ANALYSIS_REPORT_EVENT, (event) =>
+			received.push((event as CustomEvent).detail),
+		);
+		expect(service.getLastAnalysisReport()).toBeNull();
+
+		const result = await service.analyze({ now: NOW });
+
+		expect(result.ok).toBe(true);
+		if (!result.ok) return;
+		expect(received).toHaveLength(1);
+		// The event carries the returned report itself: no clone, no re-wrap.
+		expect(received[0]).toBe(result.value);
+		expect(service.getLastAnalysisReport()).toBe(result.value);
+	});
+
+	it('publishes nothing when the analysis pass fails', async () => {
+		const inline = new InlineGraphRunner();
+		const failing: GraphRunner = {
+			applyDelta: (delta) => inline.applyDelta(delta),
+			stats: () => inline.stats(),
+			applyFacts: (batch) => inline.applyFacts(batch),
+			detect: (options) => inline.detect(options),
+			analyze: () => Promise.resolve({ ok: false, error: { kind: 'not_found', path: 'notes/n00.md' } }),
+			dispose: () => inline.dispose(),
+		};
+		const service = makeService(failing);
+		const received: unknown[] = [];
+		service.addEventListener(ANALYSIS_REPORT_EVENT, (event) =>
+			received.push((event as CustomEvent).detail),
+		);
+
+		const result = await service.analyze({ now: NOW });
+
+		expect(result.ok).toBe(false);
+		expect(received).toEqual([]);
+		expect(service.getLastAnalysisReport()).toBeNull();
 	});
 });

@@ -21,6 +21,9 @@ import type { IMetadataSource } from '../ports/metadataSource';
 /** Workspace event carrying the latest {@link DetectionReport}. */
 export const DETECTION_REPORT_EVENT = 'sgh:detection-report';
 
+/** Event carrying the latest {@link AnalysisReport} from a successful analysis pass. */
+export const ANALYSIS_REPORT_EVENT = 'sgh:analysis-report';
+
 /** Facts per applyFacts message: the same bounded batch the edge deltas use (Pitfall 12). */
 const DEFAULT_FACTS_BATCH_SIZE = 500;
 
@@ -50,6 +53,8 @@ export interface DetectionServiceDeps {
  */
 export class DetectionService extends EventTarget {
 	private lastReport: DetectionReport | null = null;
+	/** The most recent successful analysis report, or null before the first pass. */
+	private lastAnalysisReport: AnalysisReport | null = null;
 	/** Paths whose facts the worker already holds: only missing or changed ones are sent. */
 	private readonly factsLoaded = new Set<string>();
 
@@ -60,6 +65,11 @@ export class DetectionService extends EventTarget {
 	/** The most recent successful report, or null before the first run. */
 	getLastReport(): DetectionReport | null {
 		return this.lastReport;
+	}
+
+	/** The most recent successful analysis report, or null before the first pass. */
+	getLastAnalysisReport(): AnalysisReport | null {
+		return this.lastAnalysisReport;
 	}
 
 	/**
@@ -133,6 +143,10 @@ export class DetectionService extends EventTarget {
 		const analyzed = this.deps.index.runExclusive
 			? await this.deps.index.runExclusive(analyze)
 			: await analyze();
+		// Publish only a successful pass: a failed one keeps the last report intact.
+		if (!analyzed.ok) return analyzed;
+		this.lastAnalysisReport = analyzed.value;
+		this.dispatchEvent(new CustomEvent(ANALYSIS_REPORT_EVENT, { detail: analyzed.value }));
 		return analyzed;
 	}
 

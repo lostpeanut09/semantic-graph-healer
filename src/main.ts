@@ -36,6 +36,7 @@ import {
 import { InlineGraphRunner } from './core/index/inlineGraphRunner';
 import { routeGraphRunner } from './core/index/thresholds';
 import { VaultIndexService } from './core/index/vaultIndexService';
+import type { AnalysisReport } from './core/analysis/types';
 import type { DetectionReport, Finding, Suggestion, SuggestionKind } from './core/detection/types';
 import { compareCodeUnits } from './core/detection/id';
 import { DEFAULT_REPAIR_CONSTANTS } from './core/repair/constants';
@@ -97,7 +98,11 @@ import { mergeEdges, type TypedEdge } from './model/graph';
 import type { NoteFacts } from './model/noteFacts';
 import type { GraphRunner } from './ports/graphEngine';
 import { CapabilityMatrix, capabilityDisplayName, capabilityFeatureLabel } from './services/capabilityMatrix';
-import { DETECTION_REPORT_EVENT, DetectionService } from './services/detectionService';
+import {
+	ANALYSIS_REPORT_EVENT,
+	DETECTION_REPORT_EVENT,
+	DetectionService,
+} from './services/detectionService';
 import { KeychainService, migrateApiKeyToKeychain, sanitizeApiKeySecretId } from './services/keychainService';
 import { createPluginLogger, type HealerLogger } from './services/logger';
 import {
@@ -515,6 +520,7 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 						// getLastReport covers reports published before the open).
 						reports: this.reportBus,
 						getLastReport: () => this.detectionService?.getLastReport() ?? null,
+						getLastAnalysisReport: () => this.detectionService?.getLastAnalysisReport() ?? null,
 						repairReports: this.repairBus,
 					}),
 				onRepair: (finding) => this.repairFinding(finding),
@@ -1023,6 +1029,13 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 		this.detectionService.addEventListener(DETECTION_REPORT_EVENT, (event) => {
 			this.reportBus.dispatchEvent(
 				new CustomEvent(DETECTION_REPORT_EVENT, { detail: (event as CustomEvent<DetectionReport>).detail }),
+			);
+		});
+		// The analysis report rides the same stable bus: dashboard stores subscribe
+		// once and never need to know when the service was constructed.
+		this.detectionService.addEventListener(ANALYSIS_REPORT_EVENT, (event) => {
+			this.reportBus.dispatchEvent(
+				new CustomEvent(ANALYSIS_REPORT_EVENT, { detail: (event as CustomEvent<AnalysisReport>).detail }),
 			);
 		});
 		// Tribunal warming: on each report arrival, fire-and-forget reason

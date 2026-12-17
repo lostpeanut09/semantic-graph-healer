@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import type { AnalysisReport } from '../../src/core/analysis/types';
 import type { DetectionReport, Finding } from '../../src/core/detection/types';
 import type { BatchReport } from '../../src/core/repair/repairPlan';
-import { DETECTION_REPORT_EVENT } from '../../src/services/detectionService';
+import { ANALYSIS_REPORT_EVENT, DETECTION_REPORT_EVENT } from '../../src/services/detectionService';
 import {
 	BATCH_PROGRESS_EVENT,
 	REPAIR_REPORT_EVENT,
@@ -57,6 +58,32 @@ function makeReport(findings: readonly Finding[]): DetectionReport {
 		graph: { nodes: 3, edges: 2, unresolved: 0 },
 		factCoverage: { notesWithFacts: 3, totalNotes: 3 },
 		detectorErrors: [],
+	};
+}
+
+function makeAnalysisReport(overrides: Partial<AnalysisReport> = {}): AnalysisReport {
+	return {
+		summary: {
+			notes: 3,
+			edges: 2,
+			density: 0.5,
+			densityBand: 'sparse',
+			authorityCount: 1,
+			pageRankMethod: 'power-iteration',
+			betweennessMethod: 'exact',
+			clusteringGlobal: 0.1,
+			generatedAt: 1,
+		},
+		authorities: [],
+		metrics: [],
+		centrality: [],
+		clustering: [],
+		cocitation: [],
+		similarities: [],
+		predictions: [],
+		mocSuggestions: [],
+		truncated: {},
+		...overrides,
 	};
 }
 
@@ -207,5 +234,44 @@ describe('dashboard store expansion', () => {
 		harness.store.setFilters({ kind: 'orphan', minConfidence: 0.5 });
 		expect(harness.store.filteredFindings).toHaveLength(5000);
 		expect(harness.store.findings).toBe(findings);
+	});
+
+	it('applies an analysis report by reference and bumps the version', () => {
+		const reports = new EventTarget();
+		const store = new DashboardStore({ reports, getLastReport: () => null });
+		const report = makeAnalysisReport();
+		const before = store.version;
+
+		reports.dispatchEvent(new CustomEvent(ANALYSIS_REPORT_EVENT, { detail: report }));
+
+		// Same object the event carried: the store never clones or proxies it.
+		expect(store.analysisReport).toBe(report);
+		expect(store.version).toBe(before + 1);
+	});
+
+	it('seeds a late store from getLastAnalysisReport and starts null without the accessor', () => {
+		const reports = new EventTarget();
+		const report = makeAnalysisReport();
+		const seeded = new DashboardStore({
+			reports,
+			getLastReport: () => null,
+			getLastAnalysisReport: () => report,
+		});
+		expect(seeded.analysisReport).toBe(report);
+
+		const unseeded = new DashboardStore({ reports, getLastReport: () => null });
+		expect(unseeded.analysisReport).toBeNull();
+	});
+
+	it('dispose stops analysis events from being applied', () => {
+		const reports = new EventTarget();
+		const store = new DashboardStore({ reports, getLastReport: () => null });
+		store.dispose();
+		const version = store.version;
+
+		reports.dispatchEvent(new CustomEvent(ANALYSIS_REPORT_EVENT, { detail: makeAnalysisReport() }));
+
+		expect(store.analysisReport).toBeNull();
+		expect(store.version).toBe(version);
 	});
 });

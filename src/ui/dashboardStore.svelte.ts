@@ -11,6 +11,7 @@
  * filter values), and every filter mutation also bumps the version counter,
  * so no stale slice can survive a property-by-property filter change.
  */
+import type { AnalysisReport } from '../core/analysis/types';
 import type {
 	DetectionReport,
 	Finding,
@@ -20,7 +21,7 @@ import type {
 import type { BatchItemInput } from '../core/repair/batch';
 import { normalizePairTuple } from '../core/repair/ignore';
 import type { BatchReport } from '../core/repair/repairPlan';
-import { DETECTION_REPORT_EVENT } from '../services/detectionService';
+import { ANALYSIS_REPORT_EVENT, DETECTION_REPORT_EVENT } from '../services/detectionService';
 import {
 	BATCH_PROGRESS_EVENT,
 	REPAIR_REPORT_EVENT,
@@ -38,6 +39,8 @@ export interface DashboardStoreDeps {
 	reports: EventTarget;
 	/** Pulls the most recent report so a late-opened view is seeded, not blank. */
 	getLastReport: () => DetectionReport | null;
+	/** Pulls the most recent analysis report; omitted stores start with none. */
+	getLastAnalysisReport?: () => AnalysisReport | null;
 	/**
 	 * Event target publishing `sgh:repair-report` / `sgh:batch-progress`
 	 * (the RepairService). Defaults to `reports` when omitted.
@@ -66,6 +69,8 @@ export class DashboardStore {
 	health = $state.raw<HealthReport | null>(null);
 	/** The last full report, kept for consumers that need more than findings/health. */
 	report = $state.raw<DetectionReport | null>(null);
+	/** The last analysis report, by reference; the analysis views derive from it. */
+	analysisReport = $state.raw<AnalysisReport | null>(null);
 	/** Bumped once per applied report and per filter mutation; lets tests count live subscriptions. */
 	version = $state(0);
 	/** Session-only filter state (never persisted); reassigned per mutation. */
@@ -87,6 +92,12 @@ export class DashboardStore {
 		this.applyReport(detail);
 	};
 
+	private readonly onAnalysis = (event: Event): void => {
+		const detail = (event as CustomEvent<AnalysisReport>).detail;
+		if (detail === undefined || detail === null) return;
+		this.applyAnalysisReport(detail);
+	};
+
 	private readonly onRepairReport = (event: Event): void => {
 		const detail = (event as CustomEvent<BatchReport>).detail;
 		if (detail === undefined || detail === null) return;
@@ -102,10 +113,13 @@ export class DashboardStore {
 	constructor(private readonly deps: DashboardStoreDeps) {
 		this.repairTarget = deps.repairReports ?? deps.reports;
 		deps.reports.addEventListener(DETECTION_REPORT_EVENT, this.onReport);
+		deps.reports.addEventListener(ANALYSIS_REPORT_EVENT, this.onAnalysis);
 		this.repairTarget.addEventListener(REPAIR_REPORT_EVENT, this.onRepairReport);
 		this.repairTarget.addEventListener(BATCH_PROGRESS_EVENT, this.onBatchProgress);
 		const seed = deps.getLastReport();
 		if (seed !== null) this.applyReport(seed);
+		const analysisSeed = deps.getLastAnalysisReport?.() ?? null;
+		if (analysisSeed !== null) this.applyAnalysisReport(analysisSeed);
 	}
 
 	/**
@@ -169,11 +183,18 @@ export class DashboardStore {
 		this.version += 1;
 	}
 
+	/** Reassignment-only ingest of an analysis report: kept by reference, never cloned. */
+	private applyAnalysisReport(report: AnalysisReport): void {
+		this.analysisReport = report;
+		this.version += 1;
+	}
+
 	/** Unsubscribes from all three event targets. Idempotent and terminal, like the refresh scheduler. */
 	dispose(): void {
 		if (this.disposed) return;
 		this.disposed = true;
 		this.deps.reports.removeEventListener(DETECTION_REPORT_EVENT, this.onReport);
+		this.deps.reports.removeEventListener(ANALYSIS_REPORT_EVENT, this.onAnalysis);
 		this.repairTarget.removeEventListener(REPAIR_REPORT_EVENT, this.onRepairReport);
 		this.repairTarget.removeEventListener(BATCH_PROGRESS_EVENT, this.onBatchProgress);
 	}
