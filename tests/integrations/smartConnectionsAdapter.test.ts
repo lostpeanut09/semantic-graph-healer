@@ -330,12 +330,13 @@ describe('Smart Connections adapter env surfaces', () => {
 	});
 
 	it('catches a hostile surface getter and tries the next surface', async () => {
-		const smartSources = smartSourcesContainer({
+		const smartSources = {
+			items: {},
 			get find_connections(): never {
 				throw new Error('hostile find_connections getter');
 			},
 			search: () => Promise.resolve([{ path: 'notes/beta.md', score: 0.6 }]),
-		});
+		};
 
 		const result = await makeAdapter({
 			gate: gateOf(true),
@@ -378,22 +379,27 @@ describe('Smart Connections adapter normalization edges', () => {
 
 	it('maps a non-array result to a typed parse error', async () => {
 		for (const value of ['nope', null, 7, { path: 'notes/beta.md', score: 0.5 }]) {
-			const env = createSmartConnectionsFakeEnv({ findConnections: () => value });
-			const result = await makeAdapter({ gate: gateOf(true), plugin: { env } }).findSimilar(
-				'notes/alpha.md',
-			);
+			const smartSources = smartSourcesContainer({ find_connections: () => value });
+			const result = await makeAdapter({
+				gate: gateOf(true),
+				plugin: { env: { smart_sources: smartSources } },
+			}).findSimilar('notes/alpha.md');
 			expect(result.ok).toBe(false);
 			if (!result.ok) expect(result.error.kind).toBe('parse');
 		}
 	});
 
 	it('maps a non-empty array with zero valid entries to a typed parse error', async () => {
-		const env = createSmartConnectionsFakeEnv({
-			findConnections: () => [{ path: '', score: 0.5 }, { path: 'notes/x.md', score: Number.NaN }],
+		const smartSources = smartSourcesContainer({
+			find_connections: () => [
+				{ path: '', score: 0.5 },
+				{ path: 'notes/x.md', score: Number.NaN },
+			],
 		});
-		const result = await makeAdapter({ gate: gateOf(true), plugin: { env } }).findSimilar(
-			'notes/alpha.md',
-		);
+		const result = await makeAdapter({
+			gate: gateOf(true),
+			plugin: { env: { smart_sources: smartSources } },
+		}).findSimilar('notes/alpha.md');
 		expect(result.ok).toBe(false);
 		if (!result.ok) expect(result.error.kind).toBe('parse');
 	});
