@@ -151,6 +151,14 @@ describe('release policy: manifest rules', () => {
 		);
 	});
 
+	it('rejects an id with characters outside lowercase letters and hyphens', () => {
+		const joined = joinedProblems({
+			'manifest.json': manifestWith({ id: 'semantic_graph healer' }),
+		});
+		expect(joined).toMatch(/id/);
+		expect(joined).toMatch(/letters and hyphens/);
+	});
+
 	it('rejects a name containing "Obsidian"', () => {
 		const joined = joinedProblems({ 'manifest.json': manifestWith({ name: 'Obsidian Healer' }) });
 		expect(joined).toMatch(/manifest\.json/);

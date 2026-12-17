@@ -98,7 +98,10 @@ function checkManifest(manifest, problems) {
 	} else {
 		if (/obsidian/i.test(id)) problems.push(`manifest.json: id "${id}" must not contain "obsidian"`);
 		if (/plugin$/i.test(id)) problems.push(`manifest.json: id "${id}" must not end with "plugin"`);
-		if (/[A-Z]/.test(id)) problems.push(`manifest.json: id "${id}" must be lowercase`);
+		if (!/^[a-z-]+$/.test(id))
+			problems.push(
+				`manifest.json: id "${id}" must contain only lowercase letters and hyphens`,
+			);
 	}
 	const name = manifest.name;
 	if (typeof name !== 'string' || name.length === 0) {
