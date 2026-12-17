@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 // @ts-expect-error -- untyped ESM build script, intentionally outside the TS project
@@ -7,12 +7,25 @@ import * as rawPolicy from '../../scripts/check-release-policy.mjs';
 
 type PolicyResult = { ok: boolean; problems: string[] };
 type PolicyOptions = { root?: string; requireArtifacts?: boolean };
+type ReadmePattern = { id: string; description: string; pattern: RegExp };
 type Policy = {
 	checkReleasePolicy: (options?: PolicyOptions) => PolicyResult;
 	ReleasePolicyError: new (file: string, reason: string) => Error;
+	BANNED_MAIN_MARKERS: string[];
+	README_REQUIRED_PATTERNS: ReadmePattern[];
 };
 
-const { checkReleasePolicy } = rawPolicy as unknown as Policy;
+const policy = rawPolicy as unknown as Policy;
+const { checkReleasePolicy } = policy;
+
+// Mirrors the list in checks/phase2-checks.ps1 (Test-BannedSubstrings).
+const EXPECTED_BANNED_MARKERS = [
+	'telemetry',
+	'obfuscate',
+	'self-update',
+	'updateURL',
+	'updateEndpoint',
+];
 
 const roots: string[] = [];
 
@@ -99,6 +112,12 @@ function problemsFor(overrides: Fixture = {}, options: PolicyOptions = {}): stri
 
 function joinedProblems(overrides: Fixture = {}): string {
 	return problemsFor(overrides).join('\n');
+}
+
+function readmeWithout(line: string): string {
+	return VALID_README.split('\n')
+		.filter((entry) => entry !== line)
+		.join('\n');
 }
 
 afterEach(() => {
@@ -226,5 +245,83 @@ describe('release policy: manifest rules', () => {
 			ok: true,
 			problems: [],
 		});
+	});
+});
+
+describe('release policy: README disclosures', () => {
+	it('rejects a README missing the AI/network disclosure', () => {
+		const joined = joinedProblems({ 'README.md': readmeWithout(README_LINES.aiHeading) });
+		expect(joined).toMatch(/README/);
+	});
+
+	it('rejects a README missing the no-telemetry statement', () => {
+		const joined = joinedProblems({ 'README.md': readmeWithout(README_LINES.telemetry) });
+		expect(joined).toMatch(/README/);
+	});
+
+	it('rejects a README missing the GPL reference', () => {
+		const joined = joinedProblems({ 'README.md': readmeWithout(README_LINES.license) });
+		expect(joined).toMatch(/README/);
+	});
+
+	it('rejects a README missing the test-vault statement', () => {
+		const joined = joinedProblems({ 'README.md': readmeWithout(README_LINES.testVault) });
+		expect(joined).toMatch(/README/);
+	});
+
+	it('accepts a README carrying every required pattern', () => {
+		expect(checkReleasePolicy({ root: fixture() })).toEqual({ ok: true, problems: [] });
+	});
+
+	it('exports the required README patterns as data with RegExp matchers', () => {
+		expect(Array.isArray(policy.README_REQUIRED_PATTERNS)).toBe(true);
+		for (const entry of policy.README_REQUIRED_PATTERNS) {
+			expect(entry.pattern).toBeInstanceOf(RegExp);
+			expect(typeof entry.id).toBe('string');
+			expect(typeof entry.description).toBe('string');
+		}
+	});
+});
+
+describe('release policy: build artifacts', () => {
+	it('reports exactly one named build-first problem when main.js is missing', () => {
+		const problems = problemsFor({ 'main.js': undefined });
+		expect(problems).toHaveLength(1);
+		expect(problems[0]).toMatch(/run a production build first/);
+	});
+
+	it('reports a missing styles.css', () => {
+		expect(joinedProblems({ 'styles.css': undefined })).toMatch(/styles\.css/);
+	});
+
+	it('skips every artifact rule when requireArtifacts is false', () => {
+		expect(
+			checkReleasePolicy({
+				root: fixture({ 'main.js': undefined, 'styles.css': undefined }),
+				requireArtifacts: false,
+			}),
+		).toEqual({ ok: true, problems: [] });
+	});
+
+	it('exports the banned main.js markers as data', () => {
+		expect(policy.BANNED_MAIN_MARKERS).toEqual(EXPECTED_BANNED_MARKERS);
+	});
+
+	for (const marker of EXPECTED_BANNED_MARKERS) {
+		it(`rejects main.js containing the banned marker "${marker}"`, () => {
+			expect(joinedProblems({ 'main.js': `const marker = "${marker}";` })).toMatch(/main\.js/);
+		});
+	}
+
+	it('matches banned markers case-insensitively', () => {
+		expect(joinedProblems({ 'main.js': 'const marker = "TELEMETRY";' })).toMatch(/main\.js/);
+	});
+
+	const mainJs = join(process.cwd(), 'main.js');
+	it.skipIf(!existsSync(mainJs))('the built main.js carries no banned marker', () => {
+		const text = readFileSync(mainJs, 'utf8').toLowerCase();
+		for (const marker of EXPECTED_BANNED_MARKERS) {
+			expect(text).not.toContain(marker.toLowerCase());
+		}
 	});
 });
