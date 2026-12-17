@@ -12,6 +12,41 @@ import { checkVersionSync } from './check-version-sync.mjs';
 const STRICT_SEMVER = /^\d+\.\d+\.\d+$/;
 const MAX_DESCRIPTION = 250;
 
+// The disclosures the directory expects in README.md. Exported as data so
+// later documentation work extends the list without touching rule logic.
+export const README_REQUIRED_PATTERNS = [
+	{
+		id: 'ai-network-disclosure',
+		description: 'AI and network use disclosure',
+		pattern: /AI and network use/i,
+	},
+	{
+		id: 'no-telemetry',
+		description: 'no-telemetry statement',
+		pattern: /no telemetry/i,
+	},
+	{
+		id: 'gpl-license',
+		description: 'GPL license reference',
+		pattern: /GPL-3\.0|GNU General Public License/,
+	},
+	{
+		id: 'test-vault',
+		description: 'test-vault development statement',
+		pattern: /test-vault|test vault/i,
+	},
+];
+
+// Mirrors checks/phase2-checks.ps1 (Test-BannedSubstrings): the built bundle
+// must never carry telemetry, obfuscation or self-update markers.
+export const BANNED_MAIN_MARKERS = [
+	'telemetry',
+	'obfuscate',
+	'self-update',
+	'updateURL',
+	'updateEndpoint',
+];
+
 export class ReleasePolicyError extends Error {
 	constructor(file, reason) {
 		super(`${file}: ${reason}`);
@@ -114,8 +149,39 @@ function checkLicense(root, problems) {
 	}
 }
 
+function checkReadme(root, problems) {
+	const readme = readText(root, 'README.md');
+	if (readme === undefined) {
+		problems.push('README.md: file is missing');
+		return;
+	}
+	for (const rule of README_REQUIRED_PATTERNS) {
+		if (!rule.pattern.test(readme)) {
+			problems.push(`README.md: missing ${rule.description}`);
+		}
+	}
+}
+
+function checkArtifacts(root, problems) {
+	const mainJsPath = join(root, 'main.js');
+	if (!existsSync(mainJsPath)) {
+		problems.push(
+			'main.js: missing - run a production build first (node esbuild.config.mjs production)',
+		);
+	} else {
+		const bundle = readFileSync(mainJsPath, 'utf8').toLowerCase();
+		for (const marker of BANNED_MAIN_MARKERS) {
+			if (bundle.includes(marker.toLowerCase())) {
+				problems.push(`main.js: contains banned marker "${marker}"`);
+			}
+		}
+	}
+	if (!existsSync(join(root, 'styles.css'))) {
+		problems.push('styles.css: file is missing');
+	}
+}
+
 export function checkReleasePolicy({ root = process.cwd(), requireArtifacts = true } = {}) {
-	void requireArtifacts;
 	const problems = [];
 	const manifest = readJson(root, 'manifest.json');
 	checkManifest(manifest, problems);
@@ -124,6 +190,8 @@ export function checkReleasePolicy({ root = process.cwd(), requireArtifacts = tr
 	const sync = checkVersionSync({ root });
 	for (const problem of sync.problems) problems.push(`versions.json: ${problem}`);
 	checkLicense(root, problems);
+	checkReadme(root, problems);
+	if (requireArtifacts) checkArtifacts(root, problems);
 	return { ok: problems.length === 0, problems };
 }
 
