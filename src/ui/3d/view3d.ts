@@ -80,7 +80,7 @@ export class View3d extends ItemView {
 			this.handle = handle;
 			const pending = this.pendingFocus;
 			this.pendingFocus = undefined;
-			if (pending !== undefined) handle.focus(pending);
+			if (pending !== undefined) handle.focus(pending, true);
 		} catch (error) {
 			// A stale failure must not paint over a newer open (or a closed view).
 			if (epoch !== this.epoch) return;

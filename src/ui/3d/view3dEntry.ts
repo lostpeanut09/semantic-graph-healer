@@ -50,6 +50,7 @@ import { aggregateByCommunity, planLod, sampleEdges, type LodTier } from './lod'
 import {
 	attachOrbit,
 	cameraPosition,
+	focusTween,
 	type OrbitState,
 } from './orbitControls';
 import { defaultEdgeColor, rankCommunities } from './palette';
@@ -89,7 +90,7 @@ export interface View3dEntryModule {
 
 /** One mounted 3D view: focus is total, dispose is idempotent. */
 export interface View3dHandle {
-	focus(path?: string): void;
+	focus(path?: string, immediate?: boolean): void;
 	dispose(): void;
 	/** Re-mounts against a migrated (pop-out) window's document. */
 	reopen(win: Window): Promise<void>;
@@ -141,8 +142,18 @@ function toVisualEdge(edge: TypedEdge): VisualEdge {
 
 /** One mounted scene inside the stable public handle. */
 interface MountedView {
-	focus(path?: string): void;
+	focus(path?: string, immediate?: boolean): void;
 	dispose(): void;
+}
+
+/** An in-flight focus-note camera tween between the last and next orbit state. */
+interface FocusAnimation {
+	readonly fromPosition: readonly [number, number, number];
+	readonly toPosition: readonly [number, number, number];
+	readonly fromTarget: readonly [number, number, number];
+	readonly toTarget: readonly [number, number, number];
+	readonly start: number;
+	readonly duration: number;
 }
 
 /** The typed fallback state: the two ways the 3D mount can decline to render. */
@@ -178,7 +189,7 @@ export async function openView3d(
 	};
 	current = await mountView3d(container, container.ownerDocument, deps);
 	return {
-		focus: (path?: string): void => current?.focus(path),
+		focus: (path?: string, immediate?: boolean): void => current?.focus(path, immediate),
 		dispose: disposeCurrent,
 		// Pop-out migration: the old-document mount is disposed, then the same
 		// container is re-opened against the new window's document.
@@ -197,6 +208,7 @@ async function mountView3d(
 	deps: View3dDeps,
 ): Promise<MountedView> {
 	const constants = deps.constants ?? THREE_D_CONSTANTS;
+	const now = deps.now ?? (() => Date.now());
 	const canvas = (deps.createCanvas ?? ((doc: Document) => doc.createElement('canvas')))(document);
 
 	// Probe before creation: three's constructor throws with no context, and a
@@ -415,7 +427,20 @@ async function mountView3d(
 		const edgeLines = new LineSegments(edgeGeometry, edgeMaterial);
 		edgeLines.name = 'edges';
 
-		scene.add(nodesMesh, edgeLines);
+		const highlightGeometry = new BufferGeometry();
+		geometries.push(highlightGeometry);
+		highlightGeometry.setAttribute(
+			'position',
+			new Float32BufferAttribute(new Float32Array(0), 3),
+		);
+		highlightGeometry.setAttribute('color', new Float32BufferAttribute(new Float32Array(0), 3));
+		const highlightMaterial = new LineBasicMaterial({ vertexColors: true });
+		materials.push(highlightMaterial);
+		const highlightLines = new LineSegments(highlightGeometry, highlightMaterial);
+		highlightLines.name = 'highlight';
+		highlightLines.visible = false;
+
+		scene.add(nodesMesh, edgeLines, highlightLines);
 
 		const camera = new PerspectiveCamera(
 			constants.camera.fov,
@@ -436,11 +461,14 @@ async function mountView3d(
 			distance: constants.camera.initialDistance,
 			target: [0, 0, 0],
 		};
+		let focusAnimation: FocusAnimation | null = null;
 		const applyOrbitState = (next: OrbitState): void => {
+			focusAnimation = null;
 			orbit = next;
 			const position = cameraPosition(next);
 			camera.position.set(position[0], position[1], position[2]);
-			camera.lookAt(new Vector3(next.target[0], next.target[1], next.target[2]));
+			focusTarget.set(next.target[0], next.target[1], next.target[2]);
+			camera.lookAt(focusTarget);
 		};
 		// attachOrbit holds its own copy of the state, so focus re-attaches with
 		// the new target instead of letting the next event rotate the old one.
@@ -477,18 +505,56 @@ async function mountView3d(
 			resizeObserver.observe(container);
 		}
 
+		const updateHighlight = (path: string): void => {
+			const incident = plan.aggregate
+				? []
+				: allEdges.filter((edge) => edge.source === path || edge.target === path);
+			const buffers = buildEdgeSegments(
+				sampleEdges(incident, plan.edgeLimit).map(toVisualEdge),
+				positionOf,
+				() => constants.palette.highlight,
+			);
+			highlightGeometry.setAttribute(
+				'position',
+				new Float32BufferAttribute(buffers.positions, 3),
+			);
+			highlightGeometry.setAttribute(
+				'color',
+				new Float32BufferAttribute(buffers.colors, 3),
+			);
+			highlightLines.visible = buffers.count > 0;
+		};
+
 		// Total focus: undefined is a no-op, an unknown path is ignored.
-		const focus = (path?: string): void => {
+		const focus = (path?: string, immediate = false): void => {
 			if (path === undefined) return;
 			const position = positionOf(path);
 			if (position === undefined) return;
-			focusTarget.set(position[0], position[1], position[2]);
-			orbit = { ...orbit, target: [position[0], position[1], position[2]] };
+			updateHighlight(path);
+			const target: [number, number, number] = [position[0], position[1], position[2]];
+			const nextOrbit: OrbitState = { ...orbit, target };
+			orbit = nextOrbit;
 			detachOrbit?.();
 			detachOrbit = attachOrbit(canvas, orbit, applyOrbitState, constants.camera);
-			camera.lookAt(focusTarget);
+			const finalPosition = cameraPosition(nextOrbit);
+			const duration = constants.camera.focusTweenMs;
+			if (immediate || !Number.isFinite(duration) || duration <= 0) {
+				focusAnimation = null;
+				camera.position.set(finalPosition[0], finalPosition[1], finalPosition[2]);
+				focusTarget.set(target[0], target[1], target[2]);
+				camera.lookAt(focusTarget);
+				return;
+			}
+			focusAnimation = {
+				fromPosition: [camera.position.x, camera.position.y, camera.position.z],
+				toPosition: finalPosition,
+				fromTarget: [focusTarget.x, focusTarget.y, focusTarget.z],
+				toTarget: target,
+				start: now(),
+				duration,
+			};
 		};
-		focus(deps.focusPath?.());
+		focus(deps.focusPath?.(), true);
 
 		viewport = document.createElement('div');
 		viewport.className = 'sgh-3d-view';
@@ -535,9 +601,29 @@ async function mountView3d(
 				item.span.style.transform = `translate(${x}px, ${y}px) translate(-50%, -50%)`;
 			}
 		};
+		const advanceFocusAnimation = (): void => {
+			if (focusAnimation === null) return;
+			const elapsed = now() - focusAnimation.start;
+			const progress = elapsed / focusAnimation.duration;
+			const position = focusTween(
+				focusAnimation.fromPosition,
+				focusAnimation.toPosition,
+				progress,
+			);
+			const target = focusTween(
+				focusAnimation.fromTarget,
+				focusAnimation.toTarget,
+				progress,
+			);
+			camera.position.set(position[0], position[1], position[2]);
+			focusTarget.set(target[0], target[1], target[2]);
+			camera.lookAt(focusTarget);
+			if (progress >= 1) focusAnimation = null;
+		};
 		const frame = (): void => {
 			if (disposed) return;
 			rafId = requestFrame(frame);
+			advanceFocusAnimation();
 			updateLabels();
 			renderer.render(scene, camera);
 		};

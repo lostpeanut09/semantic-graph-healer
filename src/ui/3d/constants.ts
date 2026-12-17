@@ -97,6 +97,8 @@ export interface PaletteConstants {
 	readonly neutralTail: Rgb;
 	/** Unresolved-target ghost nodes. */
 	readonly ghost: Rgb;
+	/** Highlight color for the focused node's incident edges. */
+	readonly highlight: Rgb;
 	/** Scene background. */
 	readonly background: Rgb;
 }
@@ -192,6 +194,7 @@ export const THREE_D_CONSTANTS: ThreeDConstants = Object.freeze({
 		]),
 		neutralTail: Object.freeze({ r: 0.55, g: 0.55, b: 0.55 }),
 		ghost: Object.freeze({ r: 0.72, g: 0.74, b: 0.78 }),
+		highlight: Object.freeze({ r: 1, g: 1, b: 1 }),
 		background: Object.freeze({ r: 0.07, g: 0.08, b: 0.09 }),
 	}),
 	edgeColor: Object.freeze({

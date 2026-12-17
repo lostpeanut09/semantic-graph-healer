@@ -251,8 +251,9 @@ describe('View3d disposal', () => {
 			await harness.view.onClose();
 			expect(first.disposes).toBe(1);
 			expect(first.contextLosses).toBe(1);
-			expect(geometrySpy).toHaveBeenCalledTimes(2);
-			expect(materialSpy).toHaveBeenCalledTimes(2);
+			// node sphere, edge segments and focus-highlight segments.
+			expect(geometrySpy).toHaveBeenCalledTimes(3);
+			expect(materialSpy).toHaveBeenCalledTimes(3);
 			expect(harness.raf.cancelled).toHaveLength(1);
 			expect(harness.raf.pending()).toBe(0);
 			expect(harness.view.contentEl.childElementCount).toBe(0);
@@ -262,8 +263,8 @@ describe('View3d disposal', () => {
 			expect(harness.renderers).toHaveLength(2);
 			expect(harness.renderers[1]!.disposes).toBe(1);
 			expect(harness.renderers[1]!.contextLosses).toBe(1);
-			expect(geometrySpy).toHaveBeenCalledTimes(4);
-			expect(materialSpy).toHaveBeenCalledTimes(4);
+			expect(geometrySpy).toHaveBeenCalledTimes(6);
+			expect(materialSpy).toHaveBeenCalledTimes(6);
 			expect(harness.raf.cancelled).toHaveLength(2);
 			expect(harness.raf.pending()).toBe(0);
 			expect(harness.view.contentEl.childElementCount).toBe(0);
@@ -319,30 +320,81 @@ describe('View3d failure handling', () => {
 });
 
 describe('View3d focus handoff', () => {
-	it('applies focusPath at open, moves on focus, ignores undefined and unknown, and applies a pre-mount focus once', async () => {
-		const harness = createHarness({ focusPath: () => 'b.md' });
+	const cameraPositionOf = (camera: PerspectiveCamera): [number, number, number] => [
+		camera.position.x,
+		camera.position.y,
+		camera.position.z,
+	];
+	const expectCenteredOnNode = (renderer: FakeRendererPort): [number, number, number] => {
+		const render = renderer.renders.at(-1)!;
+		const camera = render.camera as PerspectiveCamera;
+		const position = cameraPositionOf(camera);
+		const nodes = findBySceneName(render.scene, 'nodes') as InstancedMesh;
+		const matrix = nodes.instanceMatrix.array;
+		const distance = THREE_D_CONSTANTS.camera.initialDistance;
+		const centered = Array.from({ length: nodes.count }, (_, index) => {
+			const base = index * 16;
+			return [
+				Math.abs(matrix[base + 12]! - position[0]) < 1e-3,
+				Math.abs(matrix[base + 13]! - position[1]) < 1e-3,
+				Math.abs(matrix[base + 14]! + distance - position[2]) < 1e-3,
+			].every(Boolean);
+		});
+		expect(centered).toContain(true);
+		return position;
+	};
+
+	it('tweens the camera centered on the focused node, highlights its incident edges, and ignores invalid paths', async () => {
+		let clock = 0;
+		const harness = createHarness({
+			focusPath: () => 'b.md',
+			overrides: { now: () => clock },
+		});
 		await harness.view.onOpen();
 		const renderer = harness.renderers[0]!;
-		const focusedB = cameraDirection(renderer);
+		const centeredB = expectCenteredOnNode(renderer);
+		const highlight = findBySceneName(renderer.renders[0]!.scene, 'highlight') as LineSegments;
+		expect(highlight).toBeInstanceOf(LineSegments);
 
 		harness.view.focusNote('a.md');
-		const focusedA = cameraDirection(renderer);
-		expect(focusedA).not.toEqual(focusedB);
+		const camera = renderer.renders[0]!.camera as PerspectiveCamera;
+		expect(cameraPositionOf(camera)).toEqual(centeredB);
+		clock += THREE_D_CONSTANTS.camera.focusTweenMs / 2;
+		harness.raf.flush();
+		const midway = cameraPositionOf(camera);
+		expect(midway).not.toEqual(centeredB);
+		clock += THREE_D_CONSTANTS.camera.focusTweenMs / 2;
+		harness.raf.flush();
+		const centeredA = expectCenteredOnNode(renderer);
+		expect(centeredA).not.toEqual(centeredB);
+		expect(midway[0]).toBeCloseTo((centeredB[0] + centeredA[0]) / 2);
+		expect(midway[2]).toBeCloseTo((centeredB[2] + centeredA[2]) / 2);
+		// a.md has one incident edge (a.md -> b.md): one highlighted segment.
+		expect(highlight.visible).toBe(true);
+		expect(highlight.geometry.getAttribute('position').array.length).toBe(6);
 
 		harness.view.focusNote(undefined);
-		expect(cameraDirection(renderer)).toEqual(focusedA);
-
 		harness.view.focusNote('unknown.md');
-		expect(cameraDirection(renderer)).toEqual(focusedA);
+		expect(cameraPositionOf(camera)).toEqual(centeredA);
 
 		harness.view.focusNote('b.md');
-		expect(cameraDirection(renderer)).toEqual(focusedB);
+		clock += THREE_D_CONSTANTS.camera.focusTweenMs;
+		harness.raf.flush();
+		const focusedB = cameraPositionOf(camera);
+		expect(focusedB[0]).toBeCloseTo(centeredB[0]);
+		expect(focusedB[1]).toBeCloseTo(centeredB[1]);
+		expect(focusedB[2]).toBeCloseTo(centeredB[2]);
+		// b.md has two incident edges: a.md -> b.md and b.md -> c.md.
+		expect(highlight.geometry.getAttribute('position').array.length).toBe(12);
 
 		// A focus requested before mount is applied once on mount, to the same target.
 		const pending = createHarness();
 		pending.view.focusNote('a.md');
 		await pending.view.onOpen();
-		expect(cameraDirection(pending.renderers[0]!)).toEqual(focusedA);
+		const pendingPosition = expectCenteredOnNode(pending.renderers[0]!);
+		expect(pendingPosition[0]).toBeCloseTo(centeredA[0]);
+		expect(pendingPosition[1]).toBeCloseTo(centeredA[1]);
+		expect(pendingPosition[2]).toBeCloseTo(centeredA[2]);
 	});
 });
 
