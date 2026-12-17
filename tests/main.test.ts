@@ -166,6 +166,31 @@ describe('SemanticGraphHealerPlugin', () => {
 				expect(persisted.ai.fallbackKeys['first-id']).toMatch(/^sghk1:/);
 			});
 
+			it('keeps the in-memory ignore list canonical after a fallback commit', async () => {
+				const { app, plugin } = setup({ ai: {}, diagnostics: { autoRunOnOpen: false }, thresholds: {} });
+				const setSecret = vi.spyOn(app.secretStorage, 'setSecret').mockImplementation(() => {
+					throw new Error('Secure storage is not available.');
+				});
+				try {
+					await plugin.onload();
+					// A legacy/hand-edited entry lands through sync after load: the stored
+					// pair order is not canonical, and `isIgnored` compares the pair exactly.
+					((plugin as unknown as DataPlugin).data__ as { repair?: unknown }).repair = {
+						ignoredPairs: [{ pair: 'B.md|A.md', addedAt: 5 }],
+					};
+					const keychain = (plugin as unknown as { keychain: { set(id: string, value: string): Promise<unknown> } })
+						.keychain;
+					await keychain.set('first-id', 'secret-value');
+				} finally {
+					setSecret.mockRestore();
+				}
+
+				// The in-memory settings equal what `readSettings` would produce, not the raw file.
+				expect((plugin.settings as PluginSettings).repair.ignoredPairs).toEqual([
+					{ pair: 'A.md|B.md', addedAt: 5 },
+				]);
+			});
+
 			it('writes nothing for an empty reference', async () => {
 				const { plugin } = setup({ ai: {} });
 				const save = vi.spyOn(plugin, 'saveData');

@@ -482,7 +482,11 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 					const mutated = await mutate(current);
 					const mergedRaw = { ...base, ai: mutated.ai };
 					await this.saveData(mergedRaw);
-					this.settings = parseJsonSafe(mergedRaw, settingsSchema, this.settings);
+					// Same canonicalization as readSettings: a legacy synced entry must not
+					// turn matching off for the rest of the session after any fallback write.
+					this.settings = this.canonicalizeSettings(
+						parseJsonSafe(mergedRaw, settingsSchema, this.settings),
+					);
 				}),
 		});
 		const migrated = await migrateApiKeyToKeychain(this, this.keychain);
@@ -819,12 +823,13 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 	}
 
 	/**
-	 * data.json parsed at the boundary, with the synced ignore list canonicalized
-	 * once (normalized, deduped, sorted, capped): the consumer must not depend on
-	 * another device having written a canonical list (MD-03).
+	 * The one canonicalization of a parsed settings object: the synced ignore
+	 * list is normalized, deduped, sorted and capped, and the learned weights are
+	 * clamped - the consumer must not depend on another device having written a
+	 * canonical list (MD-03). Used by every read AND every in-memory refresh
+	 * after a write, so `this.settings` always equals `readSettings()` output.
 	 */
-	private async readSettings(): Promise<PluginSettings> {
-		const parsed = parseJsonSafe(await this.loadData(), settingsSchema, DEFAULT_SETTINGS);
+	private canonicalizeSettings(parsed: PluginSettings): PluginSettings {
 		return {
 			...parsed,
 			repair: {
@@ -835,6 +840,13 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 					: { tagPropagation: parsed.repair.tagPropagation }),
 			},
 		};
+	}
+
+	/** data.json parsed at the boundary and canonicalized once (see {@link canonicalizeSettings}). */
+	private async readSettings(): Promise<PluginSettings> {
+		return this.canonicalizeSettings(
+			parseJsonSafe(await this.loadData(), settingsSchema, DEFAULT_SETTINGS),
+		);
 	}
 
 	/**
