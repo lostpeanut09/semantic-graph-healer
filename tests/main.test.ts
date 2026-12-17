@@ -526,24 +526,22 @@ describe('SemanticGraphHealerPlugin', () => {
 			expect(degraded).toHaveLength(1);
 		});
 
-		it('leaves no unhandled rejection and keeps the plugin answering after a setup failure', async () => {
+		it('keeps the plugin answering after a setup failure', async () => {
 			const { app, plugin } = setup({ thresholds: { persistIndex: false } });
-			const unhandled: unknown[] = [];
-			const listener = (reason: unknown) => unhandled.push(reason);
 			const addCommand = vi.spyOn(plugin, 'addCommand');
 			const addSettingTab = vi.spyOn(plugin, 'addSettingTab');
 			failPipeline(plugin);
-			process.on('unhandledRejection', listener);
-			try {
-				await plugin.onload();
-				app.workspace.setLayoutReady__();
-				// One macrotask turn: a lost rejection would surface by now.
-				await new Promise((resolve) => window.setTimeout(resolve, 20));
-			} finally {
-				process.off('unhandledRejection', listener);
-			}
 
-			expect(unhandled).toEqual([]);
+			await plugin.onload();
+			app.workspace.setLayoutReady__();
+			// One macrotask turn: the contained rejection has settled by now.
+			await new Promise((resolve) => window.setTimeout(resolve, 20));
+
+			// The containment itself (one log line, one degraded Notice) is asserted
+			// by the sibling test. This harness surfaces no unhandledRejection event
+			// to process or window listeners, so asserting on one would be a false
+			// green (13.1-01-SUMMARY); what is observable here is that load
+			// completed and the plugin still registered its surfaces.
 			expect(addCommand).toHaveBeenCalled();
 			expect(addSettingTab).toHaveBeenCalled();
 		});
