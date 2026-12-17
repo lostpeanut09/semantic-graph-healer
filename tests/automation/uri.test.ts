@@ -412,7 +412,7 @@ describe('sgh URI handler', () => {
 			const written = adapter.files.get('.sgh/suggestions.json') ?? '';
 			expect(written).toBe(JSON.stringify([sampleView], null, 2));
 			expect(written).not.toContain('raw-vault-secret');
-			expect(notifier.messages.at(-1)).toBe(
+			expect(notifier.messages[notifier.messages.length - 1]).toBe(
 				'Automation output saved to .sgh/suggestions.json',
 			);
 		});

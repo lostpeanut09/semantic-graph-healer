@@ -4,11 +4,15 @@
  *
  * Every parameter is hostile string input. Unknown ops, unknown/extra keys
  * (including token/planId/confirm) and malformed values emit one typed Notice
- * with zero facade calls. Read ops only exist in this slice.
+ * with zero facade/adapter calls. Read ops map onto the facade; an optional
+ * output path routes validated result data through the injected hidden-root
+ * JSON writer. Write ops (execute/undo) are intentionally not accepted here.
  */
 import * as z from 'zod/mini';
+import type { AnalysisReport } from '../core/analysis/types';
 import { toGraphError } from '../model/errors';
-import type { HealerAutomationApi } from './api';
+import type { HealerAutomationApi, MetricsSnapshot, SuggestionsFilter } from './api';
+import type { OutputWriteResult } from './outputWrite';
 
 /** The registered `obsidian://sgh` handler: accepts protocol params, never rejects. */
 export type SghUriHandler = (params: Record<string, unknown>) => Promise<void>;
@@ -17,6 +21,8 @@ export type SghUriHandler = (params: Record<string, unknown>) => Promise<void>;
 export interface UriHandlerDeps {
 	readonly automation: HealerAutomationApi;
 	readonly notify: (message: string) => void;
+	/** Injected hidden-root JSON writer: receives the validated facade value. */
+	readonly output?: (path: string, payload: unknown) => Promise<OutputWriteResult>;
 }
 
 const PARSE_NOTICE = 'Semantic Graph Healer: automation failed (parse)';
@@ -26,26 +32,52 @@ const envelopeSchema = z.object({
 	op: z.enum(['analyze', 'suggestions', 'metrics']),
 });
 
-const metricsSchema = z.strictObject({
+const commonShape = {
 	action: z.literal('sgh'),
-	op: z.literal('metrics'),
 	vault: z.optional(z.string().check(z.maxLength(256))),
 	output: z.optional(z.string().check(z.maxLength(1024))),
+};
+
+/** Numeric string parsed to a finite number in [0, 1]; everything else is a parse failure. */
+const minConfidenceSchema = z.pipe(
+	z.string().check(
+		z.maxLength(32),
+		z.refine((raw) => {
+			const trimmed = raw.trim();
+			if (trimmed === '') return false;
+			const value = Number(trimmed);
+			return Number.isFinite(value) && value >= 0 && value <= 1;
+		}, 'minConfidence must be a number between 0 and 1'),
+	),
+	z.transform((raw) => Number(raw.trim())),
+);
+
+const analyzeSchema = z.strictObject({
+	...commonShape,
+	op: z.literal('analyze'),
 });
 
+const metricsSchema = z.strictObject({
+	...commonShape,
+	op: z.literal('metrics'),
+});
+
+const suggestionsSchema = z.strictObject({
+	...commonShape,
+	op: z.literal('suggestions'),
+	kind: z.optional(z.string().check(z.maxLength(1024))),
+	detector: z.optional(z.string().check(z.maxLength(1024))),
+	note: z.optional(z.string().check(z.maxLength(1024))),
+	minConfidence: z.optional(minConfidenceSchema),
+});
+
+/** Formats one typed failure Notice; only vault errors carry their message detail. */
 function failureNotice(error: { readonly kind: string; readonly message?: string }): string {
 	const detail = error.kind === 'vault' && error.message !== undefined ? `: ${error.message}` : '';
 	return `Semantic Graph Healer: automation failed (${error.kind})${detail}`;
 }
 
-function metricsSummary(value: {
-	readonly detection: {
-		readonly graph: { readonly nodes: number; readonly edges: number };
-	} | null;
-	readonly analysis: {
-		readonly summary: { readonly notes: number; readonly edges: number };
-	} | null;
-}): string {
+function metricsSummary(value: MetricsSnapshot): string {
 	const detection =
 		value.detection === null
 			? 'not_run'
@@ -57,49 +89,152 @@ function metricsSummary(value: {
 	return `Metrics: detection ${detection}; analysis ${analysis}`;
 }
 
+/**
+ * Delivers one ok facade value as either the summary Notice or the hidden-root
+ * JSON file. A writer failure or rejection becomes one typed Notice and never
+ * escapes; no raw URI parameter value is echoed in a failure line.
+ */
+async function deliver(
+	deps: UriHandlerDeps,
+	outputPath: string | undefined,
+	payload: unknown,
+	summary: () => string,
+): Promise<void> {
+	if (outputPath === undefined) {
+		deps.notify(summary());
+		return;
+	}
+	if (deps.output === undefined) {
+		deps.notify('Semantic Graph Healer: automation failed (write_failed)');
+		return;
+	}
+	let written: OutputWriteResult;
+	try {
+		written = await deps.output(outputPath, payload);
+	} catch {
+		deps.notify('Semantic Graph Healer: automation failed (write_failed)');
+		return;
+	}
+	if (!written.ok) {
+		deps.notify(failureNotice(written.error));
+		return;
+	}
+	deps.notify(`Automation output saved to ${written.path}`);
+}
+
+function filterOf(parsed: {
+	readonly kind?: string | undefined;
+	readonly detector?: string | undefined;
+	readonly minConfidence?: number | undefined;
+	readonly note?: string | undefined;
+}): SuggestionsFilter {
+	return {
+		...(parsed.kind === undefined ? {} : { kind: parsed.kind }),
+		...(parsed.detector === undefined ? {} : { detector: parsed.detector }),
+		...(parsed.minConfidence === undefined ? {} : { minConfidence: parsed.minConfidence }),
+		...(parsed.note === undefined ? {} : { note: parsed.note }),
+	};
+}
+
 async function route(deps: UriHandlerDeps, raw: Record<string, unknown>): Promise<void> {
 	const envelope = envelopeSchema.safeParse(raw);
 	if (!envelope.success) {
 		deps.notify(PARSE_NOTICE);
 		return;
 	}
-	if (envelope.data.op !== 'metrics') {
-		// analyze/suggestions and the hidden-root output writer land with the
-		// next tasks; until then they are rejected like any unknown op.
-		deps.notify(PARSE_NOTICE);
-		return;
+	switch (envelope.data.op) {
+		case 'analyze': {
+			const parsed = analyzeSchema.safeParse(raw);
+			if (!parsed.success) {
+				deps.notify(PARSE_NOTICE);
+				return;
+			}
+			let result: Awaited<ReturnType<HealerAutomationApi['runAnalysis']>>;
+			try {
+				result = await deps.automation.runAnalysis();
+			} catch (cause) {
+				deps.notify(failureNotice(toGraphError(cause)));
+				return;
+			}
+			if (!result.ok) {
+				deps.notify(failureNotice(result.error));
+				return;
+			}
+			const value: AnalysisReport = result.value;
+			await deliver(
+				deps,
+				parsed.data.output,
+				value,
+				() => `Analysis: ${value.summary.notes} notes, ${value.summary.edges} edges`,
+			);
+			return;
+		}
+		case 'suggestions': {
+			const parsed = suggestionsSchema.safeParse(raw);
+			if (!parsed.success) {
+				deps.notify(PARSE_NOTICE);
+				return;
+			}
+			let result: ReturnType<HealerAutomationApi['getSuggestions']>;
+			try {
+				result = deps.automation.getSuggestions(filterOf(parsed.data));
+			} catch (cause) {
+				deps.notify(failureNotice(toGraphError(cause)));
+				return;
+			}
+			if (!result.ok) {
+				deps.notify(failureNotice(result.error));
+				return;
+			}
+			const value = result.value;
+			await deliver(
+				deps,
+				parsed.data.output,
+				value,
+				() => `Suggestions: ${value.length} suggestion(s)`,
+			);
+			return;
+		}
+		case 'metrics': {
+			const parsed = metricsSchema.safeParse(raw);
+			if (!parsed.success) {
+				deps.notify(PARSE_NOTICE);
+				return;
+			}
+			let result: ReturnType<HealerAutomationApi['getMetrics']>;
+			try {
+				result = deps.automation.getMetrics();
+			} catch (cause) {
+				deps.notify(failureNotice(toGraphError(cause)));
+				return;
+			}
+			if (!result.ok) {
+				deps.notify(failureNotice(result.error));
+				return;
+			}
+			const value = result.value;
+			await deliver(deps, parsed.data.output, value, () => metricsSummary(value));
+			return;
+		}
 	}
-	const parsed = metricsSchema.safeParse(raw);
-	if (!parsed.success) {
-		deps.notify(PARSE_NOTICE);
-		return;
-	}
-	if (parsed.data.output !== undefined) {
-		deps.notify(PARSE_NOTICE);
-		return;
-	}
-	let result: ReturnType<HealerAutomationApi['getMetrics']>;
-	try {
-		result = deps.automation.getMetrics();
-	} catch (cause) {
-		deps.notify(failureNotice(toGraphError(cause)));
-		return;
-	}
-	if (!result.ok) {
-		deps.notify(failureNotice(result.error));
-		return;
-	}
-	deps.notify(metricsSummary(result.value));
 }
 
 /** Creates the single `sgh` protocol handler; the returned promise always resolves. */
 export function createSghUriHandler(deps: UriHandlerDeps): SghUriHandler {
+	const safeNotify = (message: string): void => {
+		try {
+			deps.notify(message);
+		} catch {
+			// A throwing notifier must never reject the protocol dispatcher promise.
+		}
+	};
+	const safeDeps: UriHandlerDeps = { ...deps, notify: safeNotify };
 	return (params: Record<string, unknown>) => {
 		return (async () => {
 			try {
-				await route(deps, params);
+				await route(safeDeps, params);
 			} catch (cause) {
-				deps.notify(failureNotice(toGraphError(cause)));
+				safeNotify(failureNotice(toGraphError(cause)));
 			}
 		})();
 	};

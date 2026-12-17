@@ -4,12 +4,14 @@ import {
 	Platform,
 	Plugin,
 	TFile,
+	normalizePath,
 	parseLinktext,
 	requestUrl,
 	type EventRef,
 } from 'obsidian';
 import { createAutomationApi, type HealerAutomationApi } from './automation/api';
 import { buildRunAnalysisCommand } from './automation/commands';
+import { writeAutomationJson } from './automation/outputWrite';
 import { createSghUriHandler } from './automation/uri';
 import { MetadataCacheOracle } from './adapters/metadataCacheOracle';
 import { NativeCanvasSource } from './adapters/nativeCanvasSource';
@@ -545,6 +547,19 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 			notify: (message) => {
 				new Notice(message);
 			},
+			// Hidden `.sgh/` JSON sink through the DataAdapter seam only - never
+			// vault.create/modify - with the path invariants re-checked after normalizePath.
+			output: (path, payload) =>
+				writeAutomationJson(
+					{
+						exists: (target) => this.app.vault.adapter.exists(target),
+						mkdir: (target) => this.app.vault.adapter.mkdir(target),
+						write: (target, data) => this.app.vault.adapter.write(target, data),
+						normalizePath: (target) => normalizePath(target),
+					},
+					path,
+					payload,
+				),
 		});
 		this.registerObsidianProtocolHandler('sgh', (params) => {
 			void uriHandler(params);
