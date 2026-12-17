@@ -657,7 +657,7 @@ async function mountView3d(
 			for (const item of labelItems) {
 				const position = positionOf(item.path);
 				if (position === undefined || width <= 0 || height <= 0) {
-					item.span.style.display = 'none';
+					item.span.classList.add('sgh-3d-label-hidden');
 					continue;
 				}
 				projected.set(position[0], position[1], position[2]).project(camera);
@@ -669,12 +669,12 @@ async function mountView3d(
 					projected.y < -1 ||
 					projected.y > 1
 				) {
-					item.span.style.display = 'none';
+					item.span.classList.add('sgh-3d-label-hidden');
 					continue;
 				}
 				const x = (projected.x * 0.5 + 0.5) * width;
 				const y = (1 - (projected.y * 0.5 + 0.5)) * height;
-				item.span.style.display = '';
+				item.span.classList.remove('sgh-3d-label-hidden');
 				item.span.style.transform = `translate(${x}px, ${y}px) translate(-50%, -50%)`;
 			}
 		};

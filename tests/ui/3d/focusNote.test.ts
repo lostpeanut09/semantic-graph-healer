@@ -54,7 +54,7 @@ function fakeWorkspace(options: FakeOptions = {}) {
 	const workspace: LeafWorkspace = {
 		getLeavesOfType: (type) => {
 			calls.push(`getLeavesOfType:${type}`);
-			return existing as { length: number } & ArrayLike<unknown>;
+			return existing;
 		},
 		revealLeaf: async (leaf) => {
 			calls.push('revealLeaf');

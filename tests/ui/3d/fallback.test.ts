@@ -294,7 +294,7 @@ describe('window migration', () => {
 					kind === 'webgl2' ? {} : null) as HTMLCanvasElement['getContext'];
 			}
 			return element;
-		}) as typeof migratedDoc.createElement;
+		});
 		const mainCreate = document.createElement.bind(document);
 		const mainSpy = vi.spyOn(document, 'createElement').mockImplementation(((
 			tag: string,
@@ -306,7 +306,7 @@ describe('window migration', () => {
 					kind === 'webgl2' ? {} : null) as HTMLCanvasElement['getContext'];
 			}
 			return element;
-		}) as typeof document.createElement);
+		}));
 
 		try {
 			const view = new View3d(leaf, {

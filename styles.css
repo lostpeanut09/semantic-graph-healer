@@ -25,6 +25,9 @@
 	text-shadow: 0 0 2px var(--background-primary);
 	white-space: nowrap;
 }
+.sgh-3d-label-hidden {
+	display: none;
+}
 .sgh-3d-fallback,
 .sgh-3d-failure {
 	padding: 1em;
