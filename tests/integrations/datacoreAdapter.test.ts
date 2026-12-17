@@ -16,7 +16,7 @@ import { createDatacoreFake } from './fakes';
  */
 
 const makeBreaker = (retryBudget = 0): CircuitBreaker =>
-	new CircuitBreaker('datacore', { now: () => 0, retryBudget });
+	new CircuitBreaker('datacore', { now: () => 0, constants: { retryBudget } });
 
 const makeAdapter = (plugin: unknown, breaker = makeBreaker()): DatacoreAdapter =>
 	createDatacoreAdapter({ plugin, breaker });
@@ -140,15 +140,20 @@ describe('Datacore adapter readPage', () => {
 	});
 
 	it('returns typed unavailable when the api or its methods are absent', async () => {
-		const plugins: unknown[] = [
+		const pageAbsent: unknown[] = [
 			undefined,
 			{},
 			{ api: {} },
 			{ api: { tryQuery: () => Promise.resolve({ successful: true, value: [] }) } },
-			{ api: { page: () => ({}) } },
 		];
-		for (const plugin of plugins) {
+		for (const plugin of pageAbsent) {
 			const result = await makeAdapter(plugin).readPage('notes/alpha.md');
+			expect(result.ok).toBe(false);
+			if (!result.ok) expect(result.error.kind).toBe('unavailable');
+		}
+		const queryAbsent: unknown[] = [undefined, {}, { api: {} }, { api: { page: () => ({}) } }];
+		for (const plugin of queryAbsent) {
+			const result = await makeAdapter(plugin).tryQuery('LIST');
 			expect(result.ok).toBe(false);
 			if (!result.ok) expect(result.error.kind).toBe('unavailable');
 		}

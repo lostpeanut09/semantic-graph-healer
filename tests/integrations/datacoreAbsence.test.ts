@@ -65,7 +65,7 @@ describe('Datacore adapter absence paths', () => {
 		for (const plugin of hostilePlugins()) {
 			const adapter = createDatacoreAdapter({
 				plugin,
-				breaker: new CircuitBreaker('datacore', { now: () => 0, retryBudget: 0 }),
+				breaker: new CircuitBreaker('datacore', { now: () => 0, constants: { retryBudget: 0 } }),
 			});
 			const page = await adapter.readPage('notes/alpha.md');
 			const query = await adapter.tryQuery('LIST');
@@ -82,7 +82,7 @@ describe('Datacore adapter absence paths', () => {
 		const baseline = vi.getTimerCount();
 		const breaker = new CircuitBreaker('datacore', {
 			now: () => 0,
-			retryBudget: 0,
+			constants: { retryBudget: 0 },
 		});
 		const deferred = createDeferred();
 		const adapter = createDatacoreAdapter({
@@ -123,7 +123,10 @@ describe('Datacore adapter absence paths', () => {
 			},
 		};
 		let now = 0;
-		const breaker = new CircuitBreaker('datacore', { now: () => now, retryBudget: 0 });
+		const breaker = new CircuitBreaker('datacore', {
+			now: () => now,
+			constants: { retryBudget: 0 },
+		});
 		const adapter = createDatacoreAdapter({ plugin, breaker });
 
 		for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -148,7 +151,7 @@ describe('Datacore adapter absence paths', () => {
 		const plugin = createDatacoreFake();
 		const adapter = createDatacoreAdapter({
 			plugin,
-			breaker: new CircuitBreaker('datacore', { now: () => 0, retryBudget: 0 }),
+			breaker: new CircuitBreaker('datacore', { now: () => 0, constants: { retryBudget: 0 } }),
 		});
 
 		await adapter.readPage('notes/alpha.md');
@@ -169,7 +172,7 @@ describe('Datacore adapter absence paths', () => {
 			const source = new NativeMetadataSource(app);
 			const adapter = createDatacoreAdapter({
 				plugin,
-				breaker: new CircuitBreaker('datacore', { now: () => 0, retryBudget: 0 }),
+				breaker: new CircuitBreaker('datacore', { now: () => 0, constants: { retryBudget: 0 } }),
 			});
 			await adapter.readPage('notes/alpha.md');
 			await adapter.tryQuery('LIST');
@@ -191,7 +194,7 @@ describe('Datacore adapter absence paths', () => {
 				tryQuery: () => Promise.reject(new Error('boom')),
 			},
 		};
-		const breaker = new CircuitBreaker('datacore', { now: () => 0, retryBudget: 0 });
+		const breaker = new CircuitBreaker('datacore', { now: () => 0, constants: { retryBudget: 0 } });
 		const adapter = createDatacoreAdapter({ plugin, breaker });
 		const unhandled: unknown[] = [];
 		const onUnhandled = (reason: unknown): void => {
@@ -205,7 +208,7 @@ describe('Datacore adapter absence paths', () => {
 				expect(page.ok).toBe(false);
 				expect(query.ok).toBe(false);
 			}
-			await new Promise((resolve) => setTimeout(resolve, 0));
+			await new Promise((resolve) => window.setTimeout(resolve, 0));
 		} finally {
 			process.off('unhandledRejection', onUnhandled);
 		}
