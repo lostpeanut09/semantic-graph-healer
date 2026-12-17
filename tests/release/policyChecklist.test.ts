@@ -50,6 +50,9 @@ const README_LINES = {
 	aiHeading: '## AI and network use',
 	network: 'Nothing leaves this device by default: with no provider configured the plugin makes no network calls.',
 	telemetry: 'The plugin collects no telemetry.',
+	privacyHeading: '## Privacy',
+	telemetryNone: 'Telemetry: none - no analytics, no crash reporting, no usage metrics.',
+	installationHeading: '## Installation',
 	testVault: 'All development happens in the dedicated `test-vault/` directory.',
 	license: 'GPL-3.0-or-later. See LICENSE.',
 };
@@ -60,6 +63,9 @@ const VALID_README = [
 	README_LINES.aiHeading,
 	README_LINES.network,
 	README_LINES.telemetry,
+	README_LINES.privacyHeading,
+	README_LINES.telemetryNone,
+	README_LINES.installationHeading,
 	'## Development',
 	README_LINES.testVault,
 	'## License',
@@ -267,6 +273,25 @@ describe('release policy: README disclosures', () => {
 	it('rejects a README missing the test-vault statement', () => {
 		const joined = joinedProblems({ 'README.md': readmeWithout(README_LINES.testVault) });
 		expect(joined).toMatch(/README/);
+	});
+
+	it('rejects a README missing the privacy section', () => {
+		const joined = joinedProblems({ 'README.md': readmeWithout(README_LINES.privacyHeading) });
+		expect(joined).toMatch(/README/);
+		expect(joined).toMatch(/privacy/i);
+		expect(checkReleasePolicy({ root: fixture({ 'README.md': readmeWithout(README_LINES.privacyHeading) }) }).ok).toBe(false);
+	});
+
+	it('rejects a README missing the formal telemetry-none line', () => {
+		const joined = joinedProblems({ 'README.md': readmeWithout(README_LINES.telemetryNone) });
+		expect(joined).toMatch(/README/);
+		expect(joined).toMatch(/telemetry/i);
+	});
+
+	it('rejects a README missing the installation section', () => {
+		const joined = joinedProblems({ 'README.md': readmeWithout(README_LINES.installationHeading) });
+		expect(joined).toMatch(/README/);
+		expect(joined).toMatch(/installation/i);
 	});
 
 	it('accepts a README carrying every required pattern', () => {

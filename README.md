@@ -7,6 +7,12 @@ An Obsidian plugin that diagnoses and repairs structural problems in large knowl
 - **Obsidian 1.13.2** or later (desktop)
 - `minAppVersion`: **1.13.2**
 
+## Installation
+
+- **Community plugins (stable):** open *Settings → Community plugins → Browse*, search for **Semantic Graph Healer**, then **Install** and **Enable**.
+- **BRAT (beta builds):** install [BRAT](https://github.com/TfTHacker/obsidian42-brat), run *BRAT: Add a beta plugin for testing*, enter `lostpeanut09/semantic-graph-healer`, select the release, then enable **Semantic Graph Healer**.
+- **Manual:** copy `main.js`, `manifest.json` and `styles.css` into `<vault>/.obsidian/plugins/semantic-graph-healer/` and enable the plugin from *Community plugins*.
+
 ## Development
 
 All development and testing happens in the dedicated `test-vault/` directory. Development and testing are local-only: with no provider configured the plugin makes no network calls, and the only network paths are the AI routes you explicitly configure (see "AI and network use" below), such as Ollama on `localhost`. The author's personal vault (`<protected vault>`) is never a dev/test target.
@@ -39,6 +45,22 @@ The optional in-plugin embeddings CDN route, only when you explicitly enable it,
 The optional System-1 route calls the Jev-compatible API at the endpoint you entered for System-1 (no locality is enforced on that address). Its probabilities are uncalibrated: they are not validated on your vault and may be wrong, and deterministic scoring remains authoritative.
 
 API keys are stored in the device keychain (SecretStorage), never in settings or logs. The plugin collects no telemetry.
+
+## Privacy
+
+Semantic Graph Healer is local-first: it has no telemetry, no analytics and no ads. Data stays on your device unless you explicitly configure a route that sends it.
+
+Exactly what can leave the device, and when:
+
+- **AI provider (only when you configure one):** prompts and bounded note excerpts go to the endpoint you entered (Ollama, LocalAI or an OpenAI-compatible API; localhost by default, a cloud endpoint only when you select one).
+- **Embeddings CDN (only when you explicitly enable the in-plugin CDN route):** the pinned transformers.js build is fetched from jsDelivr - executed only after its SHA-256 matches the digest pinned in code - together with the ONNX runtime from the same package directory, and model weights from the Hugging Face hub at `https://huggingface.co/<model-id>`.
+- **System-1 tribunal (only when you configure it):** requests go to the Jev-compatible endpoint you entered; no locality is enforced on that address.
+
+What is stored locally: analysis output under `.sgh/`, settings in `data.json`, and IndexedDB caches for the index and repair history. API keys live in the OS keychain through Obsidian's SecretStorage, never in settings or logs.
+
+**Telemetry: none** - no analytics, no crash reporting, no usage metrics.
+
+Contact: open an issue at <https://github.com/lostpeanut09/semantic-graph-healer/issues> for any privacy question.
 
 ## Automation and URI contract
 

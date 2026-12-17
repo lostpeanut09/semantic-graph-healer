@@ -35,6 +35,21 @@ export const README_REQUIRED_PATTERNS = [
 		description: 'test-vault development statement',
 		pattern: /test-vault|test vault/i,
 	},
+	{
+		id: 'privacy-statement',
+		description: 'privacy statement section',
+		pattern: /## Privacy/,
+	},
+	{
+		id: 'telemetry-none',
+		description: 'formal telemetry-none disclosure',
+		pattern: /Telemetry: none/i,
+	},
+	{
+		id: 'installation',
+		description: 'installation section',
+		pattern: /## Installation/,
+	},
 ];
 
 // Mirrors checks/phase2-checks.ps1 (Test-BannedSubstrings): the built bundle

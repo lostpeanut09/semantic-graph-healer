@@ -115,6 +115,56 @@ describe('README.md automation and URI contract', () => {
 	});
 });
 
+/** The text of the `## <heading>` section, from its heading line to the next h2. */
+function section(doc: string, heading: string): string {
+	const lines = doc.split('\n');
+	const start = lines.findIndex((line) => line.trim() === `## ${heading}`);
+	if (start < 0) return '';
+	const end = lines.findIndex((line, index) => index > start && /^##\s/.test(line));
+	return lines.slice(start, end < 0 ? undefined : end).join('\n');
+}
+
+describe('README.md privacy and installation', () => {
+	it('has a consolidated Privacy section: what leaves the device, when, and what is stored locally', () => {
+		if (!existsSync(readme)) expect.fail('README.md does not exist');
+		const privacy = section(readFileSync(readme, 'utf8'), 'Privacy');
+		expect(privacy, 'README has no ## Privacy section').not.toBe('');
+		expect(privacy).toMatch(/no telemetry/i);
+		expect(privacy).toMatch(/no analytics/i);
+		expect(privacy).toMatch(/no ads/i);
+		expect(privacy).toMatch(/data stays on (your|the) device/i);
+		// Exactly what leaves the device and when.
+		expect(privacy).toMatch(/provider/i);
+		expect(privacy).toMatch(/SHA-256/);
+		expect(privacy).toMatch(/Hugging Face/);
+		expect(privacy).toMatch(/System-1/);
+		// What is stored locally.
+		expect(privacy).toMatch(/\.sgh\//);
+		expect(privacy).toMatch(/data\.json/);
+		expect(privacy).toMatch(/IndexedDB/);
+		expect(privacy).toMatch(/SecretStorage|keychain/i);
+		expect(privacy).toMatch(/contact/i);
+	});
+
+	it('states the formal telemetry-none disclosure line', () => {
+		if (!existsSync(readme)) expect.fail('README.md does not exist');
+		const c = readFileSync(readme, 'utf8');
+		expect(c).toMatch(/Telemetry: none/i);
+		expect(c).toMatch(/no analytics/i);
+		expect(c).toMatch(/no crash reporting/i);
+		expect(c).toMatch(/no usage metrics/i);
+	});
+
+	it('has an Installation section with the community-plugins path and the BRAT beta path', () => {
+		if (!existsSync(readme)) expect.fail('README.md does not exist');
+		const install = section(readFileSync(readme, 'utf8'), 'Installation');
+		expect(install, 'README has no ## Installation section').not.toBe('');
+		expect(install).toMatch(/community plugins/i);
+		expect(install).toMatch(/BRAT/);
+		expect(install).toContain('lostpeanut09/semantic-graph-healer');
+	});
+});
+
 describe('README.md optional integrations', () => {
 	it('documents the three optional integrations with their tested pins', () => {
 		if (!existsSync(readme)) expect.fail('README.md does not exist');
