@@ -707,7 +707,9 @@ describe('automation commands', () => {
 			async () => saved,
 			notify,
 		);
-		expect(() => rejecting.callback?.()).not.toThrow();
+		expect(() => {
+			rejecting.callback?.();
+		}).not.toThrow();
 		await vi.waitFor(() => expect(notify).toHaveBeenCalledTimes(1));
 		expect(notify).toHaveBeenCalledWith(
 			'Semantic Graph Healer: export failed (vault): analysis died',
@@ -721,7 +723,9 @@ describe('automation commands', () => {
 			async () => saved,
 			syncNotify,
 		);
-		expect(() => syncThrow.callback?.()).not.toThrow();
+		expect(() => {
+			syncThrow.callback?.();
+		}).not.toThrow();
 		await vi.waitFor(() => expect(syncNotify).toHaveBeenCalledTimes(1));
 		expect(syncNotify).toHaveBeenCalledWith(
 			'Semantic Graph Healer: export failed (vault): sync boom',
@@ -754,7 +758,9 @@ describe('automation commands', () => {
 			},
 			rejectNotify,
 		);
-		expect(() => rejecting.callback?.()).not.toThrow();
+		expect(() => {
+			rejecting.callback?.();
+		}).not.toThrow();
 		await vi.waitFor(() => expect(rejectNotify).toHaveBeenCalledTimes(1));
 		expect(rejectNotify).toHaveBeenCalledWith(
 			'Semantic Graph Healer: analysis failed (vault): run died',
@@ -767,7 +773,9 @@ describe('automation commands', () => {
 			},
 			syncNotify,
 		);
-		expect(() => syncThrow.callback?.()).not.toThrow();
+		expect(() => {
+			syncThrow.callback?.();
+		}).not.toThrow();
 		await vi.waitFor(() => expect(syncNotify).toHaveBeenCalledTimes(1));
 		expect(syncNotify).toHaveBeenCalledWith(
 			'Semantic Graph Healer: analysis failed (vault): sync run died',
