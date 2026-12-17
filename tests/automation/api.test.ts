@@ -4,6 +4,7 @@ import { NativeMetadataSource } from '../../src/adapters/nativeMetadataSource';
 import { createAutomationApi } from '../../src/automation/api';
 import { initialIndexState } from '../../src/core/index/indexState';
 import { InlineGraphRunner } from '../../src/core/index/inlineGraphRunner';
+import type { TypedEdge } from '../../src/model/graph';
 import { DetectionService } from '../../src/services/detectionService';
 import { createConfiguredApp } from '../conftest';
 import { MOCK_VAULT_FILES } from '../fixtures/mockVault';
@@ -14,8 +15,7 @@ async function realDetectionService(): Promise<DetectionService> {
 	const source = new NativeMetadataSource(app);
 	const runner = new InlineGraphRunner();
 	const markdown = app.vault.getMarkdownFiles().map((file) => file.path);
-	const upserts: Array<{ path: string; edges: ReturnType<typeof source.edgesForPath> extends
-		{ ok: true; value: infer E } ? E : never }> = [];
+	const upserts: Array<{ path: string; edges: TypedEdge[] }> = [];
 	for (const path of markdown) {
 		const edges = source.edgesForPath(path);
 		if (!edges.ok) throw new Error(`fixture edgesForPath failed: ${edges.error.kind}`);
@@ -66,7 +66,7 @@ describe('HealerAutomationApi facade', () => {
 
 		expect(run).toHaveBeenCalledTimes(1);
 		expect(analyze).toHaveBeenCalledTimes(1);
-		expect(run.mock.invocationCallOrder[0]).toBeLessThan(analyze.mock.invocationCallOrder[0] ?? 0);
+		expect(run.mock.invocationCallOrder[0] ?? 0).toBeLessThan(analyze.mock.invocationCallOrder[0] ?? 0);
 		expect(result.ok).toBe(true);
 		if (result.ok) expect(result.value.summary.notes).toBeGreaterThan(0);
 	});

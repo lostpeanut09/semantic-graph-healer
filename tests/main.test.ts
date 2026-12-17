@@ -647,12 +647,14 @@ describe('SemanticGraphHealerPlugin', () => {
 			return { app, plugin };
 		};
 
-		const noticeMessages = (
-			spy: ReturnType<typeof vi.spyOn>,
-		): string[] =>
+		const noticeMessages = (spy: {
+			readonly mock: { readonly calls: ReadonlyArray<readonly unknown[]> };
+		}): string[] =>
 			spy.mock.calls.map((args) => {
-				const message = args[0] as unknown;
-				return typeof message === 'string' ? message : ((message as { textContent?: string }).textContent ?? '');
+				const message = args[0];
+				return typeof message === 'string'
+					? message
+					: ((message as { textContent?: string }).textContent ?? '');
 			});
 
 		it('exposes the five-method automation facade, registers the sgh handler once and the run-analysis command', async () => {

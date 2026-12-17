@@ -8,6 +8,9 @@ import {
 	requestUrl,
 	type EventRef,
 } from 'obsidian';
+import { createAutomationApi, type HealerAutomationApi } from './automation/api';
+import { buildRunAnalysisCommand } from './automation/commands';
+import { createSghUriHandler } from './automation/uri';
 import { MetadataCacheOracle } from './adapters/metadataCacheOracle';
 import { NativeCanvasSource } from './adapters/nativeCanvasSource';
 import { linktextPath, resolveLinkpath } from './adapters/linkPaths';
@@ -323,6 +326,10 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 	// One-time embedding-cache degradation Notice (quota/memory), mirroring
 	// the worker-mode one-time Notice discipline.
 	private embeddingCacheDegradedNotified = false;
+	// Public automation contract: exactly the five facade methods, delegating
+	// lazily to the services built after layout ready. External scripts read it
+	// from `app.plugins.getPlugin('semantic-graph-healer').automation`.
+	automation!: HealerAutomationApi;
 	// The note count captured at pipeline setup: the first published state still has
 	// progress.total 0, so the one-time worker Notice must not read it from there.
 	private workerModeNoteCount = 0;
@@ -438,6 +445,13 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 		}
 		this.metadataSource = new NativeMetadataSource(this.app, (ref) => this.registerEvent(ref));
 		this.capabilityMatrix = new CapabilityMatrix(this.app);
+		// Automation facade: lazy getters so the five-method contract exists from
+		// onload while the services are built after layout ready.
+		this.automation = createAutomationApi({
+			getDetection: () => this.detectionService,
+			getRepair: () => this.repairService ?? null,
+			now: () => Date.now(),
+		});
 		// INF-01: one cleanup path - Component.register runs dispose on unload, which
 		// terminates the worker, revokes its Blob URL and rejects pending requests.
 		this.workerHost = new WorkerHost({ source: ANALYSIS_WORKER_SOURCE });
@@ -523,6 +537,18 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 			});
 		});
 		this.addCommand(buildOpen3dCommand((path) => this.open3d(path)));
+		this.addCommand(buildRunAnalysisCommand(() => this.automation.runAnalysis()));
+		// One registered protocol handler for the whole `sgh` namespace; the
+		// operation lives in `op` (Obsidian owns the `action` field).
+		const uriHandler = createSghUriHandler({
+			automation: this.automation,
+			notify: (message) => {
+				new Notice(message);
+			},
+		});
+		this.registerObsidianProtocolHandler('sgh', (params) => {
+			void uriHandler(params);
+		});
 		for (const cmd of buildCommands(this.capabilityMatrix, undefined, () => {
 			// Live cache status in diagnostics, so "degraded" is
 			// distinguishable from "no close notes" at a glance.

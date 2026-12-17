@@ -28,7 +28,10 @@ describe('sgh URI handler', () => {
 	it('rejects an unknown or missing op with a typed parse notice and zero facade calls', async () => {
 		const automation = spyAutomation();
 		const notifier = createFakeNotifier();
-		const handler = createSghUriHandler({ automation, notify: notifier.notify });
+		const handler = createSghUriHandler({
+			automation,
+			notify: (message) => notifier.notify(message),
+		});
 
 		await handler({ action: 'sgh', op: 'bogus' });
 		await handler({ action: 'sgh' });
@@ -45,7 +48,10 @@ describe('sgh URI handler', () => {
 	it('accepts action sgh with optional vault and rejects a token param with zero calls', async () => {
 		const automation = spyAutomation();
 		const notifier = createFakeNotifier();
-		const handler = createSghUriHandler({ automation, notify: notifier.notify });
+		const handler = createSghUriHandler({
+			automation,
+			notify: (message) => notifier.notify(message),
+		});
 
 		await handler({ action: 'sgh', op: 'metrics', vault: 'MyVault' });
 

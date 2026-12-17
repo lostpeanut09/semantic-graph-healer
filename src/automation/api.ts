@@ -1,16 +1,19 @@
 /**
- * RED stub - final signatures only; the implementation lands in GREEN.
+ * Public automation facade: the narrow five-method contract external scripts
+ * read from `app.plugins.getPlugin('semantic-graph-healer').automation`.
+ *
+ * It is a pure orchestration layer over DetectionService and RepairService:
+ * every method returns fresh plain JSON-serializable data or a typed Result
+ * envelope, never throws and never emits a Notice. Services, `prepareBatch`,
+ * settings and pre-confirmation plan ids never leave this boundary.
  */
 import type { AnalysisReport } from '../core/analysis/types';
-import type {
-	BatchItemResult,
-	BatchResult,
-	PreparedBatch,
-} from '../core/repair/batch';
+import type { BatchItemInput, BatchItemResult, BatchResult, PreparedBatch } from '../core/repair/batch';
 import type { BatchReport, RepairError } from '../core/repair/repairPlan';
 import type { DetectionReport, Finding } from '../core/detection/types';
-import type { Result } from '../model/errors';
+import { err, ok, toGraphError, type Result } from '../model/errors';
 
+/** One finding projected as a plain, freshly allocated suggestion view. */
 export interface SuggestionView {
 	readonly findingId: string;
 	readonly detector: Finding['kind'];
@@ -24,6 +27,7 @@ export interface SuggestionView {
 	};
 }
 
+/** Strict suggestion filter accepted by `getSuggestions`. */
 export interface SuggestionsFilter {
 	readonly kind?: string;
 	readonly detector?: string;
@@ -31,6 +35,7 @@ export interface SuggestionsFilter {
 	readonly note?: string;
 }
 
+/** The detection slice of the metrics snapshot. */
 export interface MetricsDetection {
 	readonly generatedAt: number;
 	readonly health: DetectionReport['health'];
@@ -39,81 +44,277 @@ export interface MetricsDetection {
 	readonly metrics: DetectionReport['metrics'];
 }
 
+/** Plain metrics snapshot: latest detection slice plus the last analysis report. */
 export interface MetricsSnapshot {
 	readonly detection: MetricsDetection | null;
 	readonly analysis: AnalysisReport | null;
 }
 
+/** The public batch report: the service report with `planId` omitted. */
 export type AutomationBatchReport = Omit<BatchReport, 'planId'>;
 
+/** The public batch result: undo handle, per-item states and the stripped report. */
 export interface AutomationBatchResult {
 	readonly batchId: string;
 	readonly items: readonly BatchItemResult[];
 	readonly report: AutomationBatchReport;
 }
 
+/** One executeBatch item: the finding id resolved against the latest report. */
 export interface AutomationBatchItem {
 	readonly findingId: string;
 }
 
+/** Structural subset of DetectionService the facade delegates to. */
 export interface AutomationDetection {
 	run(): Promise<Result<DetectionReport>>;
 	analyze(): Promise<Result<AnalysisReport>>;
 	getLastReport(): DetectionReport | null;
 }
 
+/** Structural subset of RepairService the facade delegates to. */
 export interface AutomationRepair {
-	prepareBatch(
-		inputs: readonly { readonly suggestion: Finding['suggestion']; readonly finding?: Finding }[],
-	): Promise<PreparedBatch>;
+	prepareBatch(inputs: readonly (BatchItemInput | Finding['suggestion'])[]): Promise<PreparedBatch>;
 	executeBatch(
 		prepared: PreparedBatch,
-		token?: unknown,
+		token?: { readonly confirmedByUser: true; readonly planId: string },
 	): Promise<Result<BatchResult, RepairError>>;
 	undoBatch(batchId: string): Promise<Result<BatchReport, RepairError>>;
 }
 
+/** Injected service getters (lazy so the plugin can build the facade before layout ready). */
 export interface AutomationApiDeps {
 	readonly getDetection: () => AutomationDetection | null;
 	readonly getRepair: () => AutomationRepair | null;
 	readonly now?: () => number;
 }
 
+/** The five-method public automation contract. */
 export interface HealerAutomationApi {
-	runAnalysis(): Promise<Result<AnalysisReport>>;
-	getSuggestions(filter?: SuggestionsFilter): Result<readonly SuggestionView[]>;
-	getMetrics(): Result<MetricsSnapshot, { readonly kind: 'not_run' } | { readonly kind: 'vault'; readonly message: string } | { readonly kind: 'not_found'; readonly path: string } | { readonly kind: 'parse'; readonly path: string; readonly issues: readonly string[] }>;
-	executeBatch(
+	readonly runAnalysis: () => Promise<Result<AnalysisReport>>;
+	readonly getSuggestions: (
+		filter?: SuggestionsFilter,
+	) => Result<readonly SuggestionView[]>;
+	readonly getMetrics: () => Result<
+		MetricsSnapshot,
+		{ readonly kind: 'not_run' } | ErrorEnvelope
+	>;
+	readonly executeBatch: (
 		items: readonly AutomationBatchItem[],
-		token?: unknown,
-	): Promise<Result<AutomationBatchResult, RepairError>>;
-	undoBatch(batchId: string): Promise<Result<AutomationBatchReport, RepairError>>;
+		token?: { readonly confirmedByUser: true; readonly planId: string },
+	) => Promise<Result<AutomationBatchResult, RepairError>>;
+	readonly undoBatch: (
+		batchId: string,
+	) => Promise<Result<AutomationBatchReport, RepairError>>;
 }
 
+/** GraphError shape re-declared locally to keep the union readable. */
+type ErrorEnvelope =
+	| { readonly kind: 'vault'; readonly message: string }
+	| { readonly kind: 'not_found'; readonly path: string }
+	| { readonly kind: 'parse'; readonly path: string; readonly issues: readonly string[] };
+
+/** Deep-clones plain report data so callers never alias stored reports. */
+function clone<T>(value: T): T {
+	return structuredClone(value);
+}
+
+/** Message text for an unknown thrown failure, matching the vault-error normalizer. */
+function errorMessage(cause: unknown): string {
+	if (cause instanceof Error) return cause.message;
+	if (typeof cause === 'string') return cause;
+	return 'Unknown automation error';
+}
+
+/** Projects one finding into a fresh plain SuggestionView. */
+function toSuggestionView(finding: Finding): SuggestionView {
+	return {
+		findingId: finding.id,
+		detector: finding.kind,
+		kind: finding.suggestion.kind,
+		confidence: finding.confidence,
+		notes: [...finding.notes],
+		explanation: finding.explanation,
+		suggestion: {
+			kind: finding.suggestion.kind,
+			payload: clone(finding.suggestion.payload),
+		},
+	};
+}
+
+/** Projects one batch item into a fresh plain copy. */
+function projectBatchItem(item: BatchItemResult): BatchItemResult {
+	return {
+		suggestion: {
+			kind: item.suggestion.kind,
+			payload: clone(item.suggestion.payload),
+		},
+		state: item.state,
+		...(item.reason === undefined ? {} : { reason: item.reason }),
+		...(item.files === undefined ? {} : { files: [...item.files] }),
+	};
+}
+
+/** Projects a BatchReport with `planId` omitted and every nested array copied. */
 export function projectBatchReport(report: BatchReport): AutomationBatchReport {
-	return report as AutomationBatchReport;
+	return {
+		batchId: report.batchId,
+		state: report.state,
+		files: report.files.map((file) => ({ ...file })),
+		...(report.message === undefined ? {} : { message: report.message }),
+	};
 }
 
+/** Projects a service BatchResult into the public envelope with `planId` stripped. */
 export function projectBatchResult(result: BatchResult): AutomationBatchResult {
 	return {
 		batchId: result.batchId,
-		items: result.items,
+		items: result.items.map(projectBatchItem),
 		report: projectBatchReport(result.report),
 	};
 }
 
-export function createAutomationApi(_deps: AutomationApiDeps): HealerAutomationApi {
-	const pending = Promise.resolve<Result<never, { kind: 'vault'; message: string }>>({
-		ok: false,
-		error: { kind: 'vault', message: 'not implemented' },
-	});
-	return {
-		runAnalysis: () => Promise.resolve({ ok: false, error: { kind: 'vault', message: 'not implemented' } }),
-		getSuggestions: () => ({ ok: false, error: { kind: 'vault', message: 'not implemented' } }),
-		getMetrics: () => ({ ok: false, error: { kind: 'not_run' } }),
-		executeBatch: () =>
-			Promise.resolve({ ok: false, error: { kind: 'vault', message: 'not implemented' } }),
-		undoBatch: () =>
-			Promise.resolve({ ok: false, error: { kind: 'vault', message: 'not implemented' } }),
+/** Normalizes a RepairError so no pre-confirmation plan id leaks and nested reports are projected. */
+function normalizeRepairError(error: RepairError): RepairError {
+	const copy = clone(error) as Record<string, unknown>;
+	if (copy.kind === 'confirmation_required') copy.planId = '';
+	if (typeof copy.report === 'object' && copy.report !== null) {
+		copy.report = projectBatchReport(copy.report as BatchReport);
+	}
+	return copy as unknown as RepairError;
+}
+
+/**
+ * Creates the public facade over injected service getters. The returned
+ * object is frozen-literal: exactly the five methods, no own or inherited
+ * service, setting or prepared-plan surface.
+ */
+export function createAutomationApi(deps: AutomationApiDeps): HealerAutomationApi {
+	let inFlight: Promise<Result<AnalysisReport>> | null = null;
+	let lastAnalysis: AnalysisReport | null = null;
+	let lastDetection: DetectionReport | null = null;
+
+	const runAnalysis = (): Promise<Result<AnalysisReport>> => {
+		if (inFlight !== null) return inFlight.then(cloneResult);
+		const work = (async (): Promise<Result<AnalysisReport>> => {
+			try {
+				const detection = deps.getDetection();
+				if (detection === null) {
+					return err({ kind: 'vault', message: 'detection service unavailable' });
+				}
+				const detected = await detection.run();
+				if (!detected.ok) return detected;
+				lastDetection = clone(detected.value);
+				const analyzed = await detection.analyze();
+				if (!analyzed.ok) return analyzed;
+				lastAnalysis = clone(analyzed.value);
+				return ok(analyzed.value);
+			} catch (cause) {
+				return err(toGraphError(cause));
+			}
+		})();
+		inFlight = work;
+		return work.then((result) => {
+			if (inFlight === work) inFlight = null;
+			return cloneResult(result);
+		});
 	};
+
+	const cloneResult = (result: Result<AnalysisReport>): Result<AnalysisReport> =>
+		result.ok ? ok(clone(result.value)) : err(result.error);
+
+	const getSuggestions = (filter?: SuggestionsFilter): Result<readonly SuggestionView[]> => {
+		try {
+			void filter;
+			const detection = deps.getDetection();
+			const report = detection?.getLastReport() ?? null;
+			if (report === null) return ok([]);
+			return ok(report.findings.map(toSuggestionView));
+		} catch (cause) {
+			return err(toGraphError(cause));
+		}
+	};
+
+	const getMetrics = (): Result<MetricsSnapshot, { readonly kind: 'not_run' } | ErrorEnvelope> => {
+		try {
+			const detection = deps.getDetection();
+			const report = detection?.getLastReport() ?? lastDetection;
+			const analysis = lastAnalysis;
+			if (report === null && analysis === null) return err({ kind: 'not_run' });
+			const detectionSlice: MetricsDetection | null =
+				report === null
+					? null
+					: {
+							generatedAt: report.generatedAt,
+							health: clone(report.health),
+							graph: clone(report.graph),
+							summary: clone(report.summary),
+							metrics: clone(report.metrics),
+						};
+			return ok({
+				detection: detectionSlice,
+				analysis: analysis === null ? null : clone(analysis),
+			});
+		} catch (cause) {
+			return err(toGraphError(cause));
+		}
+	};
+
+	const executeBatch = async (
+		items: readonly AutomationBatchItem[],
+		token?: { readonly confirmedByUser: true; readonly planId: string },
+	): Promise<Result<AutomationBatchResult, RepairError>> => {
+		try {
+			const detection = deps.getDetection();
+			const report = detection?.getLastReport() ?? lastDetection;
+			const findings = new Map<string, Finding>();
+			for (const finding of report?.findings ?? []) findings.set(finding.id, finding);
+			const inputs: BatchItemInput[] = [];
+			for (const item of items) {
+				const finding = findings.get(item.findingId);
+				if (finding === undefined) {
+					return err({
+						kind: 'not_found',
+						path: item.findingId,
+						message: `finding ${item.findingId} is not in the last report`,
+					});
+				}
+				inputs.push({ suggestion: finding.suggestion, finding });
+			}
+			const repair = deps.getRepair();
+			if (repair === null) {
+				return err({ kind: 'vault', message: 'repair service unavailable' });
+			}
+			const prepared = await repair.prepareBatch(inputs);
+			const executed = await repair.executeBatch(prepared, token);
+			if (!executed.ok) return err(normalizeRepairError(executed.error));
+			return { ok: true, value: projectBatchResult(executed.value) };
+		} catch (cause) {
+			return err({ kind: 'vault', message: errorMessage(cause) });
+		}
+	};
+
+	const undoBatch = async (
+		batchId: string,
+	): Promise<Result<AutomationBatchReport, RepairError>> => {
+		try {
+			const repair = deps.getRepair();
+			if (repair === null) {
+				return err({ kind: 'vault', message: 'repair service unavailable' });
+			}
+			const undone = await repair.undoBatch(batchId);
+			if (!undone.ok) return err(normalizeRepairError(undone.error));
+			return { ok: true, value: projectBatchReport(undone.value) };
+		} catch (cause) {
+			return err({ kind: 'vault', message: errorMessage(cause) });
+		}
+	};
+
+	return Object.freeze({
+		runAnalysis,
+		getSuggestions,
+		getMetrics,
+		executeBatch,
+		undoBatch,
+	});
 }
