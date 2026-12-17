@@ -1565,6 +1565,42 @@ describe('MOC creation from the dashboard', () => {
 		await view.onClose();
 	});
 
+	it('titles the confirmation from the payload the planner will actually create', async () => {
+		const { app, plugin } = setup();
+		const registerSpy = vi.spyOn(plugin, 'registerView');
+		await plugin.onload();
+		app.workspace.setLayoutReady__();
+		await vi.waitFor(() => expect(plugin.repairService).toBeDefined());
+
+		const view = dashboardFactory(registerSpy)(new MockLeaf(app));
+		await view.onOpen();
+		// Cancel at the modal: the title is the property under test, not the apply.
+		const confirm = vi.spyOn(RepairConfirmationModal.prototype, 'confirm').mockResolvedValue(null);
+
+		const divergent: MocSuggestion = {
+			...mocSuggestion,
+			suggestedTitle: 'MOC - Ranking label',
+			suggestion: {
+				kind: 'create-moc',
+				payload: { community: 7, title: 'MOC - Planned file', members: ['moc-members/Alpha.md'] },
+			},
+		};
+		const bus = (plugin as unknown as { reportBus: EventTarget }).reportBus;
+		bus.dispatchEvent(
+			new CustomEvent(ANALYSIS_REPORT_EVENT, {
+				detail: { mocSuggestions: [divergent] } as unknown as AnalysisReport,
+			}),
+		);
+		flushSync();
+
+		view.contentEl.querySelector<HTMLButtonElement>('.sgh-dashboard-moc-create')?.click();
+
+		await vi.waitFor(() => expect(confirm).toHaveBeenCalled());
+		// The user confirms the file the planner writes, never the ranking label.
+		expect(confirm.mock.calls[0]?.[0]?.title).toBe('Create map of content: MOC - Planned file');
+		await view.onClose();
+	});
+
 	it('forwards onCreateMoc to the mounted dashboard and exposes no executor or vault handle to the view', async () => {
 		const { app, plugin } = setup();
 		const registerSpy = vi.spyOn(plugin, 'registerView');

@@ -1708,7 +1708,10 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 	 * owns the target path and its safety checks (T-131-03, T-131-04).
 	 */
 	private createMocFromSuggestion(moc: MocSuggestion): void {
-		void this.runRepairTokenFlow(moc.suggestion, `Create map of content: ${moc.suggestedTitle}`).catch(
+		// The payload title is what the planner turns into the file: the confirmation
+		// must name the file that will be created, never the ranking label.
+		const plannedTitle = moc.suggestion.payload.title;
+		void this.runRepairTokenFlow(moc.suggestion, `Create map of content: ${plannedTitle}`).catch(
 			(cause: unknown) => {
 				this.notifyRepairFailure(cause);
 			},
