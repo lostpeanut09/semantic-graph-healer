@@ -114,3 +114,30 @@ describe('README.md automation and URI contract', () => {
 		expect(c).toMatch(/no x-callback/i);
 	});
 });
+
+describe('README.md optional integrations', () => {
+	it('documents the three optional integrations with their tested pins', () => {
+		if (!existsSync(readme)) expect.fail('README.md does not exist');
+		const c = readFileSync(readme, 'utf8');
+		for (const pin of ['Datacore', '0.1.29', 'Smart Connections', '4.7.2', 'Breadcrumbs', '4.23.0']) {
+			expect(c).toContain(pin);
+		}
+		expect(c).toContain('michaelpporter/breadcrumbs');
+		expect(c).toMatch(/optional/i);
+		expect(c).toMatch(/capability-detected/i);
+	});
+
+	it('documents the read-only, local-only, isolated safety posture', () => {
+		if (!existsSync(readme)) expect.fail('README.md does not exist');
+		const c = readFileSync(readme, 'utf8');
+		expect(c).toContain('read-only and local-only');
+		expect(c).toContain('no network calls');
+		expect(c).toContain('bounded read-only `.smart-env` ajson fallback');
+		expect(c).toContain('externalized layout degrades to a typed result');
+		expect(c).toContain('typed `up`/`down`/`next`/`prev` edges');
+		expect(c).toContain('circuit breaker');
+		expect(c).toContain('typed error');
+		expect(c).toContain('core detection, analysis and repair are unchanged');
+		expect(c).toContain('No additional dependencies are required');
+	});
+});

@@ -65,6 +65,16 @@ Read-only verbs (`analyze`, `suggestions`, `metrics`) are unauthenticated and ru
 
 Output is local-only: `output` must be a `.json` path inside the hidden `.sgh/` folder, written through the vault adapter, so it is never shown in the file explorer or the graph. Without `output`, a Notice summarizes the result instead. Reports contain vault note paths and explanations only — no settings and no secrets. No x-callback parameters are used.
 
+### Optional integrations
+
+Three community plugins are supported optionally. Each is capability-detected at runtime and none is required:
+
+- **Datacore** `0.1.29` (tested): enrichment only.
+- **Smart Connections** `4.7.2` (tested): similarity through its environment API, with a bounded read-only `.smart-env` ajson fallback; the 4.x externalized layout degrades to a typed result.
+- **Breadcrumbs** `4.23.0` (tested, from `michaelpporter/breadcrumbs`): typed `up`/`down`/`next`/`prev` edges from a snapshot.
+
+All three are optional, read-only and local-only: they make no network calls. Each runs behind a circuit breaker, so a failing integration returns a typed error and is isolated. When an integration is absent, disabled or broken, core detection, analysis and repair are unchanged. No additional dependencies are required.
+
 ## License
 
 This project is licensed under the **GPL-3.0-or-later** license. See [LICENSE](LICENSE) for details.
