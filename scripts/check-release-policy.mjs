@@ -91,6 +91,16 @@ function readText(root, file) {
 	return readFileSync(path, 'utf8');
 }
 
+function isHttpUrl(value) {
+	if (typeof value !== 'string') return false;
+	try {
+		const url = new URL(value);
+		return url.protocol === 'https:' || url.protocol === 'http:';
+	} catch {
+		return false;
+	}
+}
+
 function checkManifest(manifest, problems) {
 	const id = manifest.id;
 	if (typeof id !== 'string' || id.length === 0) {
@@ -139,18 +149,19 @@ function checkManifest(manifest, problems) {
 	}
 	if (Object.prototype.hasOwnProperty.call(manifest, 'fundingUrl')) {
 		const fundingUrl = manifest.fundingUrl;
-		let valid = false;
+		let valid;
 		if (typeof fundingUrl === 'string') {
-			try {
-				const url = new URL(fundingUrl);
-				valid = url.protocol === 'https:' || url.protocol === 'http:';
-			} catch {
-				valid = false;
-			}
+			valid = isHttpUrl(fundingUrl);
+		} else if (fundingUrl !== null && typeof fundingUrl === 'object' && !Array.isArray(fundingUrl)) {
+			// The Manifest reference allows a map of link label -> URL.
+			const values = Object.values(fundingUrl);
+			valid = values.length > 0 && values.every(isHttpUrl);
+		} else {
+			valid = false;
 		}
 		if (!valid) {
 			problems.push(
-				`manifest.json: fundingUrl ${JSON.stringify(fundingUrl)} is not a valid http(s) URL`,
+				`manifest.json: fundingUrl ${JSON.stringify(fundingUrl)} is not a valid http(s) URL or map of http(s) URLs`,
 			);
 		}
 	}

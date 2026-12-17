@@ -241,6 +241,30 @@ describe('release policy: manifest rules', () => {
 		expect(checkReleasePolicy({ root }).ok).toBe(true);
 	});
 
+	it('accepts the object fundingUrl form when every value is an http(s) URL', () => {
+		const root = fixture({
+			'manifest.json': manifestWith({
+				fundingUrl: {
+					'GitHub Sponsors': 'https://github.com/sponsors/lostpeanut09',
+					'Buy Me a Coffee': 'https://buymeacoffee.com/lostpeanut09',
+				},
+			}),
+		});
+		expect(checkReleasePolicy({ root })).toEqual({ ok: true, problems: [] });
+	});
+
+	it('rejects an object fundingUrl with a non-URL value', () => {
+		expect(
+			joinedProblems({ 'manifest.json': manifestWith({ fundingUrl: { 'Buy Me': 'not-a-url' } }) }),
+		).toMatch(/fundingUrl/);
+	});
+
+	it('rejects an empty object fundingUrl', () => {
+		expect(joinedProblems({ 'manifest.json': manifestWith({ fundingUrl: {} }) })).toMatch(
+			/fundingUrl/,
+		);
+	});
+
 	it('rejects a versions.json value that disagrees with minAppVersion', () => {
 		const joined = joinedProblems({ 'versions.json': JSON.stringify({ [VERSION]: '9.9.9' }) });
 		expect(joined).toMatch(/versions\.json/);
