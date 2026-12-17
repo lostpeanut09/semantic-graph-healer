@@ -354,22 +354,79 @@ export interface BreadcrumbsAdapterDeps {
 	readonly plugin: unknown;
 	readonly breaker: CircuitBreaker;
 	readonly fieldGroups?: readonly BreadcrumbsFieldGroup[];
+	/** Clock seam reserved for callers that also construct the breaker. */
 	readonly now?: () => number;
+}
+
+/**
+ * Internal carrier for a typed failure inside a breaker-protected operation:
+ * throwing it makes the breaker count a real failure, and `mapAdapterError`
+ * unwraps it back to the serializable IntegrationError before it can escape.
+ */
+class BreadcrumbsFailure extends Error {
+	readonly integrationError: IntegrationError;
+
+	constructor(integrationError: IntegrationError) {
+		super(`${integrationError.kind}: ${BREADCRUMBS}`);
+		this.name = 'BreadcrumbsFailure';
+		this.integrationError = integrationError;
+	}
+}
+
+function fail(error: IntegrationError): never {
+	throw new BreadcrumbsFailure(error);
+}
+
+function mapAdapterError(cause: unknown): IntegrationError {
+	if (cause instanceof BreadcrumbsFailure) return cause.integrationError;
+	if (cause instanceof Error) return unavailable(cause.message);
+	return unavailable(messageOf(cause));
+}
+
+/**
+ * Resolves the two foreign surfaces once per call: the BCAPI object
+ * (`plugin.api`, else the guarded `globalThis.BCAPI` fallback) and the
+ * NoteGraph every EdgeStruct accessor takes (`plugin.graph`, else
+ * `api.plugin.graph`). Guarded reads only - a hostile getter reads as absent.
+ */
+function resolveBreadcrumbsSurfaces(plugin: unknown): { api: unknown; graph: unknown } {
+	let api = safeGet(plugin, 'api');
+	if (!isReachable(api)) api = safeGet(globalThis, 'BCAPI');
+	const graph = safeGet(plugin, 'graph') ?? safeGet(safeGet(api, 'plugin'), 'graph');
+	return { api, graph };
 }
 
 class BreadcrumbsEdgeAdapter implements BreadcrumbsAdapter {
 	readonly name = BREADCRUMBS;
+	private readonly plugin: unknown;
+	private readonly breaker: CircuitBreaker;
+	private readonly fieldGroups: readonly BreadcrumbsFieldGroup[];
 
-	constructor(private readonly deps: BreadcrumbsAdapterDeps) {}
+	constructor(deps: BreadcrumbsAdapterDeps) {
+		this.plugin = deps.plugin;
+		this.breaker = deps.breaker;
+		this.fieldGroups = deps.fieldGroups ?? [];
+	}
 
+	/** Readiness probe: a reachable BCAPI surface with callable get_neighbours. */
 	isAvailable(): boolean {
-		void this.deps;
-		return false;
+		const { api } = resolveBreadcrumbsSurfaces(this.plugin);
+		return isReachable(api) && typeof safeGet(api, 'get_neighbours') === 'function';
 	}
 
 	async edgesForPath(path: string): Promise<IntegrationResult<readonly TypedEdge[]>> {
-		void path;
-		return { ok: false, error: unavailable('Breadcrumbs adapter is not implemented') };
+		if (typeof path !== 'string' || path.trim() === '') {
+			return {
+				ok: false,
+				error: parseError('breadcrumbs:path', ['path is not a non-empty string']),
+			};
+		}
+		return this.breaker.execute<readonly TypedEdge[]>(async () => {
+			const { api, graph } = resolveBreadcrumbsSurfaces(this.plugin);
+			const snapshot = await snapshotBreadcrumbs({ api, graph, path });
+			if (!snapshot.ok) fail(snapshot.error);
+			return mapBreadcrumbsEdges(snapshot.value, { fieldGroups: this.fieldGroups });
+		}, mapAdapterError);
 	}
 }
 
