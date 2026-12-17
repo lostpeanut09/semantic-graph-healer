@@ -51,8 +51,8 @@ Automation is driven through the registered protocol handler `obsidian://sgh?op=
 Parameters:
 
 - `op` (required): one of `analyze`, `suggestions`, `metrics`, `execute`, `undo`.
-- `vault` (optional): the vault name to target.
-- `output` (optional, read operations): a vault-relative path for the JSON result.
+- `vault` (optional): accepted for URI compatibility and ignored - the handler always acts on the vault that received the URI.
+- `output` (optional, every operation): a vault-relative `.json` path inside `.sgh/` for the JSON result; `execute` and `undo` write the projected batch report.
 - `suggestions`: optional `kind`, `detector`, `minConfidence` and `note` filters.
 - `execute`: `finding` or `detector`, plus optional `minConfidence` and `limit`.
 - `undo`: a required `batch` id.
