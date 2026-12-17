@@ -232,6 +232,12 @@ async function mountView3d(
 	let detachLabels: (() => void) | null = null;
 	let labelLayer: HTMLElement | null = null;
 	let viewport: HTMLElement | null = null;
+	let width = 0;
+	let height = 0;
+	let sized = false;
+	let lastPixelRatio = -1;
+	let resizeObserver: ResizeObserver | null = null;
+	let removeWindowResize: (() => void) | null = null;
 
 	// Context loss after a successful mount: tear everything down through the
 	// same idempotent path, then leave the typed fallback in the container.
@@ -254,6 +260,10 @@ async function mountView3d(
 		labelLayer = null;
 		viewport?.remove();
 		viewport = null;
+		resizeObserver?.disconnect();
+		resizeObserver = null;
+		removeWindowResize?.();
+		removeWindowResize = null;
 		if (rafId !== null) {
 			cancelFrame(rafId);
 			rafId = null;
@@ -268,15 +278,6 @@ async function mountView3d(
 	canvas.addEventListener('webglcontextlost', onContextLost);
 
 	try {
-		const width = clampDimension(container.clientWidth, constants.caps.maxCanvasPx);
-		const height = clampDimension(container.clientHeight, constants.caps.maxCanvasPx);
-		const pixelRatio = clampPixelRatio(
-			document.defaultView?.devicePixelRatio ?? 1,
-			constants.caps.maxPixelRatio,
-		);
-		renderer.setPixelRatio(pixelRatio);
-		renderer.setSize(width, height);
-
 		const loaded = await deps.loadGraphData();
 		const view = loaded.view;
 
@@ -413,10 +414,9 @@ async function mountView3d(
 
 		scene.add(nodesMesh, edgeLines);
 
-		const aspect = height > 0 ? width / height : 1;
 		const camera = new PerspectiveCamera(
 			constants.camera.fov,
-			aspect,
+			1,
 			constants.camera.near,
 			constants.camera.far,
 		);
@@ -442,6 +442,38 @@ async function mountView3d(
 		// attachOrbit holds its own copy of the state, so focus re-attaches with
 		// the new target instead of letting the next event rotate the old one.
 		detachOrbit = attachOrbit(canvas, orbit, applyOrbitState, constants.camera);
+
+		// Size is applied only once the canvas is attached and the container has
+		// non-zero dimensions; resize/DPR changes re-apply it and fix the aspect.
+		const applySize = (): void => {
+			if (disposed) return;
+			const nextWidth = clampDimension(container.clientWidth, constants.caps.maxCanvasPx);
+			const nextHeight = clampDimension(container.clientHeight, constants.caps.maxCanvasPx);
+			if (nextWidth <= 0 || nextHeight <= 0) return;
+			const nextRatio = clampPixelRatio(
+				document.defaultView?.devicePixelRatio ?? 1,
+				constants.caps.maxPixelRatio,
+			);
+			if (sized && nextWidth === width && nextHeight === height && nextRatio === lastPixelRatio) {
+				return;
+			}
+			width = nextWidth;
+			height = nextHeight;
+			lastPixelRatio = nextRatio;
+			sized = true;
+			renderer.setPixelRatio(nextRatio);
+			renderer.setSize(width, height);
+			camera.aspect = width / height;
+			camera.updateProjectionMatrix();
+		};
+		const viewWindow = document.defaultView ?? window;
+		const onWindowResize = (): void => applySize();
+		viewWindow.addEventListener('resize', onWindowResize);
+		removeWindowResize = (): void => viewWindow.removeEventListener('resize', onWindowResize);
+		if (typeof ResizeObserver !== 'undefined') {
+			resizeObserver = new ResizeObserver(() => applySize());
+			resizeObserver.observe(container);
+		}
 
 		// Total focus: undefined is a no-op, an unknown path is ignored.
 		const focus = (path?: string): void => {
@@ -471,6 +503,7 @@ async function mountView3d(
 		labelLayer = document.createElement('div');
 		labelLayer.className = 'sgh-3d-labels';
 		viewport.appendChild(labelLayer);
+		applySize();
 		detachLabels = renderLabels(
 			labelLayer,
 			plan.dropLabels ? [] : labelEntries,

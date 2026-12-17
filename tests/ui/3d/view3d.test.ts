@@ -414,6 +414,27 @@ describe('View3d stale async guard', () => {
 });
 
 describe('openView3d canvas clamp', () => {
+	it('waits for non-zero dimensions and resizes the canvas and camera on window resize', async () => {
+		const container = createDiv();
+		Object.defineProperty(container, 'clientWidth', { configurable: true, value: 0 });
+		Object.defineProperty(container, 'clientHeight', { configurable: true, value: 0 });
+		const harness = createHarness();
+		const handle = await openView3d(container, harness.deps);
+		const renderer = harness.renderers[0]!;
+
+		// A not-yet-laid-out container must not pin the renderer to 0x0.
+		expect(renderer.sizes).toHaveLength(0);
+
+		Object.defineProperty(container, 'clientWidth', { configurable: true, value: 800 });
+		Object.defineProperty(container, 'clientHeight', { configurable: true, value: 400 });
+		window.dispatchEvent(new Event('resize'));
+		expect(renderer.sizes.at(-1)).toEqual({ width: 800, height: 400 });
+		const camera = renderer.renders[0]!.camera as PerspectiveCamera;
+		expect(camera.aspect).toBe(2);
+
+		handle.dispose();
+	});
+
 	it('clamps container dimensions and devicePixelRatio to the caps', async () => {
 		const container = createDiv();
 		Object.defineProperty(container, 'clientWidth', { value: 100_000 });
