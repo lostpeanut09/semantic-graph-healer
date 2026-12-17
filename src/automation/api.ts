@@ -12,7 +12,7 @@ import type { AnalysisReport } from '../core/analysis/types';
 import type { BatchItemInput, BatchItemResult, BatchResult, PreparedBatch } from '../core/repair/batch';
 import type { BatchReport, RepairError } from '../core/repair/repairPlan';
 import type { DetectionReport, Finding } from '../core/detection/types';
-import { err, ok, toGraphError, type Result } from '../model/errors';
+import { err, ok, toGraphError, type GraphError, type Result } from '../model/errors';
 
 /** One finding projected as a plain, freshly allocated suggestion view. */
 export interface SuggestionView {
@@ -98,7 +98,7 @@ export interface HealerAutomationApi {
 	) => Result<readonly SuggestionView[]>;
 	readonly getMetrics: () => Result<
 		MetricsSnapshot,
-		{ readonly kind: 'not_run' } | ErrorEnvelope
+		{ readonly kind: 'not_run' } | GraphError
 	>;
 	readonly executeBatch: (
 		items: readonly AutomationBatchItem[],
@@ -108,12 +108,6 @@ export interface HealerAutomationApi {
 		batchId: string,
 	) => Promise<Result<AutomationBatchReport, RepairError>>;
 }
-
-/** GraphError shape re-declared locally to keep the union readable. */
-type ErrorEnvelope =
-	| { readonly kind: 'vault'; readonly message: string }
-	| { readonly kind: 'not_found'; readonly path: string }
-	| { readonly kind: 'parse'; readonly path: string; readonly issues: readonly string[] };
 
 /** Strict filter boundary: unknown keys and wrong value types are parse errors. */
 const suggestionsFilterSchema = z.strictObject({
@@ -290,7 +284,10 @@ export function createAutomationApi(deps: AutomationApiDeps): HealerAutomationAp
 		}
 	};
 
-	const getMetrics = (): Result<MetricsSnapshot, { readonly kind: 'not_run' } | ErrorEnvelope> => {
+	const getMetrics = (): Result<
+		MetricsSnapshot,
+		{ readonly kind: 'not_run' } | GraphError
+	> => {
 		try {
 			const detection = deps.getDetection();
 			const report = detection?.getLastReport() ?? lastDetection;
