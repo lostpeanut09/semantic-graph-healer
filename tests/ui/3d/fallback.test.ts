@@ -131,7 +131,8 @@ describe('probeWebgl', () => {
 		expect(probeWebgl(hostile)).toBeNull();
 		expect(probeWebgl({})).toBeNull();
 		expect(probeWebgl({ getContext: (id) => (id === 'webgl2' ? {} : null) })).toBe('webgl2');
-		expect(probeWebgl({ getContext: (id) => (id === 'webgl' ? {} : null) })).toBe('webgl');
+		// three 0.186 requires WebGL2: a WebGL1-only canvas is unavailable.
+		expect(probeWebgl({ getContext: (id) => (id === 'webgl' ? {} : null) })).toBeNull();
 	});
 });
 
@@ -153,6 +154,20 @@ describe('openView3d fallback', () => {
 		// The fallback handle's dispose is a no-op: nothing was acquired.
 		expect(() => handle.dispose()).not.toThrow();
 		expect(container.textContent).toContain('2D graph dashboard');
+	});
+
+	it('treats a WebGL1-only canvas as unavailable without trying to build the renderer', async () => {
+		const container = createDiv();
+		const createRenderer = vi.fn(() => new FakeRendererPort());
+		const handle = await openView3d(
+			container,
+			entryDeps({ createCanvas: () => fakeCanvas('webgl'), createRenderer }),
+		);
+
+		expect(createRenderer).not.toHaveBeenCalled();
+		expect(container.textContent).toContain('WebGL is unavailable');
+		expect(container.textContent).not.toContain('renderer could not be created');
+		expect(() => handle.dispose()).not.toThrow();
 	});
 
 	it('catches a renderer factory that throws after the probe passed', async () => {
