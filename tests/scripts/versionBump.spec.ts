@@ -90,6 +90,21 @@ describe('bumpVersion', () => {
 		expect(readFileSync(join(root, 'versions.json'), 'utf8')).toBe(versionsBefore);
 	});
 
+	it('repairs a missing versions entry when the manifest is already at the target', () => {
+		const root = fixture({ 'versions.json': JSON.stringify({}) });
+		expect(bumpVersion({ root, targetVersion: '1.0.0' })).toEqual({
+			changed: true,
+			version: '1.0.0',
+		});
+		expect(read(root, 'versions.json')).toEqual({ '1.0.0': FLOOR });
+	});
+
+	it('repairs a wrong versions mapping when the manifest is already at the target', () => {
+		const root = fixture({ 'versions.json': JSON.stringify({ '1.0.0': '9.9.9' }) });
+		expect(bumpVersion({ root, targetVersion: '1.0.0' }).changed).toBe(true);
+		expect(read(root, 'versions.json')).toEqual({ '1.0.0': FLOOR });
+	});
+
 	it('rejects a prerelease target with a named error (strict x.y.z only)', () => {
 		const root = fixture();
 		const error = catchError(() => bumpVersion({ root, targetVersion: '1.0.1-preview.1' }));

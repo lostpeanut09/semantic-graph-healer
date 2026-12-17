@@ -65,7 +65,24 @@ export function bumpVersion({ root = REPO_ROOT, targetVersion } = {}) {
 	if (typeof manifest.minAppVersion !== 'string' || !STRICT_SEMVER.test(manifest.minAppVersion)) {
 		throw new VersionBumpError('missing a strict x.y.z "minAppVersion" string', 'manifest.json');
 	}
-	if (manifest.version === targetVersion) return { changed: false, version: targetVersion };
+	if (manifest.version === targetVersion) {
+		if (versions[targetVersion] === manifest.minAppVersion) {
+			return { changed: false, version: targetVersion };
+		}
+		// Repair a missing or stale mapping left by a partial write or a manual edit.
+		versions[targetVersion] = manifest.minAppVersion;
+		const temp = stageJson(root, 'versions.json', versions);
+		try {
+			renameSync(temp, path.join(root, 'versions.json'));
+		} catch (error) {
+			rmSync(temp, { force: true });
+			throw new VersionBumpError(
+				`could not repair versions.json (${error.message}); run: git checkout -- versions.json`,
+				'versions.json',
+			);
+		}
+		return { changed: true, version: targetVersion };
+	}
 
 	const versionsRaw = readFileSync(path.join(root, 'versions.json'), 'utf8');
 	manifest.version = targetVersion;
