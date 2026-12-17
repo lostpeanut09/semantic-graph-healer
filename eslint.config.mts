@@ -19,6 +19,7 @@ export default tseslint.config(
 			'coverage/**',
 			// Untyped ESM tool scripts - outside every TypeScript project
 			'scripts/**',
+			'version-bump.mjs',
 			// Generated known-bad inputs for negative controls
 			'checks/.negative-controls/**',
 		],
