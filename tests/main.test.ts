@@ -1018,6 +1018,40 @@ describe('SemanticGraphHealerPlugin', () => {
 			).toBe(false);
 		});
 
+		it('wires Breadcrumbs field groups so a custom label resolves to a canonical direction (ME-05)', async () => {
+			const breadcrumbs = createBreadcrumbsFake({
+				edges: [
+					{
+						edgeType: 'custom-down',
+						sourcePath: 'notes/alpha.md',
+						targetPath: 'notes/beta.md',
+						explicit: false,
+						round: 1,
+					},
+				],
+				fieldGroups: [{ label: 'downs', fields: ['custom-down'] }],
+			});
+			const { app, plugin } = setup();
+			pluginsOf(app).registerPlugin__('breadcrumbs', breadcrumbs.plugin);
+			await plugin.onload();
+			app.workspace.setLayoutReady__();
+			const composite = plugin.integrationSource;
+			expect(composite).not.toBeNull();
+			if (composite === null) return;
+			await vi.waitFor(() =>
+				expect(plugin.indexService.getIndexState().analyzedAt).not.toBeNull(),
+			);
+
+			const edges = composite.edgesForPath('notes/alpha.md');
+			expect(
+				edges.ok &&
+					edges.value.some(
+						(entry) =>
+							entry.provenance === 'integration' && entry.provenanceKey === 'down',
+					),
+			).toBe(true);
+		});
+
 		it('leaves detection and analysis baseline-identical with a faulty Breadcrumbs surface', async () => {
 			const baseline = await boot();
 			const baselineAnalysis = await baseline.plugin.automation.runAnalysis();

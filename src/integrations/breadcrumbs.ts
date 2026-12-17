@@ -26,6 +26,8 @@ const BREADCRUMBS = 'breadcrumbs' as const;
 export const BREADCRUMBS_LIMITS = Object.freeze({
 	edgesPerPath: 1000,
 	issues: 20,
+	fieldGroups: 100,
+	fieldsPerGroup: 100,
 });
 
 /** Canonical direction labels shared with the detector hierarchy vocabulary. */
@@ -394,6 +396,37 @@ function resolveBreadcrumbsSurfaces(plugin: unknown): { api: unknown; graph: unk
 	if (!isReachable(api)) api = safeGet(globalThis, 'BCAPI');
 	const graph = safeGet(plugin, 'graph') ?? safeGet(safeGet(api, 'plugin'), 'graph');
 	return { api, graph };
+}
+
+/**
+ * Reads the BCAPI `field_groups` container into plain field groups through
+ * guarded gets only: a hostile getter reads as absent, non-string labels and
+ * fields are dropped, and both the group count and each group's field count are
+ * bounded by {@link BREADCRUMBS_LIMITS}. The flat `fields` container stays a
+ * readiness-probe concern - canonical labels resolve without it.
+ */
+export function readBreadcrumbsFieldGroups(plugin: unknown): BreadcrumbsFieldGroup[] {
+	const { api } = resolveBreadcrumbsSurfaces(plugin);
+	const groups = safeGet(api, 'field_groups');
+	if (!isArrayValue(groups)) return [];
+	const normalized: BreadcrumbsFieldGroup[] = [];
+	const groupCount = Math.min(arrayLength(groups), BREADCRUMBS_LIMITS.fieldGroups);
+	for (let index = 0; index < groupCount; index += 1) {
+		const group = safeGet(groups, String(index));
+		if (!isReachable(group)) continue;
+		const label = safeGet(group, 'label');
+		if (typeof label !== 'string' || label.trim() === '') continue;
+		const rawFields = safeGet(group, 'fields');
+		if (!isArrayValue(rawFields)) continue;
+		const fields: string[] = [];
+		const fieldCount = Math.min(arrayLength(rawFields), BREADCRUMBS_LIMITS.fieldsPerGroup);
+		for (let fieldIndex = 0; fieldIndex < fieldCount; fieldIndex += 1) {
+			const field = safeGet(rawFields, String(fieldIndex));
+			if (typeof field === 'string' && field.trim() !== '') fields.push(field);
+		}
+		if (fields.length > 0) normalized.push({ label, fields });
+	}
+	return normalized;
 }
 
 class BreadcrumbsEdgeAdapter implements BreadcrumbsAdapter {

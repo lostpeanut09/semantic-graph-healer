@@ -5,6 +5,7 @@ import {
 	canonicalBreadcrumbsLabel,
 	createBreadcrumbsAdapter,
 	mapBreadcrumbsEdges,
+	readBreadcrumbsFieldGroups,
 	snapshotBreadcrumbs,
 } from '../../src/integrations/breadcrumbs';
 import type { BreadcrumbsSnapshotEdge } from '../../src/integrations/ports';
@@ -50,6 +51,30 @@ describe('Breadcrumbs label mapping', () => {
 		// A non-canonical group label leaves the raw label inert.
 		expect(canonicalBreadcrumbsLabel('after', groups)).toBeNull();
 		expect(canonicalBreadcrumbsLabel('unknown', groups)).toBeNull();
+	});
+
+	it('reads field groups off the BCAPI through guarded gets only', () => {
+		const fake = createBreadcrumbsFake({
+			fieldGroups: [
+				{ label: 'downs', fields: ['custom-down', 42 as unknown as string, ''] },
+				{ label: '', fields: ['ignored'] },
+				{ label: 'ups', fields: [] },
+			],
+		});
+		expect(readBreadcrumbsFieldGroups(fake.plugin)).toEqual([
+			{ label: 'downs', fields: ['custom-down'] },
+		]);
+
+		const hostile = {
+			api: {
+				field_groups: new Proxy([], {
+					get: (): never => {
+						throw new Error('hostile');
+					},
+				}),
+			},
+		};
+		expect(readBreadcrumbsFieldGroups(hostile)).toEqual([]);
 	});
 });
 

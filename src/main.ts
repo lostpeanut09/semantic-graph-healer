@@ -76,7 +76,11 @@ import { SerialQueue } from './infra/serialQueue';
 import { WorkerGraphRunner } from './infra/workerGraphRunner';
 import { WorkerHost } from './infra/workerHost';
 import { CircuitBreaker } from './integrations/breaker';
-import { createBreadcrumbsAdapter, type BreadcrumbsAdapter } from './integrations/breadcrumbs';
+import {
+	createBreadcrumbsAdapter,
+	readBreadcrumbsFieldGroups,
+	type BreadcrumbsAdapter,
+} from './integrations/breadcrumbs';
 import {
 	createCompositeMetadataSource,
 	type CompositeMetadataSource,
@@ -838,9 +842,13 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 				});
 			}
 			if (matrix.hasBreadcrumbsEdges()) {
+				const breadcrumbsPlugin = matrix.pluginFor('breadcrumbs');
 				this.breadcrumbsAdapter = createBreadcrumbsAdapter({
-					plugin: matrix.pluginFor('breadcrumbs'),
+					plugin: breadcrumbsPlugin,
 					breaker: breadcrumbsBreaker,
+					// Custom Breadcrumbs field labels resolve to canonical directions
+					// only through their field group; the probe requires the container.
+					fieldGroups: readBreadcrumbsFieldGroups(breadcrumbsPlugin),
 				});
 			}
 		} catch (error) {
