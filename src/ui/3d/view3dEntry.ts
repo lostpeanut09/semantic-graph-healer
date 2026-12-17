@@ -490,12 +490,6 @@ async function mountView3d(
 		};
 		focus(deps.focusPath?.());
 
-		const frame = (): void => {
-			if (disposed) return;
-			rafId = requestFrame(frame);
-			renderer.render(scene, camera);
-		};
-
 		viewport = document.createElement('div');
 		viewport.className = 'sgh-3d-view';
 		container.appendChild(viewport);
@@ -506,11 +500,48 @@ async function mountView3d(
 		labelLayer.className = 'sgh-3d-labels';
 		viewport.appendChild(labelLayer);
 		applySize();
-		detachLabels = renderLabels(
-			labelLayer,
-			plan.dropLabels ? [] : labelEntries,
-			constants.labels.maxLabels,
-		);
+		const visibleLabelEntries = plan.dropLabels ? [] : labelEntries;
+		detachLabels = renderLabels(labelLayer, visibleLabelEntries, constants.labels.maxLabels);
+		const labelSpans = Array.from(labelLayer.querySelectorAll<HTMLElement>('.sgh-3d-label'));
+		const labelItems = labelSpans.map((span, index) => ({
+			span,
+			path: visibleLabelEntries[index]!.path,
+		}));
+		const projected = new Vector3();
+		const updateLabels = (): void => {
+			if (labelItems.length === 0) return;
+			camera.updateMatrixWorld();
+			for (const item of labelItems) {
+				const position = positionOf(item.path);
+				if (position === undefined || width <= 0 || height <= 0) {
+					item.span.style.display = 'none';
+					continue;
+				}
+				projected.set(position[0], position[1], position[2]).project(camera);
+				if (
+					projected.z < -1 ||
+					projected.z > 1 ||
+					projected.x < -1 ||
+					projected.x > 1 ||
+					projected.y < -1 ||
+					projected.y > 1
+				) {
+					item.span.style.display = 'none';
+					continue;
+				}
+				const x = (projected.x * 0.5 + 0.5) * width;
+				const y = (1 - (projected.y * 0.5 + 0.5)) * height;
+				item.span.style.display = '';
+				item.span.style.transform = `translate(${x}px, ${y}px) translate(-50%, -50%)`;
+			}
+		};
+		const frame = (): void => {
+			if (disposed) return;
+			rafId = requestFrame(frame);
+			updateLabels();
+			renderer.render(scene, camera);
+		};
+		updateLabels();
 		renderer.render(scene, camera);
 		rafId = requestFrame(frame);
 

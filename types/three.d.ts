@@ -23,6 +23,7 @@ declare module 'three' {
 		set(x: number, y: number, z: number): this;
 		copy(vector: Vector3): this;
 		distanceTo(vector: Vector3): number;
+		project(camera: Camera): Vector3;
 	}
 
 	export class Euler {
@@ -69,6 +70,7 @@ declare module 'three' {
 		remove(...objects: Object3D[]): this;
 		lookAt(vector: Vector3): void;
 		getWorldDirection(target: Vector3): Vector3;
+		updateMatrixWorld(force?: boolean): void;
 		traverse(callback: (object: Object3D) => void): void;
 	}
 

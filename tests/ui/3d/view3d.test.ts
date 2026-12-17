@@ -699,6 +699,27 @@ describe('orbit controls', () => {
 	});
 });
 
+describe('label projection', () => {
+	it('positions labels in screen space and updates them when the camera moves', async () => {
+		const harness = createHarness();
+		const container = harness.view.contentEl;
+		Object.defineProperty(container, 'clientWidth', { configurable: true, value: 800 });
+		Object.defineProperty(container, 'clientHeight', { configurable: true, value: 600 });
+		await harness.view.onOpen();
+
+		const label = container.querySelector<HTMLElement>('.sgh-3d-label');
+		expect(label).not.toBeNull();
+		const before = label!.style.transform;
+		expect(before).toContain('translate(');
+
+		const canvas = container.querySelector('canvas')!;
+		canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: 100 }));
+		harness.raf.flush();
+		expect(label!.style.transform).not.toBe(before);
+		await harness.view.onClose();
+	});
+});
+
 describe('orbit wiring', () => {
 	it('moves the mounted camera on wheel input and detaches on close', async () => {
 		const harness = createHarness();
