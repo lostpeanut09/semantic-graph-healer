@@ -39,11 +39,18 @@ describe('compliance gate script (checks/phase2-checks.ps1)', () => {
 		expect(c).toMatch(/no network|no-network|offline|local-only|local only/);
 	});
 
-	it('README states minAppVersion 1.13.0', () => {
+	it('README states minAppVersion 1.13.2', () => {
 		const r = join(root, 'README.md');
 		if (!existsSync(r)) expect.fail('README.md does not exist');
 		const c = readFileSync(r, 'utf8');
-		expect(c).toContain('1.13.0');
+		expect(c).toContain('1.13.2');
+	});
+
+	it('derives the README floor from manifest.json instead of a literal', () => {
+		const text = gateScript();
+		expect(text).toMatch(/manifest\.json/);
+		expect(text).toMatch(/\[regex\]::Escape/);
+		expect(text).not.toContain('1\\.13\\.0');
 	});
 
 	it('.gitignore excludes test-vault/', () => {

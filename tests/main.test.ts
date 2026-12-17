@@ -46,7 +46,7 @@ describe('SemanticGraphHealerPlugin', () => {
 			id: 'semantic-graph-healer',
 			name: 'Semantic Graph Healer',
 			version: '1.0.0',
-			minAppVersion: '1.13.0',
+			minAppVersion: '1.13.2',
 			description: 'Diagnoses and repairs structural problems in large Obsidian knowledge graphs',
 			author: 'lostpeanut09',
 		};
@@ -201,7 +201,7 @@ describe('SemanticGraphHealerPlugin', () => {
 				id: 'semantic-graph-healer',
 				name: 'Semantic Graph Healer',
 				version: '1.0.0',
-				minAppVersion: '1.13.0',
+				minAppVersion: '1.13.2',
 				description: 'Diagnoses and repairs structural problems in large Obsidian knowledge graphs',
 				author: 'lostpeanut09',
 			};

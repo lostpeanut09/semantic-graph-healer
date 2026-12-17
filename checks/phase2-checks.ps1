@@ -119,7 +119,16 @@ function Test-ReadmePolicy {
     if ($text -notmatch 'GPL-3\.0|GNU General Public License') { Write-Warning 'readme: missing GPL-3.0'; $ok = $false }
     if ($text -notmatch 'no.network|no-network|offline|local-only|local only') { Write-Warning 'readme: missing no-network statement'; $ok = $false }
     if ($text -notmatch 'test-vault|test vault') { Write-Warning 'readme: missing test-vault statement'; $ok = $false }
-    if ($text -notmatch '1\.13\.0') { Write-Warning 'readme: missing minAppVersion 1.13.0 floor'; $ok = $false }
+    # Derive the floor from manifest.json (the source of truth) instead of a
+    # literal, so this legacy gate can never drift from the published value.
+    $manifestPath = Join-Path $root 'manifest.json'
+    if (-not (Test-Path $manifestPath)) {
+        Write-Warning "readme: manifest.json missing at $manifestPath"; $ok = $false
+    } else {
+        $floor = (Get-Content $manifestPath -Raw | ConvertFrom-Json).minAppVersion
+        if ([string]::IsNullOrWhiteSpace($floor)) { Write-Warning 'readme: manifest.json has no minAppVersion'; $ok = $false }
+        elseif ($text -notmatch [regex]::Escape($floor)) { Write-Warning "readme: missing minAppVersion $floor floor"; $ok = $false }
+    }
     if ($text -notmatch '(?i)\bAI\b') { Write-Warning 'readme: missing deferred-AI statement'; $ok = $false }
     elseif ($text -notmatch '(?i)(no AI|deferred|once AI|future AI|AI features)') { Write-Warning 'readme: AI mention is not a deferred-AI statement'; $ok = $false }
     return $ok
