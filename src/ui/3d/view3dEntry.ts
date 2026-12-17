@@ -556,6 +556,8 @@ async function mountView3d(
 		};
 		focus(deps.focusPath?.(), true);
 
+		// A successful retry replaces any stale failure or fallback text.
+		container.textContent = '';
 		viewport = document.createElement('div');
 		viewport.className = 'sgh-3d-view';
 		container.appendChild(viewport);

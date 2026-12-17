@@ -301,6 +301,7 @@ describe('View3d failure handling', () => {
 		expect(harness.renderers).toHaveLength(2);
 		expect(harness.renderers[1]!.renders).toHaveLength(1);
 		expect(harness.view.contentEl.querySelector('canvas')).not.toBeNull();
+		expect(harness.view.contentEl.textContent).not.toContain('could not start');
 	});
 
 	it('handles a throwing renderer factory the same way: typed message, no leak', async () => {
