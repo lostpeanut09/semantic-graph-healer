@@ -103,9 +103,13 @@ function isReachable(value: unknown): boolean {
  * hostile shape reads as unavailable - never api-ready and never a throw.
  */
 function probeBreadcrumbs(plugin: unknown, manifest: unknown): boolean {
-	void plugin;
-	void manifest;
-	return false;
+	const version = safeGet(manifest, 'version');
+	if (typeof version !== 'string' || !BREADCRUMBS_VERSION_LINE.test(version)) return false;
+	let api = safeGet(plugin, 'api');
+	if (!isReachable(api)) api = safeGet(globalThis, 'BCAPI');
+	if (!isReachable(api)) return false;
+	if (typeof safeGet(api, 'get_neighbours') !== 'function') return false;
+	return isReachable(safeGet(api, 'fields')) && isReachable(safeGet(api, 'field_groups'));
 }
 
 /**
