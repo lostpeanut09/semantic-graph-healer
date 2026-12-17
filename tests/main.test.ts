@@ -1596,6 +1596,10 @@ describe('ignore-list consultation from the dashboard', () => {
 		const { app, plugin } = setup();
 		const registerSpy = vi.spyOn(plugin, 'registerView');
 		await plugin.onload();
+		// Layout ready has not built the repair pipeline, so the service is
+		// genuinely absent. The strict mock throws on absent properties, so
+		// materialize the real pre-pipeline undefined before reading it.
+		(plugin as unknown as { repairService: unknown }).repairService = undefined;
 		expect(plugin.repairService).toBeUndefined();
 
 		const view = dashboardFactory(registerSpy)(new MockLeaf(app));

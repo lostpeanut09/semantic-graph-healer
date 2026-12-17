@@ -47,7 +47,20 @@ export interface DashboardStoreDeps {
 	 * (the RepairService). Defaults to `reports` when omitted.
 	 */
 	repairReports?: EventTarget;
+	/**
+	 * Read-only ignore matcher for one note pair. Injected by the plugin wiring
+	 * (the audited `RepairService.isIgnoredPair`, or the canonical settings scan
+	 * before the pipeline exists); omitted stores project every finding.
+	 */
+	isIgnored?: (a: string, b: string) => boolean;
 }
+
+/**
+ * Repair-bus event: the persisted ignore list changed (an ignore write, a
+ * synced settings re-read). Stores drop their memo and bump the version so the
+ * projection recomputes against the matcher without a detection rerun.
+ */
+export const IGNORE_LIST_CHANGED_EVENT = 'sgh:ignore-list-changed';
 
 /** The memo key for the derived slice: raw identity, version, and filter values. */
 interface FilterMemo {
@@ -117,12 +130,19 @@ export class DashboardStore {
 		this.batchProgress = detail;
 	};
 
+	/** The ignore list changed behind the matcher: the memo is stale, never the raw findings. */
+	private readonly onIgnoreListChanged = (): void => {
+		this.memo = null;
+		this.version += 1;
+	};
+
 	constructor(private readonly deps: DashboardStoreDeps) {
 		this.repairTarget = deps.repairReports ?? deps.reports;
 		deps.reports.addEventListener(DETECTION_REPORT_EVENT, this.onReport);
 		deps.reports.addEventListener(ANALYSIS_REPORT_EVENT, this.onAnalysis);
 		this.repairTarget.addEventListener(REPAIR_REPORT_EVENT, this.onRepairReport);
 		this.repairTarget.addEventListener(BATCH_PROGRESS_EVENT, this.onBatchProgress);
+		this.repairTarget.addEventListener(IGNORE_LIST_CHANGED_EVENT, this.onIgnoreListChanged);
 		const seed = deps.getLastReport();
 		if (seed !== null) this.applyReport(seed);
 		const analysisSeed = deps.getLastAnalysisReport?.() ?? null;
@@ -147,7 +167,9 @@ export class DashboardStore {
 		) {
 			return memo.result;
 		}
-		const result = applyFilters(this.findings, this.filters);
+		const filtered = applyFilters(this.findings, this.filters);
+		const matcher = this.deps.isIgnored;
+		const result = matcher === undefined ? filtered : excludeIgnoredFindings(filtered, matcher);
 		this.memo = {
 			findings: this.findings,
 			version: this.version,
@@ -211,6 +233,7 @@ export class DashboardStore {
 		this.deps.reports.removeEventListener(ANALYSIS_REPORT_EVENT, this.onAnalysis);
 		this.repairTarget.removeEventListener(REPAIR_REPORT_EVENT, this.onRepairReport);
 		this.repairTarget.removeEventListener(BATCH_PROGRESS_EVENT, this.onBatchProgress);
+		this.repairTarget.removeEventListener(IGNORE_LIST_CHANGED_EVENT, this.onIgnoreListChanged);
 	}
 }
 
@@ -265,4 +288,22 @@ export function ignorePairForFinding(finding: Finding): IgnorePairDerivation {
 		};
 	}
 	return { skipped: false, pair: normalized.value };
+}
+
+/**
+ * Drops findings whose derived note pair the matcher accepts. The matcher is
+ * read-only and the entries are never mutated: a malformed or unsorted ignore
+ * list simply matches less, never throws (T-131-05). Returns the input array
+ * unchanged - same identity - when nothing is excluded, so the dashboard only
+ * ever pays for a copy when a pair is actually ignored.
+ */
+export function excludeIgnoredFindings(
+	findings: readonly Finding[],
+	isIgnored: (a: string, b: string) => boolean,
+): readonly Finding[] {
+	const kept = findings.filter((finding) => {
+		const derivation = ignorePairForFinding(finding);
+		return derivation.skipped || !isIgnored(derivation.pair[0], derivation.pair[1]);
+	});
+	return kept.length === findings.length ? findings : kept;
 }

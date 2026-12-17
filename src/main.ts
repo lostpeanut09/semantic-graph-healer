@@ -126,6 +126,8 @@ import {
 import { DEFAULT_SETTINGS, parseJsonSafe, settingsSchema, type PluginSettings } from './types';
 import {
 	DashboardStore,
+	IGNORE_LIST_CHANGED_EVENT,
+	excludeIgnoredFindings,
 	ignorePairForFinding,
 	scopeApplyAllInputs,
 } from './ui/dashboardStore.svelte';
@@ -523,6 +525,9 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 						getLastReport: () => this.detectionService?.getLastReport() ?? null,
 						getLastAnalysisReport: () => this.detectionService?.getLastAnalysisReport() ?? null,
 						repairReports: this.repairBus,
+						// Read live at projection time: the service matcher once the
+						// pipeline exists, the canonical settings scan before it.
+						isIgnored: (a, b) => this.isPairIgnored(a, b),
 					}),
 				onRepair: (finding) => this.repairFinding(finding),
 				onApplyAll: (selectedIds) => this.applyAllFromDashboard(selectedIds),
@@ -1313,6 +1318,18 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 	}
 
 	/**
+	 * The one production ignore matcher: the audited `RepairService.isIgnoredPair`
+	 * once the pipeline exists, and the canonical settings scan only as the
+	 * pre-pipeline fallback (a dashboard opened before layout ready). No second
+	 * matching rule is written here.
+	 */
+	private isPairIgnored(a: string, b: string): boolean {
+		return this.repairService === undefined
+			? isIgnored(this.settings.repair.ignoredPairs, a, b)
+			: this.repairService.isIgnoredPair(a, b);
+	}
+
+	/**
 	 * Merges one canonical pair into the synced ignore list. The raw data.json is
 	 * re-read first and only the ignore list is replaced: another device may have
 	 * changed the repair section (or any other) since load, and a whole-object save
@@ -1343,6 +1360,8 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 		await this.saveData(mergedRaw);
 		// The in-memory copy follows what was actually persisted, not the stale pre-merge list.
 		this.settings = parseJsonSafe(mergedRaw, settingsSchema, this.settings);
+		// Projections holding the old memo re-read the matcher: one event per write.
+		this.repairBus.dispatchEvent(new CustomEvent(IGNORE_LIST_CHANGED_EVENT));
 	}
 
 	/**
@@ -1382,6 +1401,8 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 	 */
 	override async onExternalSettingsChange(): Promise<void> {
 		this.settings = await this.readSettings();
+		// A synced data.json may carry a new ignore list: projections re-read it.
+		this.repairBus.dispatchEvent(new CustomEvent(IGNORE_LIST_CHANGED_EVENT));
 	}
 
 	/**
@@ -1506,11 +1527,35 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 			return;
 		}
 		const [a, b] = derivation.pair;
-		void this.ignorePair(a, b).catch((cause: unknown) => {
-			const error = toGraphError(cause);
-			const detail = error.kind === 'vault' ? `: ${error.message}` : '';
-			new Notice(`Semantic Graph Healer: ignore failed (${error.kind})${detail}`);
-		});
+		const notifyFailure = (kind: string, message?: string): void => {
+			const detail = message === undefined ? '' : `: ${message}`;
+			new Notice(`Semantic Graph Healer: ignore failed (${kind})${detail}`);
+		};
+		const service = this.repairService;
+		// Before the pipeline exists there is no learning port: the pair-only
+		// merge write persists the ignore and records nothing (REP-12).
+		if (service === undefined) {
+			void this.ignorePair(a, b).catch((cause: unknown) => {
+				const error = toGraphError(cause);
+				notifyFailure(error.kind, error.kind === 'vault' ? error.message : undefined);
+			});
+			return;
+		}
+		// With the pipeline, the ignore re-enters the service: the pair write and
+		// the ignored-feedback record are one operation (the kind is carried).
+		void service
+			.ignorePair(a, b, finding.suggestion.kind)
+			.then((result) => {
+				if (result.ok) return;
+				notifyFailure(
+					result.error.kind,
+					result.error.kind === 'vault' ? result.error.message : undefined,
+				);
+			})
+			.catch((cause: unknown) => {
+				const error = toGraphError(cause);
+				notifyFailure(error.kind, error.kind === 'vault' ? error.message : undefined);
+			});
 	}
 
 	/**
