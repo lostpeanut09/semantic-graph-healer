@@ -197,7 +197,7 @@ async function mountView3d(
 	deps: View3dDeps,
 ): Promise<MountedView> {
 	const constants = deps.constants ?? THREE_D_CONSTANTS;
-	const canvas = (deps.createCanvas ?? (() => createEl('canvas')))(document);
+	const canvas = (deps.createCanvas ?? ((doc: Document) => doc.createElement('canvas')))(document);
 
 	// Probe before creation: three's constructor throws with no context, and a
 	// probe that never throws is the only way to decide without a try/catch.
@@ -218,9 +218,12 @@ async function mountView3d(
 		return declinedMount();
 	}
 
+	const frameWindow = document.defaultView ?? window;
 	const requestFrame =
-		deps.requestFrame ?? ((callback: FrameRequestCallback) => window.requestAnimationFrame(callback));
-	const cancelFrame = deps.cancelFrame ?? ((id: number) => window.cancelAnimationFrame(id));
+		deps.requestFrame ??
+		((callback: FrameRequestCallback) => frameWindow.requestAnimationFrame(callback));
+	const cancelFrame =
+		deps.cancelFrame ?? ((id: number) => frameWindow.cancelAnimationFrame(id));
 
 	const geometries: BufferGeometry[] = [];
 	const materials: Material[] = [];
@@ -466,10 +469,9 @@ async function mountView3d(
 			camera.aspect = width / height;
 			camera.updateProjectionMatrix();
 		};
-		const viewWindow = document.defaultView ?? window;
 		const onWindowResize = (): void => applySize();
-		viewWindow.addEventListener('resize', onWindowResize);
-		removeWindowResize = (): void => viewWindow.removeEventListener('resize', onWindowResize);
+		frameWindow.addEventListener('resize', onWindowResize);
+		removeWindowResize = (): void => frameWindow.removeEventListener('resize', onWindowResize);
 		if (typeof ResizeObserver !== 'undefined') {
 			resizeObserver = new ResizeObserver(() => applySize());
 			resizeObserver.observe(container);

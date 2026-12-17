@@ -254,6 +254,75 @@ describe('window migration', () => {
 		expect(harness.view.contentEl.childElementCount).toBe(0);
 	});
 
+	it('uses the migrated document for the default canvas and its window for frame scheduling', async () => {
+		const app = App.createConfigured__({ files: {} });
+		const leaf = new MockLeaf(app);
+		const renderers: FakeRendererPort[] = [];
+		const canvasDocs: Array<Document | null> = [];
+		const migratedDoc = document.implementation.createHTMLDocument('popout');
+		const rafWindow = {
+			requestAnimationFrame: vi.fn(() => 11),
+			cancelAnimationFrame: vi.fn(),
+			addEventListener: vi.fn(),
+			removeEventListener: vi.fn(),
+			devicePixelRatio: 1,
+		};
+		Object.defineProperty(migratedDoc, 'defaultView', {
+			configurable: true,
+			value: rafWindow,
+		});
+		const migratedCreate = migratedDoc.createElement.bind(migratedDoc);
+		migratedDoc.createElement = ((tag: string, options?: ElementCreationOptions) => {
+			const element = migratedCreate(tag, options);
+			if (tag === 'canvas') {
+				element.getContext = ((kind: string) =>
+					kind === 'webgl2' ? {} : null) as HTMLCanvasElement['getContext'];
+			}
+			return element;
+		}) as typeof migratedDoc.createElement;
+		const mainCreate = document.createElement.bind(document);
+		const mainSpy = vi.spyOn(document, 'createElement').mockImplementation(((
+			tag: string,
+			options?: ElementCreationOptions,
+		) => {
+			const element = mainCreate(tag, options);
+			if (tag === 'canvas') {
+				element.getContext = ((kind: string) =>
+					kind === 'webgl2' ? {} : null) as HTMLCanvasElement['getContext'];
+			}
+			return element;
+		}) as typeof document.createElement);
+
+		try {
+			const view = new View3d(leaf, {
+				loadGraphData: oneNoteLoader(),
+				getMetrics: () => null,
+				createRenderer: (canvas) => {
+					canvasDocs.push(canvas.ownerDocument);
+					const renderer = new FakeRendererPort(canvas);
+					renderers.push(renderer);
+					return renderer;
+				},
+				chunk: { now: () => 0, yield: async () => undefined },
+			});
+			await view.onOpen();
+			expect(renderers).toHaveLength(1);
+
+			const migrated = { document: migratedDoc } as unknown as Window;
+			await view.handleWindowMigrated(migrated);
+
+			expect(canvasDocs).toHaveLength(2);
+			expect(canvasDocs[1]).toBe(migratedDoc);
+			expect(rafWindow.requestAnimationFrame).toHaveBeenCalledTimes(1);
+			expect(renderers[1]!.renders).toHaveLength(1);
+
+			await view.onClose();
+			expect(rafWindow.cancelAnimationFrame).toHaveBeenCalledWith(11);
+		} finally {
+			mainSpy.mockRestore();
+		}
+	});
+
 	it('ignores migration after close: no canvas is created and nothing renders', async () => {
 		const harness = createMigrationHarness();
 		await harness.view.onOpen();
