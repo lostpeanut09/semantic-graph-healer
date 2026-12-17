@@ -23,6 +23,12 @@ export interface LeafWorkspace {
 
 /** Opens (or reveals) the single leaf of `viewType`. */
 export async function openViewLeaf(workspace: LeafWorkspace, viewType: string): Promise<void> {
-	void workspace;
-	void viewType;
+	const existing = workspace.getLeavesOfType(viewType)[0];
+	if (existing !== undefined) {
+		await workspace.revealLeaf(existing);
+		return;
+	}
+	const leaf = workspace.getRightLeaf(false) ?? workspace.getLeaf(true);
+	await leaf.setViewState({ type: viewType, active: true });
+	await workspace.revealLeaf(leaf);
 }
