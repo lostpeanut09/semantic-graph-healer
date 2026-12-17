@@ -376,7 +376,9 @@ async function mountView3d(
 			constants.geometry.sphereSegments,
 		);
 		geometries.push(nodeGeometry);
-		const nodeMaterial = new MeshBasicMaterial({ vertexColors: true });
+		// Instance colors ride InstancedMesh.instanceColor; vertexColors would
+		// require a geometry color attribute that SphereGeometry does not carry.
+		const nodeMaterial = new MeshBasicMaterial({ vertexColors: false });
 		materials.push(nodeMaterial);
 		const nodesMesh = new InstancedMesh(nodeGeometry, nodeMaterial, nodeBuffers.count);
 		nodesMesh.name = 'nodes';
@@ -395,6 +397,7 @@ async function mountView3d(
 			nodesMesh.setColorAt(index, color);
 		}
 		nodesMesh.instanceMatrix.needsUpdate = true;
+		if (nodesMesh.instanceColor !== null) nodesMesh.instanceColor.needsUpdate = true;
 
 		const edgeGeometry = new BufferGeometry();
 		geometries.push(edgeGeometry);

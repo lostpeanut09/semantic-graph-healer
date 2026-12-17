@@ -181,6 +181,19 @@ describe('View3d mount', () => {
 		expect(harness.view.contentEl.querySelector('canvas')).not.toBeNull();
 	});
 
+	it('uses instance colors without a vertex color attribute on the node material', async () => {
+		const harness = createHarness();
+		await harness.view.onOpen();
+
+		const scene = harness.renderers[0]!.renders[0]!.scene;
+		const nodes = findBySceneName(scene, 'nodes') as InstancedMesh;
+		const material = nodes.material as unknown as { vertexColors: boolean };
+		// SphereGeometry carries no color attribute: vertexColors would multiply the
+		// instance color by the unbound generic color (0,0,0,1), blacking out nodes.
+		expect(material.vertexColors).toBe(false);
+		expect(nodes.instanceColor).not.toBeNull();
+	});
+
 	it('renders once per RAF tick', async () => {
 		const harness = createHarness();
 		await harness.view.onOpen();
