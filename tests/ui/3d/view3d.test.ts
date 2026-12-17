@@ -9,7 +9,6 @@ import {
 	InstancedMesh,
 	LineSegments,
 	Material,
-	Vector3,
 	type Object3D,
 	type PerspectiveCamera,
 } from 'three';
@@ -155,13 +154,6 @@ function findBySceneName(root: Object3D, name: string): Object3D | undefined {
 		if (found !== undefined) return found;
 	}
 	return undefined;
-}
-
-/** The last render's camera direction (what the camera looks at). */
-function cameraDirection(renderer: FakeRendererPort): Vector3 {
-	const render = renderer.renders[renderer.renders.length - 1]!;
-	const camera = render.camera as PerspectiveCamera;
-	return camera.getWorldDirection(new Vector3());
 }
 
 describe('View3d mount', () => {
@@ -331,7 +323,7 @@ describe('View3d focus handoff', () => {
 		camera.position.z,
 	];
 	const expectCenteredOnNode = (renderer: FakeRendererPort): [number, number, number] => {
-		const render = renderer.renders.at(-1)!;
+		const render = renderer.renders[renderer.renders.length - 1]!;
 		const camera = render.camera as PerspectiveCamera;
 		const position = cameraPositionOf(camera);
 		const nodes = findBySceneName(render.scene, 'nodes') as InstancedMesh;
@@ -522,7 +514,7 @@ describe('openView3d canvas clamp', () => {
 		Object.defineProperty(container, 'clientWidth', { configurable: true, value: 800 });
 		Object.defineProperty(container, 'clientHeight', { configurable: true, value: 400 });
 		window.dispatchEvent(new Event('resize'));
-		expect(renderer.sizes.at(-1)).toEqual({ width: 800, height: 400 });
+		expect(renderer.sizes[renderer.sizes.length - 1]).toEqual({ width: 800, height: 400 });
 		const camera = renderer.renders[0]!.camera as PerspectiveCamera;
 		expect(camera.aspect).toBe(2);
 

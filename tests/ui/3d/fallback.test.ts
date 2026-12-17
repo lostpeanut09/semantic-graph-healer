@@ -290,7 +290,7 @@ describe('window migration', () => {
 		migratedDoc.createElement = ((tag: string, options?: ElementCreationOptions) => {
 			const element = migratedCreate(tag, options);
 			if (tag === 'canvas') {
-				element.getContext = ((kind: string) =>
+				(element as HTMLCanvasElement).getContext = ((kind: string) =>
 					kind === 'webgl2' ? {} : null) as HTMLCanvasElement['getContext'];
 			}
 			return element;
@@ -302,7 +302,7 @@ describe('window migration', () => {
 		) => {
 			const element = mainCreate(tag, options);
 			if (tag === 'canvas') {
-				element.getContext = ((kind: string) =>
+				(element as HTMLCanvasElement).getContext = ((kind: string) =>
 					kind === 'webgl2' ? {} : null) as HTMLCanvasElement['getContext'];
 			}
 			return element;
