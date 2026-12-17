@@ -137,4 +137,11 @@ describe('manifest contract (manifest.json)', () => {
 	it('minAppVersion is semver', () => {
 		expect(manifest().minAppVersion).toMatch(/^\d+\.\d+\.\d+$/);
 	});
+
+	it('package.json description stays in sync with the manifest description', () => {
+		const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as {
+			description?: string;
+		};
+		expect(pkg.description).toBe(manifest().description);
+	});
 });

@@ -1,7 +1,7 @@
 {
   "name": "semantic-graph-healer",
   "version": "1.0.0",
-  "description": "Diagnoses and repairs structural problems in large Obsidian knowledge graphs",
+  "description": "Diagnoses and repairs structural problems in large knowledge graphs.",
   "main": "main.js",
   "type": "module",
   "scripts": {
