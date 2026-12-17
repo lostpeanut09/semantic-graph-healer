@@ -11,6 +11,7 @@
  */
 import { mergeEdges } from '../model/graph';
 import type { TypedEdge } from '../model/graph';
+import { safeErrorMessage } from '../model/errors';
 import type { CircuitBreaker } from './breaker';
 import type {
 	BreadcrumbsSnapshotEdge,
@@ -193,8 +194,8 @@ function arrayLength(value: readonly unknown[]): number {
 
 /** One-line human text for an unknown cause without ever invoking hostile code. */
 function messageOf(cause: unknown): string {
-	if (typeof cause === 'string') return cause;
-	if (cause instanceof Error) return cause.message;
+	const message = safeErrorMessage(cause);
+	if (message !== null) return message;
 	try {
 		const json = JSON.stringify(cause);
 		if (typeof json === 'string') return json.slice(0, 500);
@@ -379,8 +380,11 @@ function fail(error: IntegrationError): never {
 }
 
 function mapAdapterError(cause: unknown): IntegrationError {
-	if (cause instanceof BreadcrumbsFailure) return cause.integrationError;
-	if (cause instanceof Error) return unavailable(cause.message);
+	try {
+		if (cause instanceof BreadcrumbsFailure) return cause.integrationError;
+	} catch {
+		// Hostile prototype: fall through to the guarded message mapper.
+	}
 	return unavailable(messageOf(cause));
 }
 

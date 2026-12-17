@@ -78,5 +78,19 @@ describe('error boundary', () => {
 				expect(toGraphError(cause)).toEqual({ kind: 'vault', message: 'Unknown error' });
 			}
 		});
+
+		it('never throws for a revoked proxy or a throwing message getter', () => {
+			const revoked = Proxy.revocable({}, {});
+			revoked.revoke();
+			const hostileGetter = new Error('x');
+			Object.defineProperty(hostileGetter, 'message', {
+				get: () => {
+					throw new Error('hostile getter');
+				},
+			});
+			for (const cause of [revoked.proxy, hostileGetter] as unknown[]) {
+				expect(toGraphError(cause)).toEqual({ kind: 'vault', message: 'Unknown error' });
+			}
+		});
 	});
 });

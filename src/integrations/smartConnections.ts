@@ -23,7 +23,7 @@
  * advisory only and never runs on the detection/analysis hot path.
  */
 import * as z from 'zod/mini';
-import { err } from '../model/errors';
+import { err, safeErrorMessage } from '../model/errors';
 import type { CircuitBreaker } from './breaker';
 import type {
 	HiddenVaultReader,
@@ -126,8 +126,11 @@ function fail(error: IntegrationError): never {
 }
 
 function mapAdapterError(cause: unknown): IntegrationError {
-	if (cause instanceof SmartConnectionsFailure) return cause.integrationError;
-	if (cause instanceof Error) return unavailable(cause.message);
+	try {
+		if (cause instanceof SmartConnectionsFailure) return cause.integrationError;
+	} catch {
+		// Hostile prototype: fall through to the guarded message mapper.
+	}
 	return unavailable(messageOf(cause));
 }
 
@@ -166,8 +169,8 @@ function arrayLength(value: readonly unknown[]): number {
 
 /** One-line human text for an unknown cause without ever invoking hostile code. */
 function messageOf(cause: unknown): string {
-	if (typeof cause === 'string') return cause;
-	if (cause instanceof Error) return cause.message;
+	const message = safeErrorMessage(cause);
+	if (message !== null) return message;
 	try {
 		const json = JSON.stringify(cause);
 		if (typeof json === 'string') return json.slice(0, 500);

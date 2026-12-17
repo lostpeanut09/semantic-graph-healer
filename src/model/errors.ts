@@ -23,6 +23,23 @@ export const ok = <T>(value: T): Result<T> => ({ ok: true, value });
 export const err = <E>(error: E): Result<never, E> => ({ ok: false, error });
 
 /**
+ * Best-effort message for one foreign thrown value: a string is used directly,
+ * and both the `instanceof Error` prototype walk and the `message` read run
+ * inside try/catch - a revoked proxy or a throwing getter can never break a
+ * never-throw contract. Returns `null` when no message is readable.
+ */
+export function safeErrorMessage(cause: unknown): string | null {
+	if (typeof cause === 'string') return cause;
+	try {
+		if (!(cause instanceof Error)) return null;
+		const message = cause.message;
+		return typeof message === 'string' ? message : null;
+	} catch {
+		return null;
+	}
+}
+
+/**
  * Normalizes an unknown thrown value into the serializable {@link GraphError} union.
  *
  * `catch` binds `unknown` under `strict` (TS 4.4+): an `Error` keeps its message, a thrown
@@ -30,9 +47,7 @@ export const err = <E>(error: E): Result<never, E> => ({ ok: false, error });
  * a fixed text so no raw exception shape leaks into the UI (T-02-11).
  */
 export function toGraphError(cause: unknown): GraphError {
-	if (cause instanceof Error) return { kind: 'vault', message: cause.message };
-	if (typeof cause === 'string') return { kind: 'vault', message: cause };
-	return { kind: 'vault', message: 'Unknown error' };
+	return { kind: 'vault', message: safeErrorMessage(cause) ?? 'Unknown error' };
 }
 
 /**

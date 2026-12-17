@@ -16,6 +16,7 @@
  * rejected foreign operation is mapped into the shared serializable
  * `IntegrationError` union - the breaker never lets it escape.
  */
+import { safeErrorMessage } from '../model/errors';
 import type {
 	IntegrationError,
 	IntegrationName,
@@ -318,12 +319,7 @@ export class CircuitBreaker {
 	}
 
 	private defaultMapper(cause: unknown): IntegrationError {
-		const detail =
-			cause instanceof Error
-				? cause.message
-				: typeof cause === 'string'
-					? cause
-					: 'unknown integration failure';
+		const detail = safeErrorMessage(cause) ?? 'unknown integration failure';
 		return { kind: 'unavailable', adapter: this.adapter, detail };
 	}
 }

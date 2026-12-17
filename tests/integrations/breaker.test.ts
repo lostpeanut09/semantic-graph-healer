@@ -193,6 +193,27 @@ describe('CircuitBreaker policy', () => {
 		expect(mapped).toEqual({ ok: false, error: custom });
 	});
 
+	it('maps a hostile thrown value to a typed error instead of rejecting', async () => {
+		const breaker = new CircuitBreaker('datacore', {
+			now: () => 0,
+			constants: { retryBudget: 0 },
+		});
+		const revoked = Proxy.revocable({}, {});
+		revoked.revoke();
+		const result = await breaker.execute(() => {
+			// eslint-disable-next-line @typescript-eslint/only-throw-error -- a hostile non-Error throw is the behavior under test
+			throw revoked.proxy;
+		});
+		expect(result).toEqual({
+			ok: false,
+			error: {
+				kind: 'unavailable',
+				adapter: 'datacore',
+				detail: 'unknown integration failure',
+			},
+		});
+	});
+
 	it('times out a half-open probe at the call timeout and clears its timer', async () => {
 		vi.useFakeTimers();
 		const baseline = vi.getTimerCount();
