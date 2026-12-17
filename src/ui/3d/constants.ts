@@ -89,8 +89,9 @@ export interface LabelConstants {
 /** The visual vocabulary: community palette, ghost, background and tail. */
 export interface PaletteConstants {
 	/**
-	 * The eight Okabe-Ito colors, ordered by community size rank. Black is last:
-	 * the largest community must never receive the least visible color.
+	 * The eight Okabe-Ito colors, ordered by community size rank. The eighth
+	 * slot is light gray instead of black, which would vanish on the dark
+	 * background below.
 	 */
 	readonly okabeIto: readonly Rgb[];
 	/** Every rank past the palette, and every unknown community. */
@@ -190,7 +191,7 @@ export const THREE_D_CONSTANTS: ThreeDConstants = Object.freeze({
 			Object.freeze({ r: 0, g: 0.447, b: 0.698 }), // blue #0072B2
 			Object.freeze({ r: 0.835, g: 0.369, b: 0 }), // vermillion #D55E00
 			Object.freeze({ r: 0.8, g: 0.475, b: 0.655 }), // reddish purple #CC79A7
-			Object.freeze({ r: 0, g: 0, b: 0 }), // black #000000
+			Object.freeze({ r: 0.85, g: 0.85, b: 0.85 }), // light gray #D9D9D9 (black is invisible on the dark background)
 		]),
 		neutralTail: Object.freeze({ r: 0.55, g: 0.55, b: 0.55 }),
 		ghost: Object.freeze({ r: 0.72, g: 0.74, b: 0.78 }),

@@ -113,6 +113,21 @@ describe('defaultEdgeColor', () => {
 	});
 });
 
+function contrast(a: { r: number; g: number; b: number }, b: { r: number; g: number; b: number }): number {
+	const first = luminance(a);
+	const second = luminance(b);
+	return (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05);
+}
+
+describe('palette contrast', () => {
+	it('keeps every ranked, tail and ghost color readable against the dark scene background', () => {
+		const palette = THREE_D_CONSTANTS.palette;
+		for (const color of [...palette.okabeIto, palette.neutralTail, palette.ghost]) {
+			expect(contrast(color, palette.background)).toBeGreaterThanOrEqual(3);
+		}
+	});
+});
+
 describe('palette output shape', () => {
 	it('returns plain finite RGB triples from every palette function', () => {
 		const colors = [
