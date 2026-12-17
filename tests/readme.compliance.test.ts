@@ -53,3 +53,64 @@ describe('README.md compliance', () => {
 		expect(c).toMatch(/no provider configured/i);
 	});
 });
+
+describe('README.md automation and URI contract', () => {
+	it('documents the obsidian://sgh namespace, op verbs and the reserved action field', () => {
+		if (!existsSync(readme)) expect.fail('README.md does not exist');
+		const c = readFileSync(readme, 'utf8');
+		expect(c).toContain('obsidian://sgh');
+		expect(c).toContain('op=analyze');
+		for (const verb of ['analyze', 'suggestions', 'metrics', 'execute', 'undo']) {
+			expect(c).toMatch(new RegExp(`\\b${verb}\\b`));
+		}
+		expect(c).toContain('action=sgh');
+		expect(c).toMatch(/reserves the `action` field/i);
+	});
+
+	it('documents every accepted URI parameter', () => {
+		if (!existsSync(readme)) expect.fail('README.md does not exist');
+		const c = readFileSync(readme, 'utf8');
+		for (const param of ['`vault`', '`output`', '`finding`', '`detector`', '`minConfidence`', '`limit`', '`batch`']) {
+			expect(c).toContain(param);
+		}
+	});
+
+	it('states unknown/extra parameters are rejected with no execution', () => {
+		if (!existsSync(readme)) expect.fail('README.md does not exist');
+		const c = readFileSync(readme, 'utf8');
+		expect(c).toMatch(/unknown or extra parameters are rejected/i);
+		expect(c).toMatch(/nothing runs|no execution/i);
+	});
+
+	it('documents the five-method automation facade and its commands', () => {
+		if (!existsSync(readme)) expect.fail('README.md does not exist');
+		const c = readFileSync(readme, 'utf8');
+		expect(c).toContain('semantic-graph-healer');
+		expect(c).toContain('.automation');
+		for (const method of ['runAnalysis', 'getSuggestions', 'getMetrics', 'executeBatch', 'undoBatch']) {
+			expect(c).toContain(method);
+		}
+		expect(c).toMatch(/JSON-serializable/i);
+		expect(c).toMatch(/typed `Result`/i);
+		expect(c).toMatch(/no plan id is exposed before/i);
+		expect(c).toContain('sgh-run-analysis');
+		expect(c).toContain('sgh-export-analysis-json');
+	});
+
+	it('documents the security and output contract', () => {
+		if (!existsSync(readme)) expect.fail('README.md does not exist');
+		const c = readFileSync(readme, 'utf8');
+		expect(c).toContain('.sgh/');
+		expect(c).toMatch(/hidden/i);
+		expect(c).toContain('.json');
+		expect(c).toMatch(/local-only/i);
+		expect(c).toMatch(/vault adapter/i);
+		expect(c).toMatch(/in-app confirmation dialog/i);
+		expect(c).toMatch(/cancelling it changes nothing/i);
+		expect(c).toMatch(/URI alone never mutates the vault/i);
+		expect(c).toMatch(/`token`, `planId` and `confirm` parameters are never accepted/i);
+		expect(c).toMatch(/read-only verbs .* are unauthenticated/i);
+		expect(c).toMatch(/no settings and no secrets/i);
+		expect(c).toMatch(/no x-callback/i);
+	});
+});

@@ -40,6 +40,31 @@ The optional System-1 route calls the Jev-compatible API at the endpoint you ent
 
 API keys are stored in the device keychain (SecretStorage), never in settings or logs. The plugin collects no telemetry.
 
+## Automation and URI contract
+
+The plugin exposes a small automation facade to other plugins and scripts at `app.plugins.getPlugin('semantic-graph-healer').automation`. It has exactly five methods: `runAnalysis`, `getSuggestions`, `getMetrics`, `executeBatch` and `undoBatch`. Every method returns plain JSON-serializable data or a typed `Result`, never live internal objects, and no plan id is exposed before an execute is confirmed. The same work is available from the command palette as `sgh-run-analysis` (run the analysis) and `sgh-export-analysis-json` (write the report to `.sgh/analysis.json`).
+
+### `obsidian://sgh` URI
+
+Automation is driven through the registered protocol handler `obsidian://sgh?op=analyze|suggestions|metrics|execute|undo` (for example `obsidian://sgh?op=metrics`). The operation travels in `op` because Obsidian reserves the `action` field for the registered handler name; `action=sgh` is accepted.
+
+Parameters:
+
+- `op` (required): one of `analyze`, `suggestions`, `metrics`, `execute`, `undo`.
+- `vault` (optional): the vault name to target.
+- `output` (optional, read operations): a vault-relative path for the JSON result.
+- `suggestions`: optional `kind`, `detector`, `minConfidence` and `note` filters.
+- `execute`: `finding` or `detector`, plus optional `minConfidence` and `limit`.
+- `undo`: a required `batch` id.
+
+Unknown or extra parameters are rejected with a typed Notice and nothing runs. The `token`, `planId` and `confirm` parameters are never accepted over the URI.
+
+### Safety and output
+
+Read-only verbs (`analyze`, `suggestions`, `metrics`) are unauthenticated and run directly. `execute` and `undo` always require an in-app confirmation dialog; cancelling it changes nothing. A URI alone never mutates the vault and never supplies a confirmation token.
+
+Output is local-only: `output` must be a `.json` path inside the hidden `.sgh/` folder, written through the vault adapter, so it is never shown in the file explorer or the graph. Without `output`, a Notice summarizes the result instead. Reports contain vault note paths and explanations only — no settings and no secrets. No x-callback parameters are used.
+
 ## License
 
 This project is licensed under the **GPL-3.0-or-later** license. See [LICENSE](LICENSE) for details.
