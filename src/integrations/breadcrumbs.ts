@@ -37,6 +37,19 @@ export const BREADCRUMBS_CANONICAL_LABELS = Object.freeze([
 	'child',
 ] as const);
 
+const CANONICAL_LABELS: ReadonlySet<string> = new Set<string>(BREADCRUMBS_CANONICAL_LABELS);
+
+/** Plural field-group spellings that still name one canonical direction. */
+const LABEL_ALIASES: Readonly<Record<string, string>> = Object.freeze({
+	ups: 'up',
+	downs: 'down',
+	nexts: 'next',
+	prevs: 'prev',
+	sames: 'same',
+	parents: 'parent',
+	children: 'child',
+});
+
 /** One Breadcrumbs field group: a group label over the field labels it contains. */
 export interface BreadcrumbsFieldGroup {
 	readonly label: string;
@@ -55,6 +68,14 @@ export interface BreadcrumbsSnapshotOptions {
 	readonly path: string;
 }
 
+function normalizeLabel(raw: string): string {
+	return raw.trim().toLowerCase();
+}
+
+function canonicalFrom(container: Readonly<Record<string, string>>, key: string): string | undefined {
+	return Object.prototype.hasOwnProperty.call(container, key) ? container[key] : undefined;
+}
+
 /**
  * Resolves one Breadcrumbs edge label to a canonical direction label
  * (`up/down/next/prev/same/parent/child`), first directly, then through the
@@ -65,9 +86,30 @@ export function canonicalBreadcrumbsLabel(
 	raw: string,
 	fieldGroups: readonly BreadcrumbsFieldGroup[] = [],
 ): string | null {
-	void raw;
-	void fieldGroups;
+	if (typeof raw !== 'string') return null;
+	const normalized = normalizeLabel(raw);
+	if (CANONICAL_LABELS.has(normalized)) return normalized;
+	const alias = canonicalFrom(LABEL_ALIASES, normalized);
+	if (alias !== undefined) return alias;
+	for (const group of fieldGroups) {
+		const fields = isArrayValue(group?.fields) ? group.fields : [];
+		const contained = fields.some(
+			(field) => typeof field === 'string' && normalizeLabel(field) === normalized,
+		);
+		if (!contained) continue;
+		const groupLabel = typeof group.label === 'string' ? normalizeLabel(group.label) : '';
+		if (CANONICAL_LABELS.has(groupLabel)) return groupLabel;
+		const groupAlias = canonicalFrom(LABEL_ALIASES, groupLabel);
+		if (groupAlias !== undefined) return groupAlias;
+	}
 	return null;
+}
+
+/** Bounded inferred confidence: 0.8 at round 0 falling to the 0.6 floor by round 4. */
+export function breadcrumbsInferredConfidence(round: number): number {
+	const bounded = Number.isFinite(round) && round > 0 ? Math.min(round, 4) : 0;
+	// Integer hundredths keep the ladder exact: 80, 75, 70, 65, 60 -> 0.8..0.6.
+	return Math.min(0.8, Math.max(0.6, (80 - 5 * bounded) / 100));
 }
 
 /**
@@ -80,9 +122,104 @@ export function mapBreadcrumbsEdges(
 	records: readonly BreadcrumbsSnapshotEdge[],
 	options: BreadcrumbsMapOptions = {},
 ): TypedEdge[] {
-	void records;
-	void options;
-	return [];
+	const fieldGroups = isArrayValue(options.fieldGroups) ? options.fieldGroups : [];
+	if (!isArrayValue(records)) return [];
+	const mapped: TypedEdge[] = [];
+	const length = arrayLength(records);
+	for (let index = 0; index < length; index += 1) {
+		const entry = safeGet(records, String(index));
+		if (!isReachable(entry)) continue;
+		const record = entry as BreadcrumbsSnapshotEdge;
+		const source = typeof record.sourcePath === 'string' ? record.sourcePath.trim() : '';
+		const target = typeof record.targetPath === 'string' ? record.targetPath.trim() : '';
+		if (source === '' || target === '' || source === target) continue;
+		const rawLabel = typeof record.edgeType === 'string' ? record.edgeType : '';
+		const canonical = canonicalBreadcrumbsLabel(rawLabel, fieldGroups);
+		const round =
+			typeof record.round === 'number' && Number.isFinite(record.round) && record.round > 0
+				? record.round
+				: 0;
+		const explicit = record.explicit === true && round === 0;
+		mapped.push({
+			source,
+			target,
+			kind: explicit ? 'explicit' : 'inferred',
+			confidence: explicit ? 1 : breadcrumbsInferredConfidence(round),
+			linktext: rawLabel,
+			provenance: 'integration',
+			provenanceKey: canonical ?? normalizeLabel(rawLabel),
+			resolved: true,
+		});
+	}
+	return mergeEdges(mapped, []);
+}
+
+function safeGet(value: unknown, key: string): unknown {
+	try {
+		if ((typeof value === 'object' && value !== null) || typeof value === 'function') {
+			return (value as Record<string, unknown>)[key];
+		}
+	} catch {
+		return undefined;
+	}
+	return undefined;
+}
+
+function isReachable(value: unknown): boolean {
+	return (typeof value === 'object' && value !== null) || typeof value === 'function';
+}
+
+/** `Array.isArray` that a revoked proxy cannot turn into a throw. */
+function isArrayValue(value: unknown): value is readonly unknown[] {
+	try {
+		return Array.isArray(value);
+	} catch {
+		return false;
+	}
+}
+
+/** A length read that a hostile array proxy cannot turn into a throw. */
+function arrayLength(value: readonly unknown[]): number {
+	try {
+		return value.length;
+	} catch {
+		return 0;
+	}
+}
+
+/** One-line human text for an unknown cause without ever invoking hostile code. */
+function messageOf(cause: unknown): string {
+	if (typeof cause === 'string') return cause;
+	if (cause instanceof Error) return cause.message;
+	try {
+		const json = JSON.stringify(cause);
+		if (typeof json === 'string') return json.slice(0, 500);
+	} catch {
+		// Hostile toJSON/getter: fall through to the fixed text.
+	}
+	return 'unknown Breadcrumbs failure';
+}
+
+function parseError(path: string, issues: string[]): IntegrationError {
+	return { kind: 'parse', adapter: BREADCRUMBS, path, issues };
+}
+
+function unavailable(detail: string): IntegrationError {
+	return { kind: 'unavailable', adapter: BREADCRUMBS, detail };
+}
+
+/** Sentinel distinguishing a missing accessor from one that returned undefined. */
+const MISSING = Symbol('missing-accessor');
+
+/**
+ * Reads one EdgeStruct accessor with its NoteGraph argument. The call is not
+ * wrapped: its throw (a stale struct's "Revision mismatch") must reach the
+ * snapshot's typed mapping.
+ */
+function readAccessor(struct: unknown, key: string, graph: unknown): unknown {
+	const accessor = safeGet(struct, key);
+	if (typeof accessor !== 'function') return MISSING;
+	return (accessor as (graph: unknown) => unknown).call(struct, graph);
 }
 
 /**
@@ -95,11 +232,112 @@ export function mapBreadcrumbsEdges(
 export async function snapshotBreadcrumbs(
 	options: BreadcrumbsSnapshotOptions,
 ): Promise<IntegrationResult<readonly BreadcrumbsSnapshotEdge[]>> {
-	void options;
-	const error: IntegrationError = {
-		kind: 'unavailable',
-		adapter: BREADCRUMBS,
-		detail: 'Breadcrumbs snapshot is not implemented',
-	};
-	return { ok: false, error };
+	const { api, graph, path } = options;
+	if (typeof path !== 'string' || path.trim() === '') {
+		return { ok: false, error: parseError('breadcrumbs:path', ['path is not a non-empty string']) };
+	}
+	if (!isReachable(api)) return { ok: false, error: unavailable('Breadcrumbs API is unavailable') };
+	const getNeighbours = safeGet(api, 'get_neighbours');
+	if (typeof getNeighbours !== 'function') {
+		return { ok: false, error: unavailable('Breadcrumbs get_neighbours is not callable') };
+	}
+
+	let neighbours: unknown;
+	try {
+		neighbours = await (getNeighbours as (node: string) => unknown).call(api, path);
+	} catch (cause) {
+		return { ok: false, error: unavailable(messageOf(cause)) };
+	}
+	// A node with no outgoing edges is the documented normal empty answer.
+	if (neighbours === undefined) return { ok: true, value: [] };
+	if (!isReachable(neighbours)) {
+		return { ok: false, error: parseError(path, ['EdgeList is not an object']) };
+	}
+
+	// From here on every read is synchronous: no await may sit between the
+	// EdgeList retrieval and the EdgeStruct field capture (revision trap).
+	let rawEdges: unknown;
+	try {
+		const getEdges = safeGet(neighbours, 'get_edges');
+		const toArray = safeGet(neighbours, 'to_array');
+		if (typeof getEdges === 'function') {
+			rawEdges = (getEdges as () => unknown).call(neighbours);
+		} else if (typeof toArray === 'function') {
+			rawEdges = (toArray as () => unknown).call(neighbours);
+		} else {
+			return {
+				ok: false,
+				error: parseError(path, ['EdgeList exposes neither get_edges nor to_array']),
+			};
+		}
+	} catch (cause) {
+		return { ok: false, error: unavailable(messageOf(cause)) };
+	}
+	if (!isArrayValue(rawEdges)) {
+		return { ok: false, error: parseError(path, ['edges is not an array']) };
+	}
+
+	const issues: string[] = [];
+	const records: BreadcrumbsSnapshotEdge[] = [];
+	const length = Math.min(arrayLength(rawEdges), BREADCRUMBS_LIMITS.edgesPerPath);
+	for (let index = 0; index < length; index += 1) {
+		const struct = safeGet(rawEdges, String(index));
+		if (!isReachable(struct)) {
+			issues.push(`edge[${index}] is not an object`);
+			continue;
+		}
+		let edgeType: unknown;
+		let sourcePath: unknown;
+		let targetPath: unknown;
+		let explicit: unknown;
+		let round: unknown;
+		try {
+			edgeType = safeGet(struct, 'edge_type');
+			sourcePath = readAccessor(struct, 'source_path', graph);
+			targetPath = readAccessor(struct, 'target_path', graph);
+			explicit = readAccessor(struct, 'explicit', graph);
+			round = readAccessor(struct, 'round', graph);
+		} catch (cause) {
+			// A stale struct throws the WASM revision error: the whole list is
+			// untrustworthy, so the snapshot degrades as one typed value.
+			return { ok: false, error: unavailable(messageOf(cause)) };
+		}
+		if (typeof edgeType !== 'string' || edgeType === '') {
+			issues.push(`edge[${index}].edge_type is not a non-empty string`);
+			continue;
+		}
+		if (typeof sourcePath !== 'string') {
+			issues.push(`edge[${index}].source_path is not a string`);
+			continue;
+		}
+		if (typeof targetPath !== 'string') {
+			issues.push(`edge[${index}].target_path is not a string`);
+			continue;
+		}
+		if (typeof explicit !== 'boolean') {
+			issues.push(`edge[${index}].explicit is not a boolean`);
+			continue;
+		}
+		if (typeof round !== 'number' || !Number.isFinite(round) || round < 0) {
+			issues.push(`edge[${index}].round is not a finite non-negative number`);
+			continue;
+		}
+		records.push({ edgeType, sourcePath, targetPath, explicit, round });
+	}
+	if (issues.length > 0) {
+		return { ok: false, error: parseError(path, issues.slice(0, BREADCRUMBS_LIMITS.issues)) };
+	}
+	records.sort(
+		(left, right) =>
+			compareCodeUnits(left.sourcePath, right.sourcePath) ||
+			compareCodeUnits(left.targetPath, right.targetPath) ||
+			compareCodeUnits(left.edgeType, right.edgeType) ||
+			left.round - right.round,
+	);
+	return { ok: true, value: records };
+}
+
+/** Locale-independent code-unit ordering (never `localeCompare`). */
+function compareCodeUnits(left: string, right: string): number {
+	return left < right ? -1 : left > right ? 1 : 0;
 }

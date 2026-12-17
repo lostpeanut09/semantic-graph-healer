@@ -12,7 +12,7 @@ export interface TypedEdge {
 	kind: EdgeKind;
 	confidence: number;
 	linktext: string;
-	provenance: 'body' | 'frontmatter' | 'embed';
+	provenance: 'body' | 'frontmatter' | 'embed' | 'integration';
 	provenanceKey?: string;
 	resolved: boolean;
 	unresolvedKind?: 'doc' | 'file' | 'external';

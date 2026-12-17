@@ -268,7 +268,7 @@ export const typedEdgeSchema = z.object({
 	kind: z.enum(['explicit', 'semantic', 'inferred', 'ai_generated']),
 	confidence: z.number().check(z.minimum(0), z.maximum(1)),
 	linktext: z.string(),
-	provenance: z.enum(['body', 'frontmatter', 'embed']),
+	provenance: z.enum(['body', 'frontmatter', 'embed', 'integration']),
 	provenanceKey: z.optional(z.string()),
 	resolved: z.boolean(),
 	unresolvedKind: z.optional(z.enum(['doc', 'file', 'external'])),
