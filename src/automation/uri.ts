@@ -10,12 +10,41 @@
  */
 import * as z from 'zod/mini';
 import type { AnalysisReport } from '../core/analysis/types';
-import { toGraphError } from '../model/errors';
-import type { HealerAutomationApi, MetricsSnapshot, SuggestionsFilter } from './api';
+import type { Finding, Suggestion } from '../core/detection/types';
+import type { BatchItemInput, BatchResult, PreparedBatch } from '../core/repair/batch';
+import type { BatchReport, RepairError, RepairPlan } from '../core/repair/repairPlan';
+import { err, toGraphError, type GraphError, type Result } from '../model/errors';
+import type { ConfirmationToken, RepairSummary } from '../ui/repairConfirmationModal';
+import type {
+	AutomationBatchReport,
+	AutomationBatchResult,
+	HealerAutomationApi,
+	MetricsSnapshot,
+	SuggestionView,
+	SuggestionsFilter,
+} from './api';
 import type { OutputWriteResult } from './outputWrite';
 
 /** The registered `obsidian://sgh` handler: accepts protocol params, never rejects. */
 export type SghUriHandler = (params: Record<string, unknown>) => Promise<void>;
+
+/** The optional selection for converting suggestion views into batch inputs. */
+export interface ExecuteSelection {
+	readonly findingId?: string;
+	readonly limit?: number;
+}
+
+/** The confirmation-gated write seam the URI handler binds to the plugin. */
+export interface UriWriteDeps {
+	readonly prepareBatch: (inputs: readonly BatchItemInput[]) => Promise<PreparedBatch>;
+	readonly summarizePlan: (plan: RepairPlan) => Promise<RepairSummary>;
+	readonly openExecuteModal: (summary: RepairSummary) => Promise<ConfirmationToken | null>;
+	readonly executeBatch: (
+		prepared: PreparedBatch,
+		token: ConfirmationToken,
+	) => Promise<Result<BatchResult, RepairError>>;
+	readonly openUndoModal: (request: { readonly batchId: string }) => Promise<boolean>;
+}
 
 /** Dependencies for {@link createSghUriHandler}. */
 export interface UriHandlerDeps {
@@ -23,7 +52,28 @@ export interface UriHandlerDeps {
 	readonly notify: (message: string) => void;
 	/** Injected hidden-root JSON writer: receives the validated facade value. */
 	readonly output?: (path: string, payload: unknown) => Promise<OutputWriteResult>;
+	/** Injected confirmation-gated write seam; absent means write ops are refused. */
+	readonly write?: UriWriteDeps;
 }
+
+/** Dependencies for {@link runConfirmedBatch}. */
+export interface ConfirmedBatchDeps {
+	readonly prepareBatch: (inputs: readonly BatchItemInput[]) => Promise<PreparedBatch>;
+	readonly summarizePlan: (plan: RepairPlan) => Promise<RepairSummary>;
+	readonly openModal: (summary: RepairSummary) => Promise<ConfirmationToken | null>;
+	readonly executeBatch: (
+		prepared: PreparedBatch,
+		token: ConfirmationToken,
+	) => Promise<Result<BatchResult, RepairError>>;
+}
+
+/** Typed failure of a confirmation-gated batch: cancelled, a GraphError or a RepairError. */
+export type ConfirmedBatchFailure = { readonly kind: 'cancelled' } | GraphError | RepairError;
+
+/** Outcome of {@link runConfirmedBatch}: projected plain data or a typed failure. */
+export type ConfirmedBatchOutcome =
+	| { readonly ok: true; readonly value: AutomationBatchResult }
+	| { readonly ok: false; readonly error: ConfirmedBatchFailure };
 
 const PARSE_NOTICE = 'Semantic Graph Healer: automation failed (parse)';
 
@@ -238,4 +288,22 @@ export function createSghUriHandler(deps: UriHandlerDeps): SghUriHandler {
 			}
 		})();
 	};
+}
+
+// RED stubs - final signatures only; the implementation lands in GREEN.
+// Keep the imported types referenced so typecheck stays clean.
+export type _WriteStubTypes = [Finding, Suggestion, BatchReport, AutomationBatchReport, SuggestionView, ExecuteSelection];
+
+export function batchInputsFromViews(
+	_views: readonly SuggestionView[],
+	_selection: ExecuteSelection = {},
+): Result<readonly BatchItemInput[], GraphError> {
+	return err({ kind: 'not_found', path: 'not implemented' });
+}
+
+export async function runConfirmedBatch(
+	_deps: ConfirmedBatchDeps,
+	_inputs: readonly BatchItemInput[],
+): Promise<ConfirmedBatchOutcome> {
+	return { ok: false, error: { kind: 'cancelled' } };
 }
