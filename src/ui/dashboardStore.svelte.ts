@@ -194,7 +194,8 @@ export class DashboardStore {
 	}
 
 	/** Applies a partial filter change by reassigning a fresh filters object and bumping the version. */
-	setFilters(partial: Partial<DashboardFilters>): void {		this.filters = { ...this.filters, ...partial };
+	setFilters(partial: Partial<DashboardFilters>): void {
+		this.filters = { ...this.filters, ...partial };
 		this.version += 1;
 	}
 
