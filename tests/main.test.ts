@@ -487,8 +487,8 @@ describe('SemanticGraphHealerPlugin', () => {
 			vi.restoreAllMocks();
 		});
 
-		const setup = (data?: unknown) => {
-			const app = App.createConfigured__({ files: {} });
+		const setup = (data?: unknown, files: Record<string, string> = {}) => {
+			const app = App.createConfigured__({ files });
 			const plugin = new SemanticGraphHealerPlugin(app, createManifest());
 			if (data !== undefined) {
 				(plugin as unknown as { data__: unknown }).data__ = data;
@@ -578,6 +578,29 @@ describe('SemanticGraphHealerPlugin', () => {
 			detection.dispatchEvent(new CustomEvent(ANALYSIS_REPORT_EVENT, { detail: report }));
 
 			expect(received).toEqual([report]);
+		});
+
+		it('fills the analysis table PageRank column from a real analysis run through the dashboard factory', async () => {
+			const { app, plugin } = setup({ thresholds: { persistIndex: false } }, MOCK_VAULT_FILES);
+			const registerSpy = vi.spyOn(plugin, 'registerView');
+			await plugin.onload();
+			app.workspace.setLayoutReady__();
+			await vi.waitFor(() => expect(plugin.repairService).toBeDefined());
+
+			const factory = registerSpy.mock.calls.find(([type]) => type === DASHBOARD_VIEW_TYPE)?.[1];
+			expect(factory).toBeDefined();
+			const view = (factory as (leaf: WorkspaceLeaf) => DashboardView)(new MockLeaf(app));
+			await view.onOpen();
+
+			expect((await plugin.automation.runAnalysis()).ok).toBe(true);
+			flushSync();
+
+			view.contentEl.querySelector<HTMLButtonElement>('[data-tab="analysis"]')?.click();
+			flushSync();
+
+			const cells = Array.from(view.contentEl.querySelectorAll('td[data-field="pageRank"]'));
+			expect(cells.length).toBeGreaterThan(0);
+			expect(cells.some((cell) => /^\d/u.test(cell.textContent ?? ''))).toBe(true);
 		});
 	});
 

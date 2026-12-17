@@ -1,7 +1,12 @@
 import { App, WorkspaceLeaf } from 'obsidian';
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { DetectionReport, Finding, SuggestionKind } from '../../src/core/detection/types';
+import type {
+	DetectionReport,
+	Finding,
+	SuggestionKind,
+	TopologicalMetricRecord,
+} from '../../src/core/detection/types';
 import type { MocSuggestion } from '../../src/core/analysis/moc';
 import type { AnalysisReport } from '../../src/core/analysis/types';
 import type { BatchReport } from '../../src/core/repair/repairPlan';
@@ -27,6 +32,7 @@ import {
 	type DashboardExportFormat,
 } from '../../src/ui/dashboardView';
 import { DETECTOR_FILTER_OPTIONS } from '../../src/ui/filters';
+import { makeAnalysisReport as makeFullAnalysisReport } from '../automation/fixtures';
 import { createManifest } from '../conftest';
 
 /**
@@ -93,6 +99,11 @@ function makeMoc(overrides: Partial<MocSuggestion> = {}): MocSuggestion {
 		},
 		...overrides,
 	};
+}
+
+/** One metric row: detection-owned fields required, analysis-owned values optional. */
+function makeMetric(overrides: Partial<TopologicalMetricRecord> = {}): TopologicalMetricRecord {
+	return { path: 'notes/A.md', inDegree: 1, outDegree: 1, degree: 2, community: 0, ...overrides };
 }
 
 /** The store reads only mocSuggestions today; the rest of the report is out of scope here. */
@@ -373,6 +384,86 @@ describe('dashboard MOC section', () => {
 		expect(tabbable).toHaveLength(1);
 		// The MOC section lives outside the findings list, so it never joins its registry.
 		expect(harness.container.querySelector('.sgh-dashboard-findings .sgh-dashboard-moc-row')).toBeNull();
+	});
+});
+
+describe('dashboard analysis table', () => {
+	const openAnalysisTab = (harness: Harness): void => {
+		harness.container.querySelector<HTMLButtonElement>('[data-tab="analysis"]')?.click();
+		flushSync();
+	};
+
+	it('renders PageRank and betweenness from the analysis report, not the detection report', () => {
+		const harness = createHarness();
+		harness.dispatch({ ...makeReport([]), metrics: [makeMetric({ path: 'notes/A.md', inDegree: 9 })] });
+		harness.dispatchAnalysis(
+			makeFullAnalysisReport({
+				metrics: [makeMetric({ path: 'notes/A.md', pageRank: 0.42, betweenness: 0.17 })],
+			}),
+		);
+		openAnalysisTab(harness);
+
+		const row = harness.container.querySelector('.sgh-analysis-row');
+		expect(row?.querySelector('td[data-field="pageRank"]')?.textContent).toBe('0.42');
+		expect(row?.querySelector('td[data-field="betweenness"]')?.textContent).toBe('0.17');
+	});
+
+	it('falls back to the detection report metrics and renders the dash for absent values', () => {
+		const harness = createHarness();
+		harness.dispatch({ ...makeReport([]), metrics: [makeMetric({ path: 'notes/B.md' })] });
+		openAnalysisTab(harness);
+
+		const row = harness.container.querySelector('.sgh-analysis-row');
+		expect(row?.querySelector('td[data-field="path"]')?.textContent).toBe('notes/B.md');
+		expect(row?.querySelector('td[data-field="pageRank"]')?.textContent).toBe('\u2014');
+		expect(row?.querySelector('td[data-field="betweenness"]')?.textContent).toBe('\u2014');
+	});
+
+	it('states completeness from the analysis report flag, not from the metric count', () => {
+		const harness = createHarness();
+		const metrics = [makeMetric()];
+		const summary = { ...makeFullAnalysisReport().summary, notes: 10 };
+		harness.dispatchAnalysis(
+			makeFullAnalysisReport({ summary, metrics, truncated: { metrics: true } }),
+		);
+		openAnalysisTab(harness);
+		const notice = () => harness.container.querySelector('.sgh-analysis-truncated');
+		expect(notice()?.textContent).toContain('Showing 1 of 10 notes');
+
+		// The report says the list is complete: the shorter-than-notes count must not override it.
+		harness.dispatchAnalysis(
+			makeFullAnalysisReport({ summary, metrics, truncated: { metrics: false } }),
+		);
+		expect(notice()).toBeNull();
+	});
+
+	it('names the ranking methods and the authority count beside the table', () => {
+		const harness = createHarness();
+		const base = makeFullAnalysisReport();
+		harness.dispatchAnalysis(
+			makeFullAnalysisReport({
+				summary: {
+					...base.summary,
+					pageRankMethod: 'degree-fallback',
+					betweennessMethod: 'sampled(64)',
+					authorityCount: 3,
+				},
+			}),
+		);
+		openAnalysisTab(harness);
+
+		const line = harness.container.querySelector('.sgh-analysis-methods');
+		expect(line?.textContent).toContain('degree-fallback');
+		expect(line?.textContent).toContain('sampled(64)');
+		expect(line?.textContent).toContain('3');
+	});
+
+	it('renders no methods line before an analysis report arrives', () => {
+		const harness = createHarness();
+		harness.dispatch(makeReport([]));
+		openAnalysisTab(harness);
+
+		expect(harness.container.querySelector('.sgh-analysis-methods')).toBeNull();
 	});
 });
 
