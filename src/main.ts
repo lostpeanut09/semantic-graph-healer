@@ -1631,24 +1631,29 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 	}
 
 	/**
-	 * The one review seam both single-repair surfaces share (the command and a
-	 * dashboard row): review the suggestion into a plan, summarize it for the
-	 * confirmation modal, and return the token-gated apply. Null means the
-	 * review rejected the suggestion - nothing is applied and no modal opens.
+	 * The typed review seam: review the suggestion into a plan, summarize it for
+	 * the confirmation modal, and return the token-gated apply. A refusal is
+	 * returned with its typed kind - the caller decides how to surface it -
+	 * instead of being flattened into null.
 	 */
-	private async reviewSuggestion(suggestion: Suggestion): Promise<{
-		summary: RepairSummary;
-		apply: (token: ConfirmationToken) => Promise<string>;
-	} | null> {
-		if (this.repairService === undefined) return null;
+	private async reviewSuggestionTyped(suggestion: Suggestion): Promise<
+		| {
+				readonly ok: true;
+				readonly summary: RepairSummary;
+				readonly apply: (token: ConfirmationToken) => Promise<string>;
+		  }
+		| { readonly ok: false; readonly kind: string }
+	> {
+		if (this.repairService === undefined) return { ok: false, kind: 'repair-not-ready' };
 		const planned = await this.repairService.review(suggestion);
 		if (!planned.ok) {
 			this.logger.debug(`repair review rejected ${suggestion.kind}: ${planned.error.kind}`);
-			return null;
+			return { ok: false, kind: planned.error.kind };
 		}
 		const plan = planned.value;
 		const summary = await this.summarizePlan(plan);
 		return {
+			ok: true,
 			summary,
 			apply: async (token) => {
 				const applied = await this.repairService.apply(plan, token);
@@ -1664,16 +1669,30 @@ export default class SemanticGraphHealerPlugin extends Plugin {
 	}
 
 	/**
+	 * The one review seam both single-repair surfaces share (the command and a
+	 * dashboard row): the typed review, with a refusal flattened to null -
+	 * nothing is applied and no modal opens.
+	 */
+	private async reviewSuggestion(suggestion: Suggestion): Promise<{
+		summary: RepairSummary;
+		apply: (token: ConfirmationToken) => Promise<string>;
+	} | null> {
+		const reviewed = await this.reviewSuggestionTyped(suggestion);
+		return reviewed.ok ? { summary: reviewed.summary, apply: reviewed.apply } : null;
+	}
+
+	/**
 	 * The one token-gated repair flow behind every single-suggestion surface:
 	 * review into a plan, confirm through the modal, apply exactly once with
 	 * its token, and report the typed outcome. The optional title lets a
 	 * surface name the plan it confirms without forking the flow, so the MOC
-	 * path and the finding path cannot drift.
+	 * path and the finding path cannot drift. A refusal names its typed kind:
+	 * an empty or unsafe MOC title must not read like a healthy no-op.
 	 */
 	private async runRepairTokenFlow(suggestion: Suggestion, title?: string): Promise<void> {
-		const reviewed = await this.reviewSuggestion(suggestion);
-		if (reviewed === null) {
-			new Notice('Nothing to repair for this suggestion');
+		const reviewed = await this.reviewSuggestionTyped(suggestion);
+		if (!reviewed.ok) {
+			new Notice(`Cannot repair ${suggestion.kind}: ${reviewed.kind}`);
 			return;
 		}
 		const summary = title === undefined ? reviewed.summary : { ...reviewed.summary, title };

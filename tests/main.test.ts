@@ -1565,6 +1565,46 @@ describe('MOC creation from the dashboard', () => {
 		await view.onClose();
 	});
 
+	it('names the planner refusal instead of a generic nothing-to-repair Notice', async () => {
+		const { app, plugin } = setup();
+		const registerSpy = vi.spyOn(plugin, 'registerView');
+		const notice = vi.spyOn(Notice.prototype as unknown as NoticeHook, 'constructor__');
+		await plugin.onload();
+		app.workspace.setLayoutReady__();
+		await vi.waitFor(() => expect(plugin.repairService).toBeDefined());
+
+		const view = dashboardFactory(registerSpy)(new MockLeaf(app));
+		await view.onOpen();
+		const confirm = vi.spyOn(RepairConfirmationModal.prototype, 'confirm').mockResolvedValue(null);
+		const refused: MocSuggestion = {
+			...mocSuggestion,
+			suggestedTitle: '',
+			suggestion: {
+				kind: 'create-moc',
+				payload: { community: 7, title: '', members: ['moc-members/Alpha.md'] },
+			},
+		};
+		const bus = (plugin as unknown as { reportBus: EventTarget }).reportBus;
+		bus.dispatchEvent(
+			new CustomEvent(ANALYSIS_REPORT_EVENT, {
+				detail: { mocSuggestions: [refused] } as unknown as AnalysisReport,
+			}),
+		);
+		flushSync();
+
+		view.contentEl.querySelector<HTMLButtonElement>('.sgh-dashboard-moc-create')?.click();
+
+		const messages = () =>
+			notice.mock.calls.map(([message]) =>
+				typeof message === 'string' ? message : (message.textContent ?? ''),
+			);
+		// The planner refused with its typed kind: that kind is the actionable part.
+		await vi.waitFor(() => expect(messages().some((m) => m.includes('unknown_suggestion'))).toBe(true));
+		expect(messages().some((m) => m === 'Nothing to repair for this suggestion')).toBe(false);
+		expect(confirm).not.toHaveBeenCalled();
+		await view.onClose();
+	});
+
 	it('titles the confirmation from the payload the planner will actually create', async () => {
 		const { app, plugin } = setup();
 		const registerSpy = vi.spyOn(plugin, 'registerView');
