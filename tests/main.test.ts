@@ -15,6 +15,7 @@ import { HealerLogger } from '../src/services/logger';
 import { DetectionService } from '../src/services/detectionService';
 import { REPAIR_REPORT_EVENT } from '../src/services/repairService';
 import { createManifest } from './conftest';
+import { MOCK_VAULT_FILES } from './fixtures/mockVault';
 
 // The edges provider must run both the metadata read and the merge; a spy on the
 // pure function proves the second half, which behavior alone cannot observe.
@@ -624,6 +625,110 @@ describe('SemanticGraphHealerPlugin', () => {
 				'a.md|b.md',
 				'x.md|y.md',
 			]);
+		});
+	});
+
+	describe('automation wiring', () => {
+		afterEach(() => {
+			vi.restoreAllMocks();
+		});
+
+		type AutomationInternals = {
+			obsidianProtocolHandlers__: Map<string, (params: Record<string, string>) => unknown>;
+			commands__: Map<string, { callback?: () => void }>;
+		};
+
+		const setup = (data?: unknown, files: Record<string, string> = {}) => {
+			const app = App.createConfigured__({ files });
+			const plugin = new SemanticGraphHealerPlugin(app, createManifest());
+			if (data !== undefined) {
+				(plugin as unknown as { data__: unknown }).data__ = data;
+			}
+			return { app, plugin };
+		};
+
+		const noticeMessages = (
+			spy: ReturnType<typeof vi.spyOn>,
+		): string[] =>
+			spy.mock.calls.map((args) => {
+				const message = args[0] as unknown;
+				return typeof message === 'string' ? message : ((message as { textContent?: string }).textContent ?? '');
+			});
+
+		it('exposes the five-method automation facade, registers the sgh handler once and the run-analysis command', async () => {
+			const { plugin } = setup({ thresholds: { persistIndex: false } });
+			const internals = plugin as unknown as AutomationInternals;
+
+			await plugin.onload();
+
+			expect(typeof plugin.automation).toBe('object');
+			expect(Object.keys(plugin.automation).sort()).toEqual([
+				'executeBatch',
+				'getMetrics',
+				'getSuggestions',
+				'runAnalysis',
+				'undoBatch',
+			]);
+			expect(internals.obsidianProtocolHandlers__.has('sgh')).toBe(true);
+			expect(internals.obsidianProtocolHandlers__.size).toBe(1);
+			expect(internals.commands__.has('sgh-run-analysis')).toBe(true);
+		});
+
+		it('runs the real detection and analysis passes from sgh-run-analysis with a counted notice', async () => {
+			const notice = vi.spyOn(Notice.prototype as unknown as NoticeHook, 'constructor__');
+			const { app, plugin } = setup(
+				{ thresholds: { persistIndex: false } },
+				MOCK_VAULT_FILES,
+			);
+
+			await plugin.onload();
+			app.workspace.setLayoutReady__();
+			await vi.waitFor(() => expect(plugin.repairService).toBeDefined());
+			const internals = plugin as unknown as AutomationInternals;
+			const command = internals.commands__.get('sgh-run-analysis');
+			expect(command).toBeDefined();
+
+			command?.callback?.();
+
+			await vi.waitFor(() => {
+				expect(noticeMessages(notice).some((message) => /Analysis: \d+ notes, \d+ edges/.test(message))).toBe(true);
+			});
+		});
+
+		it('answers obsidian://sgh?op=metrics with the analysis summary and a typed not_run beforehand', async () => {
+			const notice = vi.spyOn(Notice.prototype as unknown as NoticeHook, 'constructor__');
+			const { app, plugin } = setup(
+				{ thresholds: { persistIndex: false } },
+				MOCK_VAULT_FILES,
+			);
+
+			await plugin.onload();
+			const internals = plugin as unknown as AutomationInternals;
+			const handler = internals.obsidianProtocolHandlers__.get('sgh');
+			expect(typeof handler).toBe('function');
+
+			await handler?.({ action: 'sgh', op: 'metrics' });
+			expect(noticeMessages(notice).some((message) => message.includes('not_run'))).toBe(true);
+
+			app.workspace.setLayoutReady__();
+			await vi.waitFor(() => expect(plugin.repairService).toBeDefined());
+			const analyzed = await plugin.automation.runAnalysis();
+			expect(analyzed.ok).toBe(true);
+			notice.mockClear();
+
+			await handler?.({ action: 'sgh', op: 'metrics' });
+
+			await vi.waitFor(() => {
+				expect(
+					noticeMessages(notice).some(
+						(message) =>
+							message.includes('detection') &&
+							message.includes('analysis') &&
+							message.includes('notes') &&
+							message.includes('edges'),
+					),
+				).toBe(true);
+			});
 		});
 	});
 });
