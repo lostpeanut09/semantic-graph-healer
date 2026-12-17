@@ -270,6 +270,15 @@ describe('release policy: manifest rules', () => {
 		expect(joined).toMatch(/versions\.json/);
 	});
 
+	it('keeps the original file label on delegated version problems', () => {
+		const readme = VALID_README.replace(`**${FLOOR}**`, '**1.13.1**');
+		const problems = problemsFor({ 'README.md': readme });
+		expect(problems.join('\n')).toMatch(/README\.md/);
+		for (const problem of problems) {
+			expect(problem.startsWith('versions.json: '), problem).toBe(false);
+		}
+	});
+
 	it('rejects a missing LICENSE', () => {
 		expect(joinedProblems({ LICENSE: undefined })).toMatch(/LICENSE/);
 	});

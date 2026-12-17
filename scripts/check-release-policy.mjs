@@ -215,9 +215,10 @@ export function checkReleasePolicy({ root = process.cwd(), requireArtifacts = tr
 	const manifest = readJson(root, 'manifest.json');
 	checkManifest(manifest, problems);
 	// versions.json is a published contract; the sync gate already owns its
-	// invariants, so delegate instead of duplicating the logic.
+	// invariants, so delegate instead of duplicating the logic. Each problem
+	// already names its file (versions.json, manifest.json or README.md).
 	const sync = checkVersionSync({ root });
-	for (const problem of sync.problems) problems.push(`versions.json: ${problem}`);
+	for (const problem of sync.problems) problems.push(problem);
 	checkLicense(root, problems);
 	checkReadme(root, problems);
 	if (requireArtifacts) checkArtifacts(root, problems);
