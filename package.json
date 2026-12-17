@@ -15,6 +15,7 @@
     "test": "vitest run",
     "test:coverage": "vitest run --coverage --exclude tests/bench/**",
     "test:scale": "vitest run --mode scale --no-file-parallelism tests/bench/indexPipeline.bench.test.ts tests/bench/detection.bench.test.ts tests/bench/analysis.bench.test.ts tests/bench/view3d.bench.test.ts",
+    "release:check": "npm run typecheck && npm test && npm run build && node scripts/check-bundle-size.mjs && node scripts/check-version-sync.mjs && node scripts/check-release-policy.mjs",
     "version:check": "node -e \"const v=require('./manifest.json').version;console.log('manifest',v);\""
   },
   "keywords": [],
