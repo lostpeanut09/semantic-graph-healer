@@ -135,6 +135,14 @@ describe('DET-04 missing reciprocal detector', () => {
 		).toEqual([]);
 	});
 
+	it('never derives a write from an integration edge', () => {
+		expect(
+			detect([
+				edge('a.md', 'b.md', { provenance: 'integration', provenanceKey: 'up' }),
+			]),
+		).toEqual([]);
+	});
+
 	it('reports a duplicated hierarchy edge once', () => {
 		expect(detect([hierarchy('a.md', 'b.md', 'up'), hierarchy('a.md', 'b.md', 'up')])).toHaveLength(1);
 	});

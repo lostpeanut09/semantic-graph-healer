@@ -49,6 +49,9 @@ export const missingReciprocals: Detector = {
 				const target = edge.target;
 				const key = edge.provenanceKey;
 				if (target === null || target === source || !graph.isNote(target)) continue;
+				// Integration-derived evidence never authors content: a Breadcrumbs
+				// inferred edge must not produce a frontmatter write (mirrors T-12-16).
+				if (edge.provenance === 'integration') continue;
 				if (key === undefined || !hierarchyKeys.has(key)) continue;
 				const dedupe = `${source}\u0000${target}\u0000${key}`;
 				if (seen.has(dedupe)) continue;

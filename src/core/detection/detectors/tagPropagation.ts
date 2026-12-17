@@ -35,6 +35,8 @@ function childrenByParent(context: DetectionContext): ReadonlyMap<string, readon
 			if (target === null || target === source || !graph.isNote(target)) continue;
 			const key = edge.provenanceKey;
 			if (key === undefined || !levelKeys.has(key)) continue;
+			// Integration-derived evidence never authors content (mirrors T-12-16).
+			if (edge.provenance === 'integration') continue;
 			if (key === 'up' || key === 'parent') addChild(map, target, source);
 			else addChild(map, source, target);
 		}

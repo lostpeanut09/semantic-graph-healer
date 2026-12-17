@@ -97,6 +97,32 @@ describe('tag-propagation detector', () => {
 		expect(findings[0]?.notes).toEqual(['P.md', 'C3.md']);
 	});
 
+	it('never derives tag propagation from integration edges', () => {
+		const state = createAnalysisState();
+		applyDelta(state, {
+			upserts: [
+				{ path: 'P.md', edges: [] },
+				{
+					path: 'C1.md',
+					edges: [{ ...hierarchyEdge('C1.md', 'P.md', 'up'), provenance: 'integration' }],
+				},
+				{
+					path: 'C2.md',
+					edges: [{ ...hierarchyEdge('C2.md', 'P.md', 'up'), provenance: 'integration' }],
+				},
+			],
+			deletes: [],
+		});
+		const notes = new Map<string, NoteFacts>([
+			['P.md', facts('P.md', ['chemistry'])],
+			['C1.md', facts('C1.md')],
+			['C2.md', facts('C2.md')],
+		]);
+		expect(
+			tagPropagation.detect(createDetectionContext({ graph: createGraphView(state), notes, now: 1 })),
+		).toEqual([]);
+	});
+
 	it('emits nothing for a parent with fewer than 2 hierarchy children', () => {
 		const state = createAnalysisState();
 		applyDelta(state, {

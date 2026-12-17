@@ -40,6 +40,8 @@ export const taxonomicSkips: Detector = {
 				const key = edge.provenanceKey;
 				if (target === null || target === source || !graph.isNote(target)) continue;
 				if (key === undefined || !levelKeys.has(key)) continue;
+				// Integration-derived evidence never authors content (mirrors T-12-16).
+				if (edge.provenance === 'integration') continue;
 				const from = notes.get(source);
 				const to = notes.get(target);
 				// A missing facts entry is never guessed into a level.

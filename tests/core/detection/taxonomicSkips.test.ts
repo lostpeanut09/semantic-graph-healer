@@ -122,6 +122,16 @@ describe('DET-08 taxonomic skip detector', () => {
 		});
 	});
 
+	it('never derives a repair from an integration edge', () => {
+		const integration = edge('areas/sub/deep/x.md', 'projects/y.md', {
+			provenance: 'integration',
+			provenanceKey: 'up',
+		});
+		expect(
+			detect([integration], [facts('areas/sub/deep/x.md'), facts('projects/y.md')]),
+		).toEqual([]);
+	});
+
 	it('never reports an adjacent or same-level hierarchy link', () => {
 		// level 1 -> level 2: adjacent (delta 1).
 		expect(
