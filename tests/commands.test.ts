@@ -35,11 +35,6 @@ interface PluginsMock {
 }
 const pluginsOf = (app: App): PluginsMock => (app as unknown as { plugins: PluginsMock }).plugins;
 
-const installed = (id: string, extra: { api?: unknown } = {}) => ({
-	manifest: { id, name: id, version: '1.0.0' },
-	...extra,
-});
-
 /** Invoke the one registered diagnostics command through an injected notifier. */
 const invokeDiagnostics = (matrix: CapabilityMatrix, notify: (message: string) => void): void => {
 	const command = buildCommands(matrix, notify).find((cmd) => cmd.id === 'sgl-run-diagnostics');

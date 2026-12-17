@@ -62,6 +62,10 @@ interface PluginsSurface {
 /** The one candidate whose readiness signal is deepened by the guarded probe below. */
 const SMART_CONNECTIONS_ID = 'smart-connections';
 
+/** Datacore's candidate id and the only manifest line the project has tested (0.1.29). */
+const DATACORE_ID = 'datacore';
+const DATACORE_VERSION_LINE = /^0\.1(\.|$)/;
+
 /**
  * One guarded structural read: a hostile getter, a non-object container, or
  * any other throw reads as absent (`undefined`) — never an exception. Every
@@ -137,6 +141,21 @@ function probeSmartSimilarity(plugin: unknown): boolean {
 	return false;
 }
 
+/**
+ * The Datacore deep probe (detect-only, T-12-10): readiness requires a
+ * manifest version on the tested 0.1 line (pinned 0.1.29) plus a reachable
+ * `plugin.api` carrying callable `tryQuery` and `page`. Every access goes
+ * through {@link safeGet}, so an empty/foreign api, a hostile getter or any
+ * throw reads as unavailable - never api-ready and never an exception.
+ */
+function probeDatacore(plugin: unknown, manifest: unknown): boolean {
+	const version = safeGet(manifest, 'version');
+	if (typeof version !== 'string' || !DATACORE_VERSION_LINE.test(version)) return false;
+	const api = safeGet(plugin, 'api');
+	if (!isReachable(api)) return false;
+	return typeof safeGet(api, 'tryQuery') === 'function' && typeof safeGet(api, 'page') === 'function';
+}
+
 function label(id: string): string {
 	return capabilityDisplayName(id);
 }
@@ -153,6 +172,8 @@ export class CapabilityMatrix {
 	);
 	/** Stored deep-probe result for Smart Connections similarity; false until evaluated. */
 	private smartSimilarity = false;
+	/** Stored deep-probe result for the Datacore enrichment surface; false until evaluated. */
+	private datacoreEnrichment = false;
 
 	constructor(app: App) {
 		this.plugins = (app as unknown as { plugins: PluginsSurface }).plugins;
@@ -170,6 +191,12 @@ export class CapabilityMatrix {
 				const smartReady = probeSmartSimilarity(safeGet(plugins, id));
 				hasApi = smartReady;
 				this.smartSimilarity = smartReady && hasManifest && enabled;
+			} else if (id === DATACORE_ID) {
+				// Datacore requires the tested 0.1 line plus callable tryQuery/page on a
+				// reachable api; an empty or foreign api never counts as readiness.
+				const datacoreReady = probeDatacore(safeGet(plugins, id), manifests[id]);
+				hasApi = datacoreReady;
+				this.datacoreEnrichment = datacoreReady && hasManifest && enabled;
 			} else {
 				hasApi = plugins[id]?.api !== undefined;
 			}
@@ -200,15 +227,23 @@ export class CapabilityMatrix {
 		return this.smartSimilarity;
 	}
 
-	/** RED stub: final signature; the Datacore deep probe lands in the GREEN commit. */
+	/**
+	 * Whether the last evaluation found a usable Datacore enrichment surface
+	 * (0.1-line manifest plus callable tryQuery/page). Read-only, evaluated at
+	 * layout-ready, never on the analysis hot path; false before evaluation and
+	 * on any miss.
+	 */
 	hasDatacoreEnrichment(): boolean {
-		return false;
+		return this.datacoreEnrichment;
 	}
 
-	/** RED stub: final signature; the guarded surface accessor lands in the GREEN commit. */
+	/**
+	 * The single guarded accessor for an ecosystem plugin object: later adapter
+	 * wiring reads through here instead of casting `App.plugins` outside this
+	 * module. A hostile registry getter reads as absent, never a throw.
+	 */
 	pluginFor(id: string): unknown {
-		void id;
-		return undefined;
+		return safeGet(safeGet(this.plugins, 'plugins'), id);
 	}
 
 	isMissing(id: string): boolean {
