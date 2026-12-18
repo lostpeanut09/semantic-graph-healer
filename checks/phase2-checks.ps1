@@ -129,8 +129,8 @@ function Test-ReadmePolicy {
         if ([string]::IsNullOrWhiteSpace($floor)) { Write-Warning 'readme: manifest.json has no minAppVersion'; $ok = $false }
         elseif ($text -notmatch [regex]::Escape($floor)) { Write-Warning "readme: missing minAppVersion $floor floor"; $ok = $false }
     }
-    if ($text -notmatch '(?i)\bAI\b') { Write-Warning 'readme: missing deferred-AI statement'; $ok = $false }
-    elseif ($text -notmatch '(?i)(no AI|deferred|once AI|future AI|AI features)') { Write-Warning 'readme: AI mention is not a deferred-AI statement'; $ok = $false }
+    if ($text -notmatch '(?i)\bAI\b') { Write-Warning 'readme: missing AI statement'; $ok = $false }
+    elseif ($text -notmatch '(?i)(no AI|deferred|once AI|future AI|AI features|AI and network|network use|AI provider)') { Write-Warning 'readme: AI mention is not an AI disclosure statement'; $ok = $false }
     return $ok
 }
 
