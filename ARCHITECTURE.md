@@ -49,3 +49,37 @@ Heavy graph analysis never runs on the main thread once a vault is large. `src/w
 ## Testing
 
 Tests live under `tests/`, mirroring the source layout (`tests/core`, `tests/integrations`, `tests/release`, ...), with shared fixtures in `tests/conftest.ts` and the Obsidian mock in `tests/obsidian.ts`. `tests/docs.tsdoc.test.ts` enforces TSDoc on every exported symbol, `tests/readme.compliance.test.ts` and `tests/release/` pin the release-facing documents.
+
+## Component diagram
+
+```mermaid
+graph TD
+  Main[main.ts - composition root] --> UI[ui - dashboard, modals, 3D view]
+  Main --> Automation[automation - facade and URI handler]
+  Main --> Services[services - detection, repair, keychain, refresh]
+  UI --> Services
+  Services --> Core[core - indexing, detection, analysis, repair]
+  Core --> Ports[ports - graph engine, metadata source, canvas source]
+  Ports --> Adapters[adapters - Obsidian metadata cache and link resolution]
+  Ports --> Integrations[integrations - Datacore, Smart Connections, Breadcrumbs]
+  Ports --> Infra[infra - worker host, IndexedDB index, LRU cache, memento store]
+  Infra --> Workers[workers - analysis worker entry, protocol, analysis core]
+  Services --> AI[ai - providers, embeddings, System-1, tribunal]
+  Core --> Model[model - graph, errors, schemas, note facts]
+```
+
+## Key abstractions
+
+- `GraphRunner` (`src/ports/graphEngine.ts`) - the async main-thread face of the analysis worker: apply deltas/facts, detect, analyze, dispose. The inline and worker runners implement the same port.
+- `MetadataSource` and `CanvasSource` (`src/ports/`) - the metadata and canvas seams the core reads through; `src/adapters/` implements them against Obsidian.
+- `CompositeMetadataSource` plus the circuit breaker (`src/integrations/`) - one failure-isolated source composed from the optional integrations.
+- `Result` and `GraphError` (`src/model/errors.ts`) - typed success/failure instead of thrown errors across boundaries.
+- `TypedEdge` and `NoteFacts` (`src/model/graph.ts`, `src/model/noteFacts.ts`) - the normalized domain records every later stage consumes.
+- `RepairPlan` and the executor (`src/core/repair/planner.ts`, `src/core/repair/executor.ts`) - the single mutation path with locks, mementos and undo.
+- `WorkerHost` (`src/infra/workerHost.ts`) - owns the inline Blob worker's lifecycle and message protocol.
+- The automation facade (`src/automation/`) - the public five-method API and the `obsidian://sgh` handler.
+- The settings schema (`src/model/schemas.ts`) - zod-validated settings with per-key defaults, driving the declarative settings tab.
+
+## Directory structure rationale
+
+The tree is a layered ports-and-adapters architecture around a pure engine. `core/` never imports `obsidian`: it depends only on `model/` types and `ports/` interfaces, so the whole engine runs inside the worker. `adapters/` and `integrations/` are the outer ring that talks to Obsidian and third-party plugins; `infra/` owns runtime concerns (worker routing, persistence, caching, mementos) and `services/` orchestrates use cases over the engine. `ui/` and `automation/` are the two delivery surfaces, and `main.ts` is the only place they are all wired together.

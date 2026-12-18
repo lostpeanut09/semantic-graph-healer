@@ -1,11 +1,23 @@
+![Banner](assets/banner.png)
+
 # Semantic Graph Healer
 
+Structural diagnosis and repair for large Obsidian knowledge graphs.
+
+[![Version](https://img.shields.io/badge/version-1.0.0-blue.svg)](https://github.com/lostpeanut09/semantic-graph-healer)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
+[![CI](https://github.com/lostpeanut09/semantic-graph-healer/actions/workflows/quality.yml/badge.svg)](https://github.com/lostpeanut09/semantic-graph-healer/actions/workflows/quality.yml)
+
 An Obsidian plugin that diagnoses and repairs structural problems in large knowledge graphs (orphans, semantic conflicts, asymmetric links, missing chain links, hierarchy cycles, sink notes) and suggests — and applies — fixes. Desktop-first; open source over GPL-3.0; published on GitHub and the Obsidian community directory.
+
+It is built for researchers and curators managing large digital gardens where manual link auditing is no longer feasible: it indexes the vault, detects the topology damage, ranks likely repairs with graph metrics and optional local AI, and applies them through one reviewed, undoable write path.
 
 ## Requirements
 
 - **Obsidian 1.13.2** or later (desktop)
 - `minAppVersion`: **1.13.2**
+
+Optional integrations (never required) are listed under [Optional integrations](#optional-integrations).
 
 ## Installation
 
@@ -13,26 +25,55 @@ An Obsidian plugin that diagnoses and repairs structural problems in large knowl
 - **BRAT (beta builds):** install [BRAT](https://github.com/TfTHacker/obsidian42-brat), run *BRAT: Add a beta plugin for testing*, enter `lostpeanut09/semantic-graph-healer`, select the release, then enable **Semantic Graph Healer**.
 - **Manual:** copy `main.js`, `manifest.json` and `styles.css` into `<vault>/.obsidian/plugins/semantic-graph-healer/` and enable the plugin from *Community plugins*.
 
-## Development
-
-All development and testing happens in the dedicated `test-vault/` directory. Development and testing are local-only: with no provider configured the plugin makes no network calls, and the only network paths are the AI routes you explicitly configure (see "AI and network use" below), such as Ollama on `localhost`. The author's personal vault (`<protected vault>`) is never a dev/test target.
+### For developers
 
 ```bash
-npm ci          # install dependencies
-npm run build   # bundle with esbuild (also deploys into the test vault)
-npm run dev     # build in watch mode (deploys on every rebuild)
-npm run deploy  # one-shot copy of the build into the test vault
-npm run lint    # eslint
-npm run test    # vitest with coverage
+git clone https://github.com/lostpeanut09/semantic-graph-healer.git
+cd semantic-graph-healer
+npm ci
+npm run build
 ```
 
-### Development loop (test vault)
+## Quick start
 
-1. Install the [`hot-reload`](https://github.com/pjeby/hot-reload) community plugin into `test-vault/.obsidian/plugins/hot-reload/` and enable it.
-2. Run `npm run dev` (watch) or `npm run deploy` (one-shot). Every successful build copies `main.js`, `manifest.json` and `styles.css` into `test-vault/.obsidian/plugins/semantic-graph-healer/` (the folder comes from `manifest.json`'s `id`, not the repository folder name).
-3. Override the destination with the `TEST_VAULT_PLUGIN_DIR` environment variable when the vault lives elsewhere.
-4. Hot reload: the deploy touches `.hotreload` in the plugin folder when `hot-reload` is installed, and `hot-reload` reloads the plugin after 750 ms of silence. If the reload does not fire, fall back to reloading the plugin manually from the command palette.
-5. The deploy is worktree-safe: the repository root comes from the script location, not the current directory, so each worktree deploys its own build.
+1. Enable **Semantic Graph Healer** in *Settings → Community plugins*.
+2. Open the dashboard from the command palette (`sgh-open-dashboard`).
+3. Review a finding: each row carries its confidence and an explanation, and the reasoning tab shows why a repair was proposed.
+4. Apply a suggestion through the confirmation modal, or use **Apply all suggestions** for a high-confidence batch. Every applied batch can be undone.
+5. Optionally configure a provider in *Settings → Semantic Graph Healer → AI & privacy*; with no provider configured the plugin is fully local.
+
+## What it does
+
+### Structural detection
+
+Every finding is typed and explainable: it carries its kind, confidence, affected notes, a plain-language explanation and a suggested repair. The shipped detectors cover:
+
+- **Orphans** and **isolated clusters** — notes with no meaningful connection.
+- **Broken links** (source → target) and **missing reciprocals** — asymmetric directional links.
+- **Structural gaps** and **bridge notes** — a chain `A -> C` where a note `B` logically fits, and bridges that need scrutiny.
+- **Hierarchy cycles** ("Ouroboros"), **branching violations** and **taxonomic skips**.
+- **Black holes / sinks** and **MOC saturation**, including black-hole counting inside `.canvas` files.
+- **Semantic incongruences** (multi-valued properties), **structural deviation** and health axes (connectivity, link integrity, structure, freshness) with graph-density bands.
+
+### Graph analysis and ranking
+
+The "why this suggestion" evidence layer runs in a worker at vault scale: PageRank authorities (with a degree fallback on dense graphs), betweenness centrality (sampled above a density threshold), harmonic closeness, Louvain communities with MOC suggestions for large clusters, clustering coefficients, co-citation pairs, and link prediction blended from Jaccard, Adamic-Adar and Resource Allocation indices. A single HTR ranking formula (similarity, folder depth, centrality) orders every candidate list.
+
+### Repair with a safety net
+
+All mutations go through one write path with sequential writes and a lock: suggestion review, confirmation, execution, history and undo. It supports **Triple Relink** (`A → B → C` chain rewrites), winner/loser resolution of semantic conflicts, a permanent ignore list for note pairs, batch repair with per-item states, adaptive learning from accepted/ignored suggestions (visible and resettable), tag propagation, MOC creation and orphan reconnection. Destructive operations require the confirmation modal's single-use token, and undo is atomic by batch id using durable mementos.
+
+### Dashboard and reports
+
+The Svelte dashboard filters every finding kind, shows confidence and explanations, and offers per-item and batch actions, a reasoning view, an analysis table and a graph popup. It virtualizes long lists, supports keyboard navigation, and exports CSV, JSON, Markdown and a health report. An onboarding wizard verifies optional dependencies on first run.
+
+### 3D graph view
+
+The 3D view renders the typed graph as a force graph with level-of-detail tiers, community coloring, ghost nodes and confidence-styled links, and focuses a note when you open it from a finding row. It degrades gracefully when WebGL is unavailable.
+
+### Performance
+
+Analysis runs off the main thread in an inline Blob worker once the vault crosses the node threshold (default 2 000 notes), with a persistent IndexedDB index, an LRU cache and batched worker messages. Below the threshold the same analysis code runs inline.
 
 ## AI and network use
 
@@ -96,6 +137,33 @@ Three community plugins are supported optionally. Each is capability-detected at
 - **Breadcrumbs** `4.23.0` (tested, from `michaelpporter/breadcrumbs`): typed `up`/`down`/`next`/`prev` edges from a snapshot.
 
 All three are optional, read-only and local-only: they make no network calls. Each runs behind a circuit breaker, so a failing integration returns a typed error and is isolated. When an integration is absent, disabled or broken, core detection, analysis and repair are unchanged. No additional dependencies are required.
+
+## Development
+
+All development and testing happens in the dedicated `test-vault/` directory. Development and testing are local-only: with no provider configured the plugin makes no network calls, and the only network paths are the AI routes you explicitly configure (see "AI and network use" above), such as Ollama on `localhost`. The author's personal vault (`<protected vault>`) is never a dev/test target.
+
+```bash
+npm ci          # install dependencies
+npm run build   # bundle with esbuild (also deploys into the test vault)
+npm run dev     # build in watch mode (deploys on every rebuild)
+npm run deploy  # one-shot copy of the build into the test vault
+npm run lint    # eslint
+npm run test    # vitest (npm run test:coverage adds coverage)
+```
+
+### Development loop (test vault)
+
+1. Install the [`hot-reload`](https://github.com/pjeby/hot-reload) community plugin into `test-vault/.obsidian/plugins/hot-reload/` and enable it.
+2. Run `npm run dev` (watch) or `npm run deploy` (one-shot). Every successful build copies `main.js`, `manifest.json` and `styles.css` into `test-vault/.obsidian/plugins/semantic-graph-healer/` (the folder comes from `manifest.json`'s `id`, not the repository folder name).
+3. Override the destination with the `TEST_VAULT_PLUGIN_DIR` environment variable when the vault lives elsewhere.
+4. Hot reload: the deploy touches `.hotreload` in the plugin folder when `hot-reload` is installed, and `hot-reload` reloads the plugin after 750 ms of silence. If the reload does not fire, fall back to reloading the plugin manually from the command palette.
+5. The deploy is worktree-safe: the repository root comes from the script location, not the current directory, so each worktree deploys its own build.
+
+More detail: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md), [docs/TESTING.md](docs/TESTING.md) and [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
 
 ## License
 
