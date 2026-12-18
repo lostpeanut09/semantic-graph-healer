@@ -26,6 +26,17 @@
 		'Finish',
 	];
 	const DEFAULT_FOLDER = 'Semantic Graph Healer/exports';
+	// States come from the capability matrix verbatim; the wizard shows them as words.
+	const STATE_LABELS: Record<string, string> = {
+		missing: 'not installed',
+		installed: 'installed',
+		enabled: 'enabled',
+		'api-ready': 'ready',
+	};
+
+	function stateLabel(state: string): string {
+		return STATE_LABELS[state] ?? state;
+	}
 
 	// A persisted 'custom' active profile is shown honestly as its own
 	// preselected choice: an unedited Finish then carries the custom identity
@@ -113,8 +124,7 @@
 			{#each records as record}
 				<div class="sgh-onboarding-dependency">
 					<span class="sgh-onboarding-dependency-name">{record.name}</span>
-					<span class="sgh-onboarding-dependency-id">{record.id}</span>
-					<span class="sgh-onboarding-dependency-state">{record.state}</span>
+					<span class="sgh-onboarding-dependency-state">{stateLabel(record.state)}</span>
 					<span class="sgh-onboarding-dependency-feature">{record.featureLabel}</span>
 				</div>
 			{/each}
@@ -134,6 +144,10 @@
 				aria-label="Export folder"
 				bind:value={folder}
 			/>
+			<span class="sgh-onboarding-export-folder-hint">
+				Vault-relative folder where exported CSV, JSON, Markdown and health reports are
+				written. Defaults to {DEFAULT_FOLDER}.
+			</span>
 		</label>
 	{:else}
 		<div class="sgh-onboarding-summary">

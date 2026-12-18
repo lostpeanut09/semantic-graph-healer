@@ -150,8 +150,58 @@
 	min-height: 44px;
 	min-width: 44px;
 }
-.sgh-onboarding input {
+/* VIW-17: the 44px target is the label's hit area, never the radio glyph itself. */
+.sgh-onboarding input[type='text'] {
 	min-height: 44px;
+	width: 100%;
+}
+.sgh-onboarding-profiles {
+	display: flex;
+	flex-direction: column;
+	gap: 0.25em;
+	margin: 0.5em 0 1em;
+}
+.sgh-onboarding-profile-option {
+	display: flex;
+	align-items: center;
+	gap: 0.6em;
+	min-height: 44px;
+	cursor: pointer;
+}
+.sgh-onboarding-profile-option input[type='radio'] {
+	min-height: 0;
+	margin: 0;
+}
+.sgh-onboarding-dependencies {
+	display: flex;
+	flex-direction: column;
+	gap: 0.4em;
+	margin-bottom: 0.75em;
+}
+.sgh-onboarding-dependency {
+	display: grid;
+	grid-template-columns: minmax(9em, auto) minmax(7em, auto) 1fr;
+	gap: 0.75em;
+	align-items: baseline;
+}
+.sgh-onboarding-dependency-name {
+	font-weight: var(--font-semibold);
+}
+.sgh-onboarding-dependency-state {
+	color: var(--text-muted);
+}
+.sgh-onboarding-missing {
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+}
+.sgh-onboarding-export-folder {
+	display: flex;
+	flex-direction: column;
+	gap: 0.35em;
+}
+.sgh-onboarding-export-folder-hint {
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
 }
 .sgh-reasoning-shell {
 	padding: 0.5em 0;

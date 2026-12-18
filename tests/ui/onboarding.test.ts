@@ -113,12 +113,12 @@ describe('onboarding wizard component', () => {
 		expect(stepTitle(container)).toBe('Optional dependencies');
 		const rows = Array.from(container.querySelectorAll('.sgh-onboarding-dependency'));
 		expect(rows).toHaveLength(2);
-		expect(rows[0]?.textContent).toContain('datacore');
 		expect(rows[0]?.textContent).toContain('Datacore');
-		expect(rows[0]?.textContent).toContain('missing');
+		expect(rows[0]?.textContent).toContain('not installed');
 		expect(rows[0]?.textContent).toContain('advanced queries');
-		expect(rows[1]?.textContent).toContain('breadcrumbs');
-		expect(rows[1]?.textContent).toContain('api-ready');
+		expect(rows[0]?.textContent).not.toContain('datacore');
+		expect(rows[1]?.textContent).toContain('Breadcrumbs');
+		expect(rows[1]?.textContent).toContain('ready');
 		expect(rows[1]?.textContent).toContain('hierarchy view');
 		const missing = container.querySelector('.sgh-onboarding-missing')?.textContent ?? '';
 		expect(missing).toContain('Install datacore to enable advanced queries');
