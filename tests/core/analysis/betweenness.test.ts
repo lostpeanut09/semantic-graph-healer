@@ -3,6 +3,7 @@ import {
 	brandesBetweenness,
 	createBrandesScratch,
 	harmonicCloseness,
+	selectPivots,
 	shortestPathStats,
 } from '../../../src/core/analysis/betweenness';
 import { buildUndirectedCsr, type Csr } from '../../../src/core/analysis/csr';
@@ -166,5 +167,27 @@ describe('empty graph', () => {
 		const csr = csrOf([]);
 		expect(brandesBetweenness(csr, new Int32Array(0)).length).toBe(0);
 		expect(harmonicCloseness(csr, new Int32Array(0)).length).toBe(0);
+	});
+});
+
+describe('reusable scratch and pivot selection', () => {
+	it('allocates one buffer per vertex for a graph of n notes', () => {
+		const scratch = createBrandesScratch(3);
+		expect(scratch.dist).toHaveLength(3);
+		expect(scratch.sigma).toHaveLength(3);
+		expect(scratch.order).toHaveLength(3);
+		expect(scratch.queue).toHaveLength(3);
+		expect(scratch.delta).toHaveLength(3);
+	});
+
+	it('draws min(n, k) distinct sorted pivots deterministically per seed', () => {
+		const first = Array.from(selectPivots(10, 4, 7));
+		expect(first).toHaveLength(4);
+		expect(new Set(first).size).toBe(4);
+		expect(first).toEqual([...first].sort((a, b) => a - b));
+		expect(Array.from(selectPivots(10, 4, 7))).toEqual(first);
+		expect(Array.from(selectPivots(10, 4, 8))).not.toEqual(first);
+		expect(Array.from(selectPivots(2, 5, 7))).toEqual([0, 1]);
+		expect(Array.from(selectPivots(5, 0, 7))).toEqual([]);
 	});
 });

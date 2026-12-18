@@ -21,6 +21,19 @@ const makeBreaker = (retryBudget = 0): CircuitBreaker =>
 const makeAdapter = (plugin: unknown, breaker = makeBreaker()): DatacoreAdapter =>
 	createDatacoreAdapter({ plugin, breaker });
 
+describe('Datacore adapter readiness', () => {
+	it('is available only for the pinned 0.1 line with callable tryQuery and page', () => {
+		expect(makeAdapter(createDatacoreFake()).isAvailable()).toBe(true);
+		expect(
+			makeAdapter({ manifest: { version: '0.2.0' }, api: { tryQuery: () => {}, page: () => {} } })
+				.isAvailable(),
+		).toBe(false);
+		expect(
+			makeAdapter({ manifest: { version: '0.1.29' }, api: { tryQuery: () => {} } }).isAvailable(),
+		).toBe(false);
+	});
+});
+
 describe('Datacore adapter readPage', () => {
 	it('projects a valid 0.1.29 page into the capped plain projection', async () => {
 		const plugin = createDatacoreFake({

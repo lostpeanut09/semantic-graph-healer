@@ -371,4 +371,9 @@ describe('CircuitBreaker policy', () => {
 		});
 		expect(DEFAULT_BREAKER_CONSTANTS).toEqual(before);
 	});
+
+	it('uses the wall clock when no clock is injected', () => {
+		const breaker = new CircuitBreaker('datacore');
+		expect(breaker.state).toBe('closed');
+	});
 });
