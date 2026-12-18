@@ -451,6 +451,60 @@ describe('MementoStore quota handling', () => {
 	});
 });
 
+describe('MementoStore commit rejections on every read-write path', () => {
+	const aborted = new Error('aborted');
+	/** A transaction whose requests succeed but whose commit rejects. */
+	function abortingTransaction(overrides: Partial<StubTransaction['store']> = {}): StubTransaction {
+		return {
+			store: {
+				get: () => Promise.resolve(undefined),
+				put: () => Promise.resolve(1),
+				delete: () => Promise.resolve(),
+				openCursor: () => Promise.resolve(null),
+				index: () => ({ openCursor: () => Promise.resolve(null) }),
+				...overrides,
+			},
+			done: Promise.reject(aborted),
+		};
+	}
+
+	it('load propagates the commit rejection after dropping its guard', async () => {
+		const store = new MementoStore(stubDb(abortingTransaction()));
+		await expect(store.load('b1')).rejects.toBe(aborted);
+	});
+
+	it('evictToCaps propagates the commit rejection after dropping its guard', async () => {
+		const store = new MementoStore(stubDb(abortingTransaction()));
+		await expect(store.evictToCaps()).rejects.toBe(aborted);
+	});
+
+	it('scanPrepared propagates the commit rejection after dropping its guard', async () => {
+		const store = new MementoStore(stubDb(abortingTransaction()));
+		await expect(store.scanPrepared()).rejects.toBe(aborted);
+	});
+
+	it('a state transition propagates the commit rejection after dropping its guard', async () => {
+		const store = new MementoStore(stubDb(abortingTransaction()));
+		const report: BatchReport = { batchId: 'b1', state: 'partial', files: [] };
+		await expect(store.markPartial('b1', report)).rejects.toBe(aborted);
+	});
+
+	it('disables the store when the quota-retry eviction commit rejects', async () => {
+		const eviction = abortingTransaction({
+			index: () => ({
+				openCursor: () =>
+					Promise.resolve({
+						delete: () => Promise.resolve(),
+						continue: () => Promise.resolve(null),
+					}),
+			}),
+		});
+		const store = new MementoStore(stubDb(quotaTransaction(), eviction));
+		await expect(store.prepare(batch('b1'))).rejects.toMatchObject({ kind: 'quota' });
+		expect(store.status).toBe('disabled');
+	});
+});
+
 describe('MementoStore scanPrepared', () => {
 	it('returns only prepared batches when no reader is involved', async () => {
 		const name = 'sgh-test-memento-scan';
