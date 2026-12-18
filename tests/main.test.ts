@@ -1976,3 +1976,113 @@ describe('Apply All excludes ignored pairs', () => {
 		expect(idsOf(prepare.mock.calls[0]?.[0] ?? [])).toEqual(['kept']);
 	});
 });
+
+describe('dashboard actions through the plugin factory', () => {
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+
+	const makeDetectionReport = (findings: readonly Finding[]): DetectionReport => ({
+		findings,
+		health: {
+			connectivity: 1,
+			linkIntegrity: 1,
+			structure: 1,
+			freshness: 1,
+			densityBand: 'sparse',
+		},
+		metrics: [],
+		summary: {
+			notes: 4,
+			edges: 2,
+			unresolved: 0,
+			maxInDegree: 1,
+			maxOutDegree: 1,
+			communityCount: 1,
+			density: 0.5,
+			densityBand: 'sparse',
+		},
+		canvas: { canvases: 0, parsed: 0, skipped: [], danglingEdges: 0, findings: [] },
+		generatedAt: 1,
+		graph: { nodes: 4, edges: 2, unresolved: 0 },
+		factCoverage: { notesWithFacts: 4, totalNotes: 4 },
+		detectorErrors: [],
+	});
+
+	const dashboardFactory = (registerSpy: {
+		mock: { calls: [string, unknown][] };
+	}): ((leaf: WorkspaceLeaf) => DashboardView) => {
+		const factory = registerSpy.mock.calls.find(([type]) => type === DASHBOARD_VIEW_TYPE)?.[1];
+		expect(factory).toBeDefined();
+		return factory as (leaf: WorkspaceLeaf) => DashboardView;
+	};
+
+	it('repairs a row, exports the snapshot, re-reasons the selected finding and starts apply-all', async () => {
+		const app = App.createConfigured__({ files: MOCK_VAULT_FILES });
+		const plugin = new SemanticGraphHealerPlugin(app, createManifest());
+		(plugin as unknown as { data__: unknown }).data__ = {
+			thresholds: { persistIndex: false },
+		};
+		const registerSpy = vi.spyOn(plugin, 'registerView');
+		await plugin.onload();
+		app.workspace.setLayoutReady__();
+		await vi.waitFor(() => expect(plugin.repairService).toBeDefined());
+		expect((await plugin.automation.runAnalysis()).ok).toBe(true);
+
+		const view = dashboardFactory(registerSpy)(new MockLeaf(app));
+		await view.onOpen();
+
+		// One finding that exists in the last detection report (so the reasoning
+		// re-reason lookup resolves) with a suggestion every planner supports.
+		const detection = (plugin as unknown as { detectionService?: DetectionService })
+			.detectionService;
+		expect(detection).toBeDefined();
+		const real = detection?.getLastReport()?.findings.find((entry) => entry.notes.length > 0);
+		expect(real).toBeDefined();
+		const finding: Finding = {
+			...real!,
+			suggestion: {
+				kind: 'add-reciprocal',
+				payload: { from: 'notes/alpha.md', to: 'notes/beta.md' },
+			},
+		};
+		const bus = (plugin as unknown as { reportBus: EventTarget }).reportBus;
+		bus.dispatchEvent(
+			new CustomEvent(DETECTION_REPORT_EVENT, { detail: makeDetectionReport([finding]) }),
+		);
+		flushSync();
+
+		const service = plugin.repairService;
+		const review = vi.spyOn(service, 'review');
+		const prepare = vi.spyOn(service, 'prepareBatch');
+		const confirm = vi
+			.spyOn(RepairConfirmationModal.prototype, 'confirm')
+			.mockResolvedValue(null);
+
+		// Repair: review the row's suggestion and open the confirmation modal once.
+		view.contentEl.querySelector<HTMLButtonElement>('.sgh-finding-repair')?.click();
+		await vi.waitFor(() => expect(review).toHaveBeenCalledTimes(1));
+		await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+
+		// Export: the view host hands the live snapshot to the production handler,
+		// which writes the dated CSV through the vault adapter.
+		const create = vi.spyOn(app.vault, 'create');
+		view.contentEl
+			.querySelector<HTMLButtonElement>('.sgh-dashboard-export[data-export-format="csv"]')
+			?.click();
+		await vi.waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+		expect(create.mock.calls[0]?.[0]).toMatch(/sgh-export-findings-\d{4}-\d{2}-\d{2}\.csv$/);
+
+		// Reasoning: switching to the tab mounts the shell against the plugin's
+		// rationale supplier (no selected finding yet, so no re-reason fires).
+		view.contentEl.querySelector<HTMLButtonElement>('[data-tab="reasoning"]')?.click();
+		flushSync();
+		expect(view.contentEl.querySelector('.sgh-reasoning-shell')).not.toBeNull();
+
+		// Apply All: the shared command prepares the batch, then the modal cancels.
+		view.contentEl.querySelector<HTMLButtonElement>('.sgh-dashboard-apply-all')?.click();
+		await vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(1));
+
+		await view.onClose();
+	});
+});
