@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WorkerHost } from '../../src/infra/workerHost';
 import { FakeWorker } from './fakeWorker';
 
@@ -32,6 +32,25 @@ function makeHost() {
 		revokeObjectUrl,
 	});
 	return { host, fake, revokeObjectUrl };
+}
+
+/** A host whose factory spawns a distinct FakeWorker per call, so recovery is observable. */
+function makeRecoverableHost(requestTimeoutMs?: number) {
+	const workers: FakeWorker[] = [];
+	const revokeObjectUrl = vi.fn();
+	let urlCount = 0;
+	const host = new WorkerHost({
+		source: 'sgh-analysis-worker',
+		create: (url) => {
+			const worker = new FakeWorker(url);
+			workers.push(worker);
+			return worker as unknown as Worker;
+		},
+		createObjectUrl: () => `blob:test-${++urlCount}`,
+		revokeObjectUrl,
+		...(requestTimeoutMs === undefined ? {} : { requestTimeoutMs }),
+	});
+	return { host, workers, revokeObjectUrl };
 }
 
 describe('WorkerHost', () => {
@@ -234,5 +253,96 @@ describe('WorkerHost dispose', () => {
 
 		await expect(first).rejects.toEqual({ kind: 'vault', message: 'boom' });
 		await expect(second).rejects.toEqual({ kind: 'vault', message: 'boom' });
+	});
+});
+
+describe('WorkerHost worker recovery', () => {
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	it('rejects the pending request on a worker error and serves the next from a fresh worker', async () => {
+		const { host, workers, revokeObjectUrl } = makeRecoverableHost();
+		const pending = host.request({ kind: 'ping', payload: null });
+		expect(workers).toHaveLength(1);
+
+		workers[0]!.fail('boom');
+
+		await expect(pending).rejects.toEqual({ kind: 'vault', message: 'boom' });
+		expect(workers[0]!.terminated).toBe(1);
+		expect(revokeObjectUrl).toHaveBeenCalledWith('blob:test-1');
+
+		// The dead instance is gone: the next request must spawn a replacement.
+		const next = host.request({ kind: 'ping', payload: null });
+		expect(workers).toHaveLength(2);
+		expect(workers[1]!.posted).toEqual([{ id: 2, kind: 'ping', payload: null }]);
+		workers[1]!.emit({ id: 2, kind: 'ok', stats: ZERO_STATS });
+		await expect(next).resolves.toEqual({ id: 2, kind: 'ok', stats: ZERO_STATS });
+
+		host.dispose();
+	});
+
+	it('ignores a late error from the terminated worker', async () => {
+		const { host, workers } = makeRecoverableHost();
+		const crashed = host.request({ kind: 'ping', payload: null });
+		workers[0]!.fail('boom');
+		await expect(crashed).rejects.toEqual({ kind: 'vault', message: 'boom' });
+
+		const next = host.request({ kind: 'ping', payload: null });
+		const outcome = next.then(
+			(response) => response,
+			(error: unknown) => error,
+		);
+		// A queued event from the dead instance must never touch the replacement.
+		workers[0]!.fail('late');
+		workers[1]?.emit({ id: 2, kind: 'ok', stats: ZERO_STATS });
+		await expect(outcome).resolves.toEqual({ id: 2, kind: 'ok', stats: ZERO_STATS });
+
+		host.dispose();
+	});
+
+	it('rejects a hung request on the timeout and reuses the slot afterwards', async () => {
+		vi.useFakeTimers();
+		const { host, workers } = makeRecoverableHost(5000);
+		const hung = host.request({ kind: 'ping', payload: null });
+		const settled = hung.then(
+			() => 'resolved',
+			(error: unknown) => error,
+		);
+
+		await vi.advanceTimersByTimeAsync(5000);
+		// Raced against a settled sentinel so a RED run fails fast instead of hanging.
+		await expect(Promise.race([settled, Promise.resolve('pending')])).resolves.toEqual({
+			kind: 'vault',
+			message: 'worker request timed out',
+		});
+		expect(workers[0]!.terminated).toBe(0);
+
+		const next = host.request({ kind: 'ping', payload: null });
+		expect(workers).toHaveLength(1);
+		expect(workers[0]!.posted).toEqual([
+			{ id: 1, kind: 'ping', payload: null },
+			{ id: 2, kind: 'ping', payload: null },
+		]);
+		workers[0]!.emit({ id: 2, kind: 'ok', stats: ZERO_STATS });
+		await expect(next).resolves.toEqual({ id: 2, kind: 'ok', stats: ZERO_STATS });
+		// Both timers are cleared: the timed-out one fired, the answered one settled.
+		expect(vi.getTimerCount()).toBe(0);
+
+		host.dispose();
+	});
+
+	it('dispose terminates the replacement worker exactly once', async () => {
+		const { host, workers } = makeRecoverableHost();
+		const crashed = host.request({ kind: 'ping', payload: null });
+		workers[0]!.fail('boom');
+		await expect(crashed).rejects.toEqual({ kind: 'vault', message: 'boom' });
+
+		const pending = host.request({ kind: 'ping', payload: null });
+		host.dispose();
+		host.dispose();
+
+		await expect(pending).rejects.toEqual({ kind: 'vault', message: 'worker disposed' });
+		expect(workers.map((worker) => worker.terminated)).toEqual([1, 1]);
 	});
 });
