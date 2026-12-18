@@ -460,3 +460,83 @@ describe('emitted suggestion consumer proof (B-04-1)', () => {
 		expect(planned.ok).toBe(false);
 	});
 });
+
+describe('propagate-tags scalar and metadata-oracle supplies', () => {
+	/** Parent facts whose frontmatter tags arrive as a scalar under a mixed-case key. */
+	function scalarParentFacts(scalarValue: string): NoteFacts {
+		return {
+			path: 'P.md',
+			name: 'P',
+			folder: '',
+			tags: ['chemistry'],
+			headings: [],
+			frontmatter: { multiValueKeys: [], scalars: { Tags: scalarValue } },
+			mtime: 0,
+		};
+	}
+
+	/** A metadata oracle over raw cache entries keyed by path. */
+	function oracle(caches: Record<string, unknown>) {
+		return {
+			getFileCache: (path: string) => (caches[path] ?? null) as never,
+		};
+	}
+
+	it('reads a scalar parent tags value case-insensitively from note facts', async () => {
+		const children = ['C1.md', 'C2.md', 'C3.md', 'C4.md', 'C5.md'];
+		const notes = new Map<string, NoteFacts>([
+			['P.md', scalarParentFacts('chemistry, misc')],
+			...children.map(
+				(child) => [child, facts(child, child === 'C5.md' ? [] : ['chemistry'])] as const,
+			),
+		]);
+		const planned = await planForSuggestion(
+			suggestionFor({ parent: 'P.md', tag: 'chemistry', missingChildren: ['C5.md'], totalChildren: 5 }),
+			{},
+			{
+				notes,
+				edges: (path: string) => (children.includes(path) ? [upEdge(path, 'P.md')] : []),
+			},
+		);
+		expect(planned.ok).toBe(true);
+	});
+
+	it('falls back to the metadata oracle: array frontmatter tags and body tags merge per note', async () => {
+		const children = ['C1.md', 'C2.md', 'C3.md', 'C4.md', 'C5.md'];
+		const metadata = oracle({
+			'P.md': { frontmatter: { tags: ['chemistry'] }, tags: [] },
+			'C1.md': { frontmatter: {}, tags: [{ tag: '#chemistry' }] },
+			'C2.md': { frontmatter: { tags: 'chemistry' }, tags: [] },
+			'C3.md': { frontmatter: { tags: ['chemistry'] }, tags: [] },
+			'C4.md': { frontmatter: {}, tags: [{ tag: 'chemistry' }] },
+			'C5.md': { frontmatter: {}, tags: [{ tag: 'unrelated' }] },
+		});
+		const edges = (path: string) => (children.includes(path) ? [upEdge(path, 'P.md')] : []);
+		const planned = await planForSuggestion(
+			suggestionFor({ parent: 'P.md', tag: 'chemistry', missingChildren: ['C5.md'], totalChildren: 5 }),
+			{},
+			{ metadata, edges },
+		);
+		expect(planned.ok).toBe(true);
+	});
+
+	it('reads a scalar frontmatter tags string from the oracle', async () => {
+		const children = ['C1.md', 'C2.md', 'C3.md', 'C4.md', 'C5.md'];
+		const metadata = oracle({
+			'P.md': { frontmatter: { tags: 'chemistry misc' }, tags: [] },
+			...Object.fromEntries(
+				children.map((child) => [
+					child,
+					{ frontmatter: {}, tags: [{ tag: child === 'C5.md' ? 'unrelated' : 'chemistry' }] },
+				]),
+			),
+		});
+		const edges = (path: string) => (children.includes(path) ? [upEdge(path, 'P.md')] : []);
+		const planned = await planForSuggestion(
+			suggestionFor({ parent: 'P.md', tag: 'chemistry', missingChildren: ['C5.md'], totalChildren: 5 }),
+			{},
+			{ metadata, edges },
+		);
+		expect(planned.ok).toBe(true);
+	});
+});

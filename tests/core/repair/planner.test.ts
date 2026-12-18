@@ -434,3 +434,61 @@ describe('linktextForPath', () => {
 		expect(linktextForPath('B')).toBe('B');
 	});
 });
+
+describe('add-outgoing-links planner', () => {
+	it('refuses when no inbound sample names a distinct target', async () => {
+		const result = await planForSuggestion({
+			kind: 'add-outgoing-links',
+			payload: { note: 'notes/A.md', inboundSample: ['notes/A.md', '  '] },
+		});
+		expect(result.ok).toBe(false);
+		if (result.ok) return;
+		expect(result.error.message).toContain('no distinct target note');
+	});
+});
+
+describe('strengthen-bridge planner', () => {
+	const communities = new Map([
+		['notes/A.md', 1],
+		['notes/C.md', 2],
+		['notes/B.md', 2],
+	]);
+
+	it('refuses a payload with no source note', async () => {
+		const result = await planForSuggestion({ kind: 'strengthen-bridge', payload: {} });
+		expect(result.ok).toBe(false);
+		if (result.ok) return;
+		expect(result.error.message).toContain('lacks a note/bridgeNote');
+	});
+
+	it('takes the first non-empty inbound sample when no target field is present', async () => {
+		const result = await planForSuggestion(
+			{ kind: 'strengthen-bridge', payload: { note: 'notes/A.md', inboundSample: ['', 'notes/D.md'] } },
+			{},
+		);
+		expect(result.ok).toBe(true);
+		if (!result.ok) return;
+		expect(result.value.steps[0]).toMatchObject({ file: 'notes/A.md', linktext: 'notes/D' });
+	});
+
+	it('resolves the target from the paired community, code-unit first, when the payload names none', async () => {
+		const result = await planForSuggestion(
+			{ kind: 'strengthen-bridge', payload: { note: 'notes/A.md', communities: [1, 2] } },
+			{},
+			{ communities },
+		);
+		expect(result.ok).toBe(true);
+		if (!result.ok) return;
+		// notes/B.md and notes/C.md share community 2; the code-unit smaller wins.
+		expect(result.value.steps[0]).toMatchObject({ file: 'notes/A.md', linktext: 'notes/B' });
+	});
+
+	it('falls back to the first listed community when every entry is the source community', async () => {
+		const result = await planForSuggestion(
+			{ kind: 'strengthen-bridge', payload: { note: 'notes/A.md', communities: [1] } },
+			{},
+			{ communities },
+		);
+		expect(result.ok).toBe(false);
+	});
+});

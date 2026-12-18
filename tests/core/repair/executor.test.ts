@@ -115,6 +115,13 @@ function createHarness(options: { guard?: WriteGuard; memento?: MemoryMemento } 
 	return { fixture, queue, memento, history, executor };
 }
 
+describe('executor busy state', () => {
+	it('is idle before any batch runs', () => {
+		const { executor } = createHarness();
+		expect(executor.isBusy()).toBe(false);
+	});
+});
+
 /** Fails the test instead of hanging forever when a lock is nested. */
 async function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
 	let timer: number | undefined;
