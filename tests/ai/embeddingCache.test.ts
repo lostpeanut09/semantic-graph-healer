@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { openDB } from 'idb';
 import { OllamaAdapter } from '../../src/ai/ollamaAdapter';
 import {
 	EMBEDDINGS_DB_PREFIX,
@@ -263,5 +264,108 @@ describe('EmbeddingCache IndexedDB', () => {
 		} finally {
 			await deleteDb(name);
 		}
+	});
+
+	it('evicts oldest-updatedAt-first through the IndexedDB store once the entry cap passes', async () => {
+		const name = 'sgh-embeddings-test-evict';
+		await deleteDb(name);
+		try {
+			let now = 0;
+			const cache = await openEmbeddingCache(name, { maxEntries: 2, now: () => now });
+			await cache.put('m1', 'a', new Float32Array([1]));
+			now = 1;
+			await cache.put('m1', 'b', new Float32Array([1]));
+			now = 2;
+			await cache.put('m1', 'c', new Float32Array([1]));
+			// The two newest survive; the oldest row was deleted through the real store.
+			expect(await cache.get('m1', 'a')).toBeNull();
+			expect(await cache.get('m1', 'b')).not.toBeNull();
+			expect(await cache.get('m1', 'c')).not.toBeNull();
+			cache.close();
+		} finally {
+			await deleteDb(name);
+		}
+	});
+
+	it('logs a blocked upgrade and degrades to memory when the open then fails', async () => {
+		const blockedOpen = (async (
+			_name: string,
+			_version: number,
+			callbacks: { blocked?: () => void },
+		) => {
+			callbacks.blocked?.();
+			throw new Error('blocked by another tab');
+		}) as unknown as typeof openDB;
+		const log = vi.fn();
+		const cache = await openEmbeddingCache('sgh-embeddings-test-blocked', { open: blockedOpen, log });
+		expect(log).toHaveBeenCalledWith('embedding cache upgrade blocked');
+		expect(log).toHaveBeenCalledWith('embedding cache unavailable; memory-only');
+		expect(cache.status).toBe('memory');
+	});
+});
+
+describe('EmbeddingCache storage-failure edges', () => {
+	/** A store serving fixed raw rows whose delete always rejects. */
+	function storeWithRows(rows: Map<string, unknown>): EmbeddingRowStore {
+		return {
+			get: async (key) => rows.get(key),
+			put: async () => {},
+			delete: async () => {
+				throw new Error('delete failed');
+			},
+			count: async () => rows.size,
+			totalBytes: async () => 0,
+			oldestKeys: async () => [],
+			close: () => {},
+		};
+	}
+
+	it('reads a corrupt row as a miss even when dropping it fails', async () => {
+		const key = embeddingKey('m1', 'text');
+		const store = storeWithRows(
+			new Map([[key, { key: 'not-the-key', modelId: 'm1', contentHash: 'x', dims: 1, vector: [1], updatedAt: 0 }]]),
+		);
+		const cache = new EmbeddingCache(store);
+		expect(await cache.get('m1', 'text')).toBeNull();
+	});
+
+	it('re-embeds a dims-mismatched cached row even when dropping it fails', async () => {
+		const firstKey = embeddingKey('m1', 'first');
+		const secondKey = embeddingKey('m1', 'second');
+		const store = storeWithRows(
+			new Map<string, unknown>([
+				[firstKey, { key: firstKey, modelId: 'm1', contentHash: 'a', dims: 2, vector: [1, 0], updatedAt: 0 }],
+				[secondKey, { key: secondKey, modelId: 'm1', contentHash: 'b', dims: 3, vector: [1, 0, 0], updatedAt: 1 }],
+			]),
+		);
+		const cache = new EmbeddingCache(store);
+		const port: AiProviderPort = {
+			modelId: 'm1',
+			capabilities: async () => ({ embed: true, chat: false, decide: false, models: ['m1'] }),
+			embed: async () => okAi([new Float32Array([1, 0])]),
+			chat: async () => errAi({ kind: 'unavailable', reason: 'chat off' }),
+			decide: async () => okAi(null),
+		};
+		const result = await cache.getOrEmbed(port, ['first', 'second']);
+		expect(result.ok).toBe(true);
+	});
+
+	it('drops cached hits when the live batch disagrees on dims, even when dropping them fails', async () => {
+		const key = embeddingKey('m1', 'cached');
+		const store = storeWithRows(
+			new Map<string, unknown>([
+				[key, { key, modelId: 'm1', contentHash: 'a', dims: 2, vector: [1, 0], updatedAt: 0 }],
+			]),
+		);
+		const cache = new EmbeddingCache(store);
+		const port: AiProviderPort = {
+			modelId: 'm1',
+			capabilities: async () => ({ embed: true, chat: false, decide: false, models: ['m1'] }),
+			embed: async (texts) => okAi(texts.map(() => new Float32Array([1, 0, 0]))),
+			chat: async () => errAi({ kind: 'unavailable', reason: 'chat off' }),
+			decide: async () => okAi(null),
+		};
+		const result = await cache.getOrEmbed(port, ['cached', 'fresh']);
+		expect(result.ok).toBe(true);
 	});
 });

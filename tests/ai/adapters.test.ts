@@ -618,3 +618,12 @@ describe('providerFactory single-family selection', () => {
 		expect(fake.requests).toHaveLength(0);
 	});
 });
+
+describe('DisabledAiPort', () => {
+	it('abstains from System-1 decisions with ok(null), never a transport call', async () => {
+		const port = new DisabledAiPort();
+		const decision = await port.decide({ state: 'idle', questions: {} });
+		expect(decision).toEqual({ ok: true, value: null });
+		expect(port.modelId).toBe('');
+	});
+});

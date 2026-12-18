@@ -185,6 +185,8 @@ describe('proximityFor', () => {
 		const h = harness(facts, excerpts, report, vectors);
 		const service = buildSemanticSuggestionsService(h.deps(h.port));
 		expect(service).not.toBeNull();
+		// Late binding: the cache opens after the service in production composition.
+		service?.attachCache(EmbeddingCache.memory());
 		const result = await service?.proximityFor('notes/active.md');
 		expect(result?.map((entry) => entry.path)).toEqual(['notes/close.md', 'notes/mid.md']);
 		expect(result?.[0]?.score).toBe(1);
