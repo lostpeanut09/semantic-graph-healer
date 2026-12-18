@@ -1,5 +1,3 @@
-<!-- generated-by: gsd-doc-writer -->
-
 # Development
 
 How to build, run and change Semantic Graph Healer locally.
@@ -55,7 +53,7 @@ Branch convention: use short kebab-case names prefixed by area, e.g. `dashboard-
 
 There is no pull-request template. Before opening a PR:
 
-1. Work through a GSD entry point rather than ad-hoc edits: `/gsd-execute-phase` for planned work, `/gsd-quick` for small fixes, `/gsd-fast` for trivial inline tasks, `/gsd-debug` for investigations (see [CONTRIBUTING](../CONTRIBUTING.md)).
+1. Follow the contribution flow: use atomic, independently verifiable changes rather than ad-hoc edits, and read [CONTRIBUTING](../CONTRIBUTING.md) before opening a pull request.
 2. Keep the docs and their tests in sync - README disclosures, ARCHITECTURE and CONTRIBUTING are pinned by tests.
 3. Run `npm run release:check` (or at minimum `npm run typecheck && npm test && npm run lint`) and keep it green.
 4. Describe the change semantically; do not mention phases, roadmaps or internal planning in the commit, branch or PR text.
