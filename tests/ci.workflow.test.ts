@@ -76,7 +76,7 @@ describe('quality CI workflow (quality.yml)', () => {
 		expect(c).toMatch(
 			/name:\s*coverage-\$\{\{\s*matrix\.os\s*\}\}-\$\{\{\s*matrix\.node-version\s*\}\}/,
 		);
-		expect(c).toMatch(/path:\s*coverage\/?(\n|$)/);
+		expect(c).toMatch(/path:\s*coverage\/?\r?(\n|$)/);
 		expect(c).toMatch(/if-no-files-found:\s*ignore/);
 		const vitest = c.indexOf('npx vitest run --coverage');
 		const artifact = c.indexOf('actions/upload-artifact');
