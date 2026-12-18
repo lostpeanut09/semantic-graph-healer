@@ -9,6 +9,7 @@ import {
 	buildApplyAllCommand,
 	buildCommands,
 	buildDetectionCommand,
+	buildOpen3dCommand,
 	buildRepairCommand,
 	buildSemanticLinkCommand,
 } from '../src/commands';
@@ -784,5 +785,85 @@ describe('automation commands', () => {
 		expect(syncNotify).toHaveBeenCalledWith(
 			'Semantic Graph Healer: analysis failed (vault): sync run died',
 		);
+	});
+});
+
+describe('default notifiers', () => {
+	it('repair command constructs a Notice when no notifier is injected', async () => {
+		const spy = noticeSpy();
+		try {
+			const command = buildRepairCommand(
+				async () => null,
+				async () => null,
+			);
+			command.callback?.();
+			await vi.waitFor(() => expect(spy).toHaveBeenCalled());
+			expect(spy.mock.calls[0]?.[0]).toBe('Run detection first');
+		} finally {
+			vi.restoreAllMocks();
+		}
+	});
+
+	it('semantic-link command constructs a Notice when no notifier is injected', async () => {
+		const spy = noticeSpy();
+		try {
+			const command = buildSemanticLinkCommand({
+				id: 'sgh-link-closest-semantic',
+				name: 'Link closest semantically related note',
+				emptyMessage: 'No semantically close notes found',
+				loadSuggestion: async () => null,
+				review: async () => null,
+				openModal: async () => null,
+			});
+			command.callback?.();
+			await vi.waitFor(() => expect(spy).toHaveBeenCalled());
+			expect(spy.mock.calls[0]?.[0]).toBe('No semantically close notes found');
+		} finally {
+			vi.restoreAllMocks();
+		}
+	});
+
+	it('detection command constructs a Notice when no notifier is injected', async () => {
+		const spy = noticeSpy();
+		try {
+			const command = buildDetectionCommand(async () => 'Detection complete');
+			command.callback?.();
+			await vi.waitFor(() => expect(spy).toHaveBeenCalled());
+			expect(spy.mock.calls[0]?.[0]).toBe('Detection complete');
+		} finally {
+			vi.restoreAllMocks();
+		}
+	});
+
+	it('3D command constructs a Notice when no notifier is injected', async () => {
+		const spy = noticeSpy();
+		try {
+			const command = buildOpen3dCommand(async () => {
+				throw new Error('no leaf');
+			});
+			command.callback?.();
+			await vi.waitFor(() => expect(spy).toHaveBeenCalled());
+			expect(spy.mock.calls[0]?.[0] as string).toContain('3D view failed');
+		} finally {
+			vi.restoreAllMocks();
+		}
+	});
+
+	it('apply-all command constructs a Notice when no notifier is injected', async () => {
+		const spy = noticeSpy();
+		try {
+			const prepareBatch = vi.fn();
+			const service = {
+				prepareBatch,
+				executeBatch: vi.fn(),
+			} as unknown as Parameters<typeof buildApplyAllCommand>[1];
+			const command = buildApplyAllCommand(() => [], service, async () => null);
+			command.callback?.();
+			await vi.waitFor(() => expect(spy).toHaveBeenCalled());
+			expect(spy.mock.calls[0]?.[0] as string).toContain('found no eligible suggestions');
+			expect(prepareBatch).not.toHaveBeenCalled();
+		} finally {
+			vi.restoreAllMocks();
+		}
 	});
 });
