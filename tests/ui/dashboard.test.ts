@@ -531,6 +531,12 @@ function createViewHarness(seed: DetectionReport | null = null) {
 }
 
 describe('dashboard lifecycle', () => {
+	it('names the leaf in the workspace tab title', () => {
+		const harness = createViewHarness();
+		expect(harness.view.getDisplayText()).toBe('Healing dashboard');
+		expect(harness.view.getViewType()).toBe(DASHBOARD_VIEW_TYPE);
+	});
+
 	it('mounts exactly once on a second onOpen and keeps one subscription', async () => {
 		const harness = createViewHarness();
 		await harness.view.onOpen();
@@ -1021,5 +1027,81 @@ describe('dashboard export trigger', () => {
 		expect(fake.messages[0]).toContain('create_failed');
 		expect(fake.messages[0]).toContain('sgh-export-findings-2026-12-15.csv');
 		expect(fake.messages[0]).not.toContain('raw adapter boom secret');
+	});
+});
+
+describe('dashboard toolbar controls', () => {
+	it('routes every export button to onExport in order', () => {
+		const harness = createHarness();
+		harness.dispatch(makeReport([makeFinding()]));
+		for (const format of ['csv', 'json', 'markdown', 'health']) {
+			harness.container
+				.querySelector<HTMLButtonElement>(`.sgh-dashboard-export[data-export-format="${format}"]`)
+				?.click();
+		}
+		expect(harness.onExport.mock.calls.map(([format]) => format)).toEqual([
+			'csv',
+			'json',
+			'markdown',
+			'health',
+		]);
+	});
+
+	it('the default export handler is a no-op, not a crash', () => {
+		const container = createDiv();
+		document.body.appendChild(container);
+		const store = new DashboardStore({ reports: new EventTarget(), getLastReport: () => null });
+		const component = mount(Dashboard, {
+			target: container,
+			props: {
+				store,
+				onRepair: vi.fn<(finding: Finding) => void>(),
+				onApplyAll: vi.fn<(ids: readonly string[]) => void>(),
+				onIgnore: vi.fn<(finding: Finding) => void>(),
+			},
+		});
+		flushSync();
+		try {
+			const button = container.querySelector<HTMLButtonElement>(
+				'.sgh-dashboard-export[data-export-format="csv"]',
+			);
+			expect(button).not.toBeNull();
+			expect(() => button?.click()).not.toThrow();
+		} finally {
+			flushSync(() => {
+				void unmount(component);
+			});
+			store.dispose();
+			container.remove();
+		}
+	});
+
+	it('switches tabs through the tab buttons and marks the active one', () => {
+		const harness = createHarness();
+		harness.dispatch(makeReport([makeFinding()]));
+		for (const tab of ['analysis', 'reasoning', 'findings']) {
+			harness.container.querySelector<HTMLButtonElement>(`[data-tab="${tab}"]`)?.click();
+			flushSync();
+			expect(
+				harness.container.querySelector(`[data-tab="${tab}"]`)?.getAttribute('aria-selected'),
+			).toBe('true');
+		}
+	});
+
+	it('renders the in-flight batch progress line while no repair report has arrived', () => {
+		const harness = createHarness();
+		harness.dispatch(makeReport([makeFinding()]));
+		const progress: BatchProgressDetail = {
+			batchId: 'batch-10',
+			planId: 'plan-10',
+			phase: 'written',
+			path: 'notes/A.md',
+			state: 'applied',
+		};
+		harness.reports.dispatchEvent(new CustomEvent(BATCH_PROGRESS_EVENT, { detail: progress }));
+		flushSync();
+		const line = harness.container.querySelector('.sgh-dashboard-batch-state');
+		expect(line?.textContent).toContain('Batch written');
+		expect(line?.textContent).toContain('applied');
 	});
 });

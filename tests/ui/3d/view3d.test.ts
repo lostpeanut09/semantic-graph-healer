@@ -962,4 +962,42 @@ describe('orbit wiring', () => {
 		canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: 100 }));
 		expect(camera.position.z).toBe(afterClose);
 	});
+
+	it('rotates on drag, pans on shift-drag, and stops on pointerup or pointerleave', async () => {
+		const harness = createHarness();
+		await harness.view.onOpen();
+		const renderer = harness.renderers[0]!;
+		const camera = renderer.renders[0]!.camera as PerspectiveCamera;
+		const canvas = harness.view.contentEl.querySelector('canvas')!;
+		const position = (): number[] => [camera.position.x, camera.position.y, camera.position.z];
+
+		const beforeDrag = position();
+		canvas.dispatchEvent(new MouseEvent('pointerdown', { clientX: 100, clientY: 100 }));
+		canvas.dispatchEvent(new MouseEvent('pointermove', { clientX: 140, clientY: 120 }));
+		expect(position()).not.toEqual(beforeDrag);
+
+		const beforePan = position();
+		canvas.dispatchEvent(new MouseEvent('pointermove', { clientX: 160, clientY: 140, shiftKey: true }));
+		expect(position()).not.toEqual(beforePan);
+
+		canvas.dispatchEvent(new MouseEvent('pointerup'));
+		const afterUp = position();
+		canvas.dispatchEvent(new MouseEvent('pointermove', { clientX: 300, clientY: 300 }));
+		expect(position()).toEqual(afterUp);
+
+		canvas.dispatchEvent(new MouseEvent('pointerdown', { clientX: 10, clientY: 10 }));
+		canvas.dispatchEvent(new MouseEvent('pointerleave'));
+		const afterLeave = position();
+		canvas.dispatchEvent(new MouseEvent('pointermove', { clientX: 60, clientY: 60 }));
+		expect(position()).toEqual(afterLeave);
+
+		await harness.view.onClose();
+	});
+});
+
+describe('view identity', () => {
+	it('names the 3D graph view for the workspace tab', () => {
+		const harness = createHarness();
+		expect(harness.view.getDisplayText()).toBe('3D graph');
+	});
 });

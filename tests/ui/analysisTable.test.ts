@@ -268,4 +268,21 @@ describe('analysis table', () => {
 		expect(container.querySelector('.sgh-analysis-empty')).not.toBeNull();
 		expect(container.querySelector('.sgh-analysis-empty')?.textContent?.trim().length).toBeGreaterThan(0);
 	});
+
+	it('cycles every sortable column through its handler in both directions', () => {
+		const metrics = [
+			makeMetric({ path: 'notes/B.md', inDegree: 2, outDegree: 1, degree: 3, community: 2, pageRank: 0.2, betweenness: 0.1 }),
+			makeMetric({ path: 'notes/A.md', inDegree: 1, outDegree: 2, degree: 3, community: 1, pageRank: 0.1, betweenness: 0.2 }),
+		];
+		const container = mountTable({ metrics, truncatedMetrics: false, totalNotes: 2 });
+		for (const key of ['path', 'inDegree', 'outDegree', 'degree', 'community', 'pageRank', 'betweenness']) {
+			for (const direction of ['descending', 'ascending']) {
+				clickSort(container, key);
+				expect(
+					container.querySelector<HTMLElement>(`button[data-sort="${key}"]`)?.closest('th')?.getAttribute('aria-sort'),
+				).toBe(direction);
+			}
+			expect(container.querySelectorAll('.sgh-analysis-row')).toHaveLength(2);
+		}
+	});
 });
