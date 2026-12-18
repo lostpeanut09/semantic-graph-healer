@@ -293,6 +293,13 @@ describe('release policy: manifest rules', () => {
 			problems: [],
 		});
 	});
+
+	it('throws a named ReleasePolicyError when manifest.json is missing', () => {
+		const root = fixture();
+		rmSync(join(root, 'manifest.json'));
+		expect(() => checkReleasePolicy({ root })).toThrow(policy.ReleasePolicyError);
+		expect(() => checkReleasePolicy({ root })).toThrow(/manifest\.json: file is missing/);
+	});
 });
 
 describe('release policy: README disclosures', () => {

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve, relative, sep } from 'node:path';
@@ -38,6 +38,9 @@ type Generator = {
 	protectedVaultPrefixes: (env?: Record<string, string | undefined>) => string[];
 	assertSafeOutputDir: (outputDir: string) => string;
 	cleanGeneratedTree: (outputDir: string, root?: string) => boolean;
+	runCheck: (options?: { seed?: number }) => { summary: string; manifest: Manifest };
+	main: (argv?: string[], env?: Record<string, string | undefined>) => void;
+	GeneratorError: new (message: string) => Error;
 };
 
 const generator = rawGenerator as unknown as Generator;
@@ -428,5 +431,50 @@ describe('protected-vault guard and clean scope (Test 3, T-08-13)', () => {
 		const after = existsSync(mockDir) ? [...walkTree(mockDir).entries()].sort() : null;
 		expect(after).toEqual(before);
 		expect(statSync(SCRIPT_PATH).isFile()).toBe(true);
+	});
+});
+
+describe('in-process CLI entry points', () => {
+	it('runCheck double-generates, recounts the written temp tree and prints the summary', () => {
+		const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+		try {
+			const result = generator.runCheck({ seed: 7 });
+			expect(result.summary).toMatch(
+				/^mock-vault check ok: profile=small seed=7 notes=\d+ orphans=\d+ brokenLinks=\d+ asymmetricLinks=\d+ chainSkips=\d+$/,
+			);
+			expect(result.manifest.seed).toBe(7);
+			expect(log).toHaveBeenCalledWith(result.summary);
+		} finally {
+			log.mockRestore();
+		}
+	});
+
+	it('main --check routes through runCheck with the env seed', () => {
+		const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+		try {
+			generator.main(['--check'], { MOCK_SEED: '11' });
+			expect(log).toHaveBeenCalledWith(expect.stringContaining('seed=11'));
+		} finally {
+			log.mockRestore();
+		}
+	});
+
+	it('main writes the vault to OUTPUT_DIR and prints the written summary', () => {
+		const outputDir = join(tempDir(), 'vault');
+		const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+		try {
+			generator.main([], { MOCK_PROFILE: 'small', MOCK_SEED: '5', OUTPUT_DIR: outputDir });
+			expect(log).toHaveBeenCalledWith(
+				expect.stringMatching(/^mock vault written: profile=small seed=5 notes=\d+ outputDir=/),
+			);
+			expect(existsSync(join(outputDir, 'manifest.json'))).toBe(true);
+		} finally {
+			log.mockRestore();
+		}
+	});
+
+	it('main rejects an invalid MOCK_SEED with a named GeneratorError', () => {
+		expect(() => generator.main([], { MOCK_SEED: 'nope' })).toThrow(generator.GeneratorError);
+		expect(() => generator.main([], { MOCK_SEED: '-1' })).toThrow(/Invalid MOCK_SEED/);
 	});
 });
