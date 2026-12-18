@@ -121,15 +121,16 @@ describe('CONTRIBUTING.md', () => {
 		}
 	});
 
-	it('states the test-vault rule, the no-main.js-commit rule and the GSD entry points', () => {
+	it('states the test-vault rule, the no-main.js-commit rule and the project credo', () => {
 		readDocument(contributingPath, 'CONTRIBUTING.md');
 		const doc = readFileSync(contributingPath, 'utf8');
 		expect(doc).toMatch(/test-vault/);
 		expect(doc).toMatch(/main\.js/);
 		expect(doc).toMatch(/(never|do not|don't) commit/i);
-		for (const entry of ['gsd-execute-phase', 'gsd-plan-phase', 'gsd-quick']) {
-			expect(doc).toContain(entry);
-		}
+		expect(doc).toContain('open-gsd/gsd-core');
+		expect(doc).toMatch(/free \*\*forever\*\*/);
+		expect(doc).toMatch(/never be for-profit/);
+		expect(doc).toMatch(/open source/);
 	});
 
 	it('documents integration pin maintenance: re-verification, Dependabot rules', () => {

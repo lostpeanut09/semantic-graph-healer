@@ -24,7 +24,7 @@ Thanks for helping improve Semantic Graph Healer. This file carries the rules; t
 
 ## Workflow
 
-Work is driven through GSD entry points rather than ad-hoc edits: `/gsd-execute-phase` for planned phase work, `/gsd-plan-phase` to plan a phase, `/gsd-quick` for small fixes and `/gsd-fast` for trivial inline tasks, `/gsd-debug` for investigations.
+This project was made possible by the use of [open-gsd/gsd-core](https://github.com/open-gsd/gsd-core). This project will be free **forever**: it was developed mostly with the help of modern AI, it will never be for-profit, and it stays open source.
 
 ## Integration pin maintenance
 

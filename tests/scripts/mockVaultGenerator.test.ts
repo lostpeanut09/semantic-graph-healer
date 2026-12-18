@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve, relative } from 'node:path';
+import { dirname, join, resolve, relative, sep } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 // @ts-expect-error -- untyped ESM build script, intentionally outside the TS project
@@ -324,7 +324,9 @@ describe('profiles (Test 2, incl. LARGE smoke evidence leg)', () => {
 });
 
 describe('protected-vault guard and clean scope (Test 3, T-08-13)', () => {
-	const PROTECTED = 'D:/Protected Vault';
+	// Platform-native absolute path: the guard resolves through node:path first,
+	// so a Windows-style literal would not be absolute on macOS/Linux CI.
+	const PROTECTED = join(tmpdir(), 'Protected Vault');
 	const env = { SGH_PROTECTED_VAULT_PATHS: PROTECTED };
 	const withEnv = <T>(run: () => T): T => {
 		const previous = process.env.SGH_PROTECTED_VAULT_PATHS;
@@ -338,21 +340,21 @@ describe('protected-vault guard and clean scope (Test 3, T-08-13)', () => {
 	};
 
 	it('recognizes a configured protected-vault prefix case- and separator-insensitively', () => {
-		expect(generator.isPersonalVaultPath('D:\\Protected Vault', env)).toBe(true);
-		expect(generator.isPersonalVaultPath('D:\\Protected Vault\\mock', env)).toBe(true);
-		expect(generator.isPersonalVaultPath('d:/protected vault/mock', env)).toBe(true);
+		expect(generator.isPersonalVaultPath(join(PROTECTED, 'mock'), env)).toBe(true);
+		expect(generator.isPersonalVaultPath(join(PROTECTED, 'mock').toUpperCase(), env)).toBe(true);
+		expect(generator.isPersonalVaultPath(join(PROTECTED, 'mock').replace(/\//g, '\\'), env)).toBe(true);
 		expect(generator.isPersonalVaultPath(join(REPO_ROOT_FROM_TEST, 'test-vault', 'mock'), env)).toBe(false);
 		// Unconfigured environment: nothing is protected by name, so the guard is inert.
-		expect(generator.isPersonalVaultPath('D:\\Protected Vault', {})).toBe(false);
+		expect(generator.isPersonalVaultPath(PROTECTED, {})).toBe(false);
 		expect(generator.protectedVaultPrefixes({})).toEqual([]);
 	});
 
 	it('refuses trailing-dot and trailing-space spellings of a protected vault', () => {
 		withEnv(() => {
-			expect(generator.isPersonalVaultPath('D:\\Protected Vault.\\mock')).toBe(true);
-			expect(generator.isPersonalVaultPath('D:/Protected Vault /mock')).toBe(true);
-			expect(() => generator.assertSafeOutputDir('D:\\Protected Vault.\\mock')).toThrow(/protected/i);
-			expect(() => generator.assertSafeOutputDir('D:\\Protected Vault \\mock')).toThrow(/protected/i);
+			expect(generator.isPersonalVaultPath(`${PROTECTED}.${sep}mock`)).toBe(true);
+			expect(generator.isPersonalVaultPath(`${PROTECTED} ${sep}mock`)).toBe(true);
+			expect(() => generator.assertSafeOutputDir(`${PROTECTED}.${sep}mock`)).toThrow(/protected/i);
+			expect(() => generator.assertSafeOutputDir(`${PROTECTED} ${sep}mock`)).toThrow(/protected/i);
 		});
 	});
 
@@ -370,7 +372,7 @@ describe('protected-vault guard and clean scope (Test 3, T-08-13)', () => {
 
 	it('hard-refuses any OUTPUT_DIR under a configured protected vault with zero filesystem effects', () => {
 		withEnv(() => {
-			const protectedDir = 'D:\\Protected Vault\\sgh-mock-must-not-exist';
+			const protectedDir = join(PROTECTED, 'sgh-mock-must-not-exist');
 			const before = existsSync(protectedDir);
 			expect(() => generator.assertSafeOutputDir(protectedDir)).toThrow(/protected/i);
 			expect(() => generator.writeMockVault({ seed: 42, profile: 'small', outputDir: protectedDir })).toThrow(/protected/i);

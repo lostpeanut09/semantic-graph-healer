@@ -140,6 +140,9 @@ function assertUnderBudget(scale: number, kind: keyof View3dBudget, runs: readon
 		`${scale} notes: ${kind} [${runs.map((ms) => ms.toFixed(1)).join(', ')}] ms, ` +
 		`median ${measured.toFixed(1)} ms (budget ${budget})`;
 	process.stdout.write(`${message}\n`);
+	// The parallel suite on a shared CI runner is measurement, not a gate: runner
+	// speed varies multi-fold. The calibrated budgets gate `npm run test:scale`.
+	if (!SCALE_MODE && process.env.CI) return;
 	expect(measured, message).toBeLessThan(budget);
 }
 
