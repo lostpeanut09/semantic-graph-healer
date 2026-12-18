@@ -7,15 +7,18 @@ on:
     branches: [main, master]
   workflow_dispatch:
 
+# One group per workflow+ref: a superseded push cancels its predecessor, but the
+# six matrix legs of one run never cancel each other (a job-level group would).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     permissions:
       contents: read
-    concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}
-      cancel-in-progress: true
     strategy:
       fail-fast: false
       matrix:
