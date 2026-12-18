@@ -140,7 +140,7 @@ All three are optional, read-only and local-only: they make no network calls. Ea
 
 ## Development
 
-All development and testing happens in the dedicated `test-vault/` directory. Development and testing are local-only: with no provider configured the plugin makes no network calls, and the only network paths are the AI routes you explicitly configure (see "AI and network use" above), such as Ollama on `localhost`. The author's personal vault (`<protected vault>`) is never a dev/test target.
+All development and testing happens in the dedicated `test-vault/` directory. Development and testing are local-only: with no provider configured the plugin makes no network calls, and the only network paths are the AI routes you explicitly configure (see "AI and network use" above), such as Ollama on `localhost`. The author's personal vault is never a dev/test target.
 
 ```bash
 npm ci          # install dependencies

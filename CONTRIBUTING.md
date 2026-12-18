@@ -24,7 +24,7 @@ Thanks for helping improve Semantic Graph Healer. This file carries the rules; t
 
 ## Workflow
 
-Work is driven through GSD entry points rather than ad-hoc edits: `/gsd-execute-phase` for planned phase work, `/gsd-plan-phase` to plan a phase, `/gsd-quick` for small fixes and `/gsd-fast` for trivial inline tasks, `/gsd-debug` for investigations. See [AGENTS.md](AGENTS.md) for the project instructions that apply to every session.
+Work is driven through GSD entry points rather than ad-hoc edits: `/gsd-execute-phase` for planned phase work, `/gsd-plan-phase` to plan a phase, `/gsd-quick` for small fixes and `/gsd-fast` for trivial inline tasks, `/gsd-debug` for investigations.
 
 ## Integration pin maintenance
 

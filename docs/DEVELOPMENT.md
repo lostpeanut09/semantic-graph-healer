@@ -49,7 +49,7 @@ The bundle is a single `main.js` (CommonJS) built from `src/main.ts` by `esbuild
 
 ## Branch conventions
 
-No branch convention is documented. Recent commit messages follow the anonymity rule in [AGENTS.md](../AGENTS.md): semantic, scoped messages such as `feat(detection): ...` or `fix(keychain): ...`, never phase numbers or internal phase names. Use the same style for branches and PR titles.
+Branch convention: use short kebab-case names prefixed by area, e.g. `dashboard-filters` or `repair-undo`. Commit messages are anonymous and semantic: scoped subjects such as `feat(detection): ...` or `fix(keychain): ...`, never phase numbers or internal phase names. Use the same style for branches and PR titles.
 
 ## PR process
 

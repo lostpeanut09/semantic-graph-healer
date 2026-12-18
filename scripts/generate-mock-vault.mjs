@@ -9,10 +9,12 @@
 // block-local or forward-offset, never drawn from a range sized by the total
 // note count, so the first N notes of `large` are byte-identical to `small`.
 //
-// Safety (T-08-13): any OUTPUT_DIR under the personal vault (<protected vault>) is
-// hard-refused before any filesystem effect, and the clean step only ever
-// removes a tree inside <repo>/test-vault/mock. Paths resolve from this
-// script's location, never process.cwd().
+// Safety (T-08-13): any OUTPUT_DIR under a protected vault is hard-refused
+// before any filesystem effect, and the clean step only ever removes a tree
+// inside <repo>/test-vault/mock. Protected vault roots are LOCAL configuration
+// (the SGH_PROTECTED_VAULT_PATHS env var, semicolon-separated) - personal paths
+// are never committed. Paths resolve from this script's location, never
+// process.cwd().
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -63,11 +65,21 @@ export function mulberry32(seed) {
 	};
 }
 
-const PERSONAL_VAULT_PREFIX = '<protected vault>';
+/**
+ * Protected vault roots, from the SGH_PROTECTED_VAULT_PATHS env var
+ * (semicolon-separated). Local configuration only: personal paths are never
+ * committed to the repository.
+ */
+export function protectedVaultPrefixes(env = process.env) {
+	return String(env.SGH_PROTECTED_VAULT_PATHS ?? '')
+		.split(';')
+		.map((entry) => normalizeForGuard(entry))
+		.filter((entry) => entry.length > 0);
+}
 
 function normalizeForGuard(pathLike) {
-	// Windows ignores trailing dots/spaces per segment, so `<protected vault>.` and
-	// `<protected vault> ` name the same directory: strip them before comparing.
+	// Windows ignores trailing dots/spaces per segment, so `Vault.` and
+	// `Vault ` name the same directory: strip them before comparing.
 	return String(pathLike)
 		.replace(/\\/g, '/')
 		.split('/')
@@ -86,10 +98,12 @@ function realIfExists(pathLike) {
 	}
 }
 
-/** True when a path is the personal vault root or lives underneath it. */
-export function isPersonalVaultPath(pathLike) {
+/** True when a path is a protected vault root or lives underneath one. */
+export function isPersonalVaultPath(pathLike, env = process.env) {
 	const normalized = normalizeForGuard(pathLike);
-	return normalized === PERSONAL_VAULT_PREFIX || normalized.startsWith(`${PERSONAL_VAULT_PREFIX}/`);
+	return protectedVaultPrefixes(env).some(
+		(prefix) => normalized === prefix || normalized.startsWith(`${prefix}/`),
+	);
 }
 
 /**
@@ -103,7 +117,7 @@ export function assertSafeOutputDir(outputDir) {
 	const resolved = realIfExists(path.resolve(outputDir));
 	if (isPersonalVaultPath(resolved)) {
 		throw new GeneratorError(
-			`Refusing OUTPUT_DIR under the personal vault (${resolved}): the generator never writes to the personal vault`,
+			`Refusing OUTPUT_DIR under a protected vault (${resolved}): the generator never writes to a protected vault`,
 		);
 	}
 	return resolved;
