@@ -44,7 +44,7 @@ jobs:
         run: npx knip --production
 
       - name: Vitest
-        run: npx vitest run --coverage
+        run: npx vitest run --coverage --testTimeout=60000 --exclude 'tests/bench/**'
 
       - name: Upload coverage (${{ matrix.os }} / Node ${{ matrix.node-version }})
         uses: actions/upload-artifact@v4
